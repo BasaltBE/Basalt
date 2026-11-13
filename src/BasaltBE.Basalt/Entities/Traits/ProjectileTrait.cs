@@ -519,9 +519,15 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     }, Entity);
 
     private void FaceMotion(Vector3 velocity) {
-        Vec2 rotation = Entity.GetRotationFromDirection(new Vec3 { X = velocity.X, Y = velocity.Y, Z = velocity.Z });
-        Entity.Rotation.X = rotation.X;
-        Entity.Rotation.Y = rotation.Y;
+        float scale = Math.Max(MathF.Abs(velocity.X), Math.Max(MathF.Abs(velocity.Y), MathF.Abs(velocity.Z)));
+        if (scale == 0) return;
+
+        float x = velocity.X / scale;
+        float y = velocity.Y / scale;
+        float z = velocity.Z / scale;
+        float horizontal = MathF.Sqrt(x * x + z * z);
+        Entity.Rotation.X = -MathF.Atan2(y, horizontal) * (180 / MathF.PI);
+        Entity.Rotation.Y = MathF.Atan2(-x, z) * (180 / MathF.PI);
         Entity.HeadRotation = Entity.Rotation.Y;
     }
 

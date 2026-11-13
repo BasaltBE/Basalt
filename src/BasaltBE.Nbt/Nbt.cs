@@ -8,6 +8,85 @@ using BinaryWriter = Basalt.Binary.BinaryWriter;
 namespace BasaltBE.Nbt;
 
 public static class Nbt {
+    public static CompoundTag Clone(CompoundTag tag) {
+        ArgumentNullException.ThrowIfNull(tag);
+        return (CompoundTag)CloneTag(tag);
+    }
+
+    public static bool AreEqual(Tag? left, Tag? right) {
+        if (ReferenceEquals(left, right)) return true;
+        if (left is null || right is null || left.Type != right.Type) return false;
+        if (left.Type != TagType.End && !string.Equals(left.Name, right.Name, StringComparison.Ordinal)) return false;
+
+        return ArePayloadsEqual(left, right);
+    }
+
+    internal static Tag CloneTag(Tag tag) {
+        Tag clone = tag switch {
+            ByteTag value => new ByteTag { Value = value.Value },
+            ShortTag value => new ShortTag { Value = value.Value },
+            IntTag value => new IntTag { Value = value.Value },
+            LongTag value => new LongTag { Value = value.Value },
+            FloatTag value => new FloatTag { Value = value.Value },
+            DoubleTag value => new DoubleTag { Value = value.Value },
+            ByteArrayTag value => new ByteArrayTag { Value = value.Value.Length == 0 ? [] : (byte[])value.Value.Clone() },
+            StringTag value => new StringTag { Value = value.Value },
+            ListTag value => CloneList(value),
+            CompoundTag value => value.CloneContents(),
+            IntArrayTag value => new IntArrayTag { Value = value.Value.Length == 0 ? [] : (int[])value.Value.Clone() },
+            LongArrayTag value => new LongArrayTag { Value = value.Value.Length == 0 ? [] : (long[])value.Value.Clone() },
+            EndTag => new EndTag(),
+            _ => throw new ArgumentOutOfRangeException(nameof(tag))
+        };
+
+        clone.Name = tag.Name;
+        return clone;
+    }
+
+    internal static bool ArePayloadsEqual(Tag left, Tag right) => (left, right) switch {
+        (ByteTag leftValue, ByteTag rightValue) => leftValue.Value == rightValue.Value,
+        (ShortTag leftValue, ShortTag rightValue) => leftValue.Value == rightValue.Value,
+        (IntTag leftValue, IntTag rightValue) => leftValue.Value == rightValue.Value,
+        (LongTag leftValue, LongTag rightValue) => leftValue.Value == rightValue.Value,
+        (FloatTag leftValue, FloatTag rightValue) =>
+            BitConverter.SingleToInt32Bits(leftValue.Value) == BitConverter.SingleToInt32Bits(rightValue.Value),
+        (DoubleTag leftValue, DoubleTag rightValue) =>
+            BitConverter.DoubleToInt64Bits(leftValue.Value) == BitConverter.DoubleToInt64Bits(rightValue.Value),
+        (ByteArrayTag leftValue, ByteArrayTag rightValue) => leftValue.Value.AsSpan().SequenceEqual(rightValue.Value),
+        (StringTag leftValue, StringTag rightValue) => string.Equals(leftValue.Value, rightValue.Value, StringComparison.Ordinal),
+        (ListTag leftValue, ListTag rightValue) => ListPayloadsEqual(leftValue, rightValue),
+        (CompoundTag leftValue, CompoundTag rightValue) => leftValue.ContentsEqual(rightValue),
+        (IntArrayTag leftValue, IntArrayTag rightValue) => leftValue.Value.AsSpan().SequenceEqual(rightValue.Value),
+        (LongArrayTag leftValue, LongArrayTag rightValue) => leftValue.Value.AsSpan().SequenceEqual(rightValue.Value),
+        (EndTag, EndTag) => true,
+        _ => false
+    };
+
+    private static ListTag CloneList(ListTag tag) {
+        ListTag clone = new() {
+            ElementType = tag.Value.Count == 0 ? tag.ElementType : tag.Value[0].Type,
+            Value = new List<Tag>(tag.Value.Count)
+        };
+        for (int index = 0; index < tag.Value.Count; index++) {
+            Tag item = CloneTag(tag.Value[index]);
+            item.Name = string.Empty;
+            clone.Value.Add(item);
+        }
+
+        return clone;
+    }
+
+    private static bool ListPayloadsEqual(ListTag left, ListTag right) {
+        TagType leftType = left.Value.Count == 0 ? left.ElementType : left.Value[0].Type;
+        TagType rightType = right.Value.Count == 0 ? right.ElementType : right.Value[0].Type;
+        if (leftType != rightType || left.Value.Count != right.Value.Count) return false;
+
+        for (int index = 0; index < left.Value.Count; index++)
+            if (!ArePayloadsEqual(left.Value[index], right.Value[index])) return false;
+
+        return true;
+    }
+
     public static Tag Read(ReadOnlySpan<byte> buffer, ref int offset, Options? options = null) =>
         Read(buffer, ref offset, options, null);
 

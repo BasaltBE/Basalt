@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Items;
@@ -16,12 +15,11 @@ namespace BasaltBE.Basalt.Entities.Traits;
 [EntityTraitAppliesTo(Identifiers = ["minecraft:player"])]
 public sealed class PlayerInventoryTrait : EntityTrait {
     private readonly Dictionary<(Container Container, int Slot), SlotPrediction> slotPredictions = [];
-    private readonly ConcurrentQueue<(
+    private readonly Queue<(
         InventoryTransactionData Transaction,
         int LegacyRequestId,
         LegacySetSlot[]? LegacySetItemSlots
-    )> transactions = new();
-    private int pendingTransactions;
+    )> transactions = new(64);
     internal ulong BowStartTick;
     internal int BowSlot = -1;
 
@@ -47,17 +45,24 @@ public sealed class PlayerInventoryTrait : EntityTrait {
         int legacyRequestId,
         LegacySetSlot[]? legacySetItemSlots = null
     ) {
-        if (Interlocked.Increment(ref pendingTransactions) > 64) {
-            Interlocked.Decrement(ref pendingTransactions);
-            return;
+        lock (transactions) {
+            if (transactions.Count >= 64) return;
+            transactions.Enqueue((transaction, legacyRequestId, legacySetItemSlots));
         }
-        transactions.Enqueue((transaction, legacyRequestId, legacySetItemSlots));
     }
 
     public override void Tick() {
         Player player = (Player)Entity;
-        for (int i = 0; i < 64 && transactions.TryDequeue(out var pending); i++) {
-            Interlocked.Decrement(ref pendingTransactions);
+        for (int i = 0; i < 64; i++) {
+            (
+                InventoryTransactionData Transaction,
+                int LegacyRequestId,
+                LegacySetSlot[]? LegacySetItemSlots
+            ) pending;
+            lock (transactions) {
+                if (!transactions.TryDequeue(out pending)) break;
+            }
+
             try {
                 InventoryTransactionHandler.ProcessTransaction(
                     player,
@@ -73,8 +78,8 @@ public sealed class PlayerInventoryTrait : EntityTrait {
     }
 
     public override void OnDespawn() {
-        while (transactions.TryDequeue(out _))
-            Interlocked.Decrement(ref pendingTransactions);
+        lock (transactions) transactions.Clear();
+
         StopBow();
     }
 

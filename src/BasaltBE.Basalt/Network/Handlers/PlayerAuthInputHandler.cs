@@ -119,7 +119,9 @@ internal sealed class PlayerAuthInputHandler {
             movementCorrection = null;
             try {
                 correction.PredictionType = RewindType.Player;
-                correction.Position = player.GetHeadPosition();
+                correction.Position.X = player.Position.X;
+                correction.Position.Y = player.Position.Y + player.HeadOffset;
+                correction.Position.Z = player.Position.Z;
                 correction.PositionDelta.X = movement.Motion.X;
                 correction.PositionDelta.Y = movement.Motion.Y;
                 correction.PositionDelta.Z = movement.Motion.Z;
@@ -195,7 +197,9 @@ internal sealed class PlayerAuthInputHandler {
             movementUpdate = null;
             try {
                 update.PlayerRuntimeId = player.RuntimeId;
-                update.Position = player.GetHeadPosition();
+                update.Position.X = player.Position.X;
+                update.Position.Y = player.Position.Y + player.HeadOffset;
+                update.Position.Z = player.Position.Z;
                 update.Rotation.X = player.Rotation.X;
                 update.Rotation.Y = player.Rotation.Y;
                 update.HeadRotation = headYaw;

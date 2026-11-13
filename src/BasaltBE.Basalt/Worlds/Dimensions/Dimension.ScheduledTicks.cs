@@ -460,7 +460,16 @@ public sealed partial class Dimension {
 
         if (chunk.PendingTicks is { } pending && state.CanceledRecords is { Count: > 0 } canceledRecords &&
             pending.Get<ListTag>("tickList") is { } tickList) {
-            tickList.Value.RemoveAll(record => record is CompoundTag compound && canceledRecords.Contains(compound));
+            int retained = 0;
+            for (int i = 0; i < tickList.Value.Count; i++) {
+                Tag record = tickList.Value[i];
+                if (record is CompoundTag compound && canceledRecords.Contains(compound)) continue;
+
+                if (i != retained) tickList.Value[retained] = record;
+                retained++;
+            }
+            tickList.Value.RemoveRange(retained, tickList.Value.Count - retained);
+
             state.CanceledRecords = null;
             if (pending.Tags.Count == 2 && tickList.Value.Count == 0) chunk.PendingTicks = null;
         }

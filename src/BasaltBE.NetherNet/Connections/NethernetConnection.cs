@@ -19,7 +19,7 @@ public sealed class NethernetConnection : IAsyncDisposable {
     private readonly int maximumQueuedSendBytes;
     private readonly Lock receiveSync = new();
     private readonly SemaphoreSlim sendLock = new(1, 1);
-    private byte[] fragments = [];
+    private List<ReadOnlyMemory<byte>>? fragments;
     private int fragmentLength;
     private RTCDataChannel? reliable;
     private RTCDataChannel? unreliable;
@@ -148,9 +148,10 @@ public sealed class NethernetConnection : IAsyncDisposable {
     }
 
     private void ReceiveFrame(byte[] frame, bool isReliable) {
-        if (Volatile.Read(ref closed) != 0) return;
         if (frame.Length == 0) { End(new InvalidDataException("NetherNet frame is empty.")); return; }
         lock (receiveSync) {
+            if (Volatile.Read(ref closed) != 0) return;
+
             int remaining = frame[0];
             int payloadLength = frame.Length - 1;
             int fragmentLimit = isReliable ? reliableFragmentLength : unreliableFragmentLength;
@@ -159,8 +160,6 @@ public sealed class NethernetConnection : IAsyncDisposable {
                 return;
             }
             if (!isReliable && remaining != 0) {
-                fragmentLength = 0;
-                expectedFragment = -1;
                 End(new InvalidDataException("Unreliable messages cannot be fragmented."));
                 return;
             }
@@ -169,8 +168,6 @@ public sealed class NethernetConnection : IAsyncDisposable {
                 return;
             }
             if (expectedFragment >= 0 && remaining != expectedFragment - 1) {
-                fragmentLength = 0;
-                expectedFragment = -1;
                 End(new InvalidDataException("NetherNet fragment order is invalid."));
                 return;
             }
@@ -179,14 +176,14 @@ public sealed class NethernetConnection : IAsyncDisposable {
                 return;
             }
             if (remaining == 0 && fragmentLength == 0) {
+                fragments?.Clear();
                 expectedFragment = -1;
                 MessageHandler?.Invoke(new NethernetMessage(Peer, MessageReliability.Reliable, frame.AsMemory(1)));
                 return;
             }
-            int required = fragmentLength + payloadLength;
-            if (required > fragments.Length)
-                Array.Resize(ref fragments, Math.Min(maximumPacketLength, Math.Max(required, fragments.Length == 0 ? 16 * 1024 : fragments.Length * 2)));
-            frame.AsSpan(1).CopyTo(fragments.AsSpan(fragmentLength));
+
+            fragments ??= [];
+            fragments.Add(frame.AsMemory(1));
             fragmentLength += payloadLength;
             if (remaining != 0) {
                 expectedFragment = remaining;
@@ -194,7 +191,13 @@ public sealed class NethernetConnection : IAsyncDisposable {
             }
 
             byte[] payload = GC.AllocateUninitializedArray<byte>(fragmentLength);
-            fragments.AsSpan(0, fragmentLength).CopyTo(payload);
+            int offset = 0;
+            foreach (ReadOnlyMemory<byte> fragment in fragments) {
+                fragment.Span.CopyTo(payload.AsSpan(offset));
+                offset += fragment.Length;
+            }
+
+            fragments.Clear();
             fragmentLength = 0;
             expectedFragment = -1;
             MessageHandler?.Invoke(new NethernetMessage(Peer, MessageReliability.Reliable, payload));
@@ -207,6 +210,12 @@ public sealed class NethernetConnection : IAsyncDisposable {
 
     private void End(Exception? error) {
         if (Interlocked.Exchange(ref closed, 1) != 0) return;
+        lock (receiveSync) {
+            fragments?.Clear();
+            fragmentLength = 0;
+            expectedFragment = -1;
+        }
+
         channelsReady.TrySetException(error ?? new IOException("Connection closed before both data channels opened."));
         completion.TrySetResult(error);
     }

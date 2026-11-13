@@ -30,7 +30,7 @@ public abstract class BlockActor(BlockActorContext context) {
     /// </summary>
     public virtual bool CanExtract(int slot, ItemStack item, byte face) => true;
 
-    internal ItemStack? InsertItem(ItemStack item, byte face) {
+    internal ItemStack? Insert(ItemStack item, byte face) {
         ArgumentNullException.ThrowIfNull(item);
         if (Inventory is not { } inventory) return item;
 

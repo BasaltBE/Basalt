@@ -1,6 +1,9 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Basalt.Binary;
 using BasaltBE.Client.Auth;
 using BasaltBE.Client.Events;
@@ -29,6 +32,7 @@ public sealed class BedrockClient : IAsyncDisposable {
     internal readonly TaskCompletionSource SpawnCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<DataPacket> outgoingPackets = new();
     private readonly SemaphoreSlim packetDispatch = new(1, 1);
+    private readonly MemoryStream compressedBatch = new();
     private readonly NetworkSettingsHandler networkSettingsHandler;
     internal BedrockNetworkSettings? Compression;
     private Task? receiveTask;
@@ -106,11 +110,11 @@ public sealed class BedrockClient : IAsyncDisposable {
                     authentication.PrivateKey
                 )
             ).ConfigureAwait(false);
-            receiveTask = ReceivePacketsAsync(lifetime.Token);
             await SendPacketAsync(
                 new RequestNetworkSettingsPacket { ClientNetworkVersion = options.ProtocolVersion },
                 linked.Token
             ).ConfigureAwait(false);
+            receiveTask = ReceivePacketsAsync(lifetime.Token);
 
             Task completed = await Task.WhenAny(SpawnCompletion.Task, receiveTask).ConfigureAwait(false);
             if (completed == receiveTask) {
@@ -148,6 +152,7 @@ public sealed class BedrockClient : IAsyncDisposable {
             authenticationHttp.Dispose();
             lifetime.Dispose();
             packetDispatch.Dispose();
+            compressedBatch.Dispose();
         }
     }
 
@@ -168,8 +173,18 @@ public sealed class BedrockClient : IAsyncDisposable {
                 continue;
             }
 
-            ReadOnlyMemory<byte> batch = Compression is null ? message.Payload : DecompressBatch(message.Payload);
-            await DispatchPacketsAsync(batch, cancellationToken).ConfigureAwait(false);
+            byte[]? decompressed = null;
+            try {
+                ReadOnlyMemory<byte> batch;
+                if (Compression is null) batch = message.Payload;
+                else {
+                    (batch, decompressed) = DecompressBatch(message.Payload);
+                }
+
+                await DispatchPacketsAsync(batch, cancellationToken).ConfigureAwait(false);
+            } finally {
+                if (decompressed is not null) ArrayPool<byte>.Shared.Return(decompressed, clearArray: true);
+            }
         }
     }
 
@@ -206,66 +221,73 @@ public sealed class BedrockClient : IAsyncDisposable {
             ?? throw new InvalidOperationException($"{packet.GetType().Name} has no packet ID.");
         int capacity = packet is LoginPacket login ? checked(login.ConnectionRequest.Length + 16) : 64;
         using BinaryStream packetStream = BinaryStream.Rent(capacity);
-        using BinaryStream batchStream = BinaryStream.Rent(capacity + 5);
+        using BinaryStream batchStream = BinaryStream.Rent(capacity + 6);
 
         BinaryWriter packetWriter = packetStream.GetWriter();
         packetWriter.WriteVarUInt((uint)attribute.Id);
         packet.Serialize(ref packetWriter);
 
+        BedrockNetworkSettings? settings = Compression;
         BinaryWriter batchWriter = batchStream.GetWriter();
+        if (settings is not null) batchWriter.WriteUInt8(unchecked((byte)PacketCompressionAlgorithm.None));
         batchWriter.WriteVarUInt((uint)packetStream.Offset);
         batchWriter.WriteBytes(packetStream.Buffer.Span[..packetStream.Offset]);
         ReadOnlyMemory<byte> batch = batchStream.Buffer[..batchStream.Offset];
-        if (Compression is not null) {
-            batch = MarkBatch(batch);
-        }
 
-        await transport.SendAsync(batch, MessageReliability.Reliable, cancellationToken).ConfigureAwait(false);
+        try {
+            if (settings?.CompressionAlgorithm == PacketCompressionAlgorithm.Snappy)
+                throw new NotSupportedException("Bedrock Snappy compression is not supported.");
+
+            if (settings is { CompressionAlgorithm: PacketCompressionAlgorithm.ZLib } compression &&
+                batch.Length - 1 >= compression.CompressionThreshold) {
+                compressedBatch.WriteByte((byte)PacketCompressionAlgorithm.ZLib);
+                using (DeflateStream deflate = new(compressedBatch, CompressionLevel.Fastest, true))
+                    deflate.Write(batch.Span[1..]);
+                batch = compressedBatch.GetBuffer().AsMemory(0, checked((int)compressedBatch.Length));
+            }
+
+            await transport.SendAsync(batch, MessageReliability.Reliable, cancellationToken).ConfigureAwait(false);
+        } finally {
+            CryptographicOperations.ZeroMemory(compressedBatch.GetBuffer().AsSpan(0, checked((int)compressedBatch.Length)));
+            compressedBatch.SetLength(0);
+        }
     }
 
     #endregion
 
     #region Compression
 
-    private ReadOnlyMemory<byte> MarkBatch(ReadOnlyMemory<byte> batch) {
-        BedrockNetworkSettings settings = Compression
-            ?? throw new InvalidOperationException("Bedrock compression settings have not been negotiated.");
-        if (settings.CompressionAlgorithm == PacketCompressionAlgorithm.Snappy) {
-            throw new NotSupportedException("Bedrock Snappy compression is not supported.");
-        }
-
-        if (settings.CompressionAlgorithm == PacketCompressionAlgorithm.ZLib &&
-            batch.Length >= settings.CompressionThreshold) {
-            using MemoryStream compressed = new();
-            using (DeflateStream deflate = new(compressed, CompressionLevel.Fastest, true))
-                deflate.Write(batch.Span);
-            byte[] result = new byte[compressed.Length + 1];
-            result[0] = (byte)PacketCompressionAlgorithm.ZLib;
-            compressed.GetBuffer().AsSpan(0, (int)compressed.Length).CopyTo(result.AsSpan(1));
-            return result;
-        }
-
-        byte[] uncompressed = new byte[batch.Length + 1];
-        uncompressed[0] = unchecked((byte)PacketCompressionAlgorithm.None);
-        batch.Span.CopyTo(uncompressed.AsSpan(1));
-        return uncompressed;
-    }
-
-    private static ReadOnlyMemory<byte> DecompressBatch(ReadOnlyMemory<byte> payload) {
+    private static (ReadOnlyMemory<byte> Batch, byte[]? Buffer) DecompressBatch(ReadOnlyMemory<byte> payload) {
         byte marker = payload.Span[0];
         if (marker == unchecked((byte)PacketCompressionAlgorithm.None)) {
-            return payload[1..];
+            return (payload[1..], null);
         }
 
         if (marker != (byte)PacketCompressionAlgorithm.ZLib) {
             throw new InvalidDataException($"Unsupported Bedrock compression marker 0x{marker:X2}.");
         }
 
-        using MemoryStream compressed = new(payload[1..].ToArray(), false);
-        using DeflateStream deflate = new(compressed, CompressionMode.Decompress);
-        using MemoryStream batch = new();
-        deflate.CopyTo(batch);
-        return batch.ToArray();
+        ReadOnlyMemory<byte> compressedData = payload[1..];
+        byte[]? inputBuffer = null;
+        if (!MemoryMarshal.TryGetArray(compressedData, out ArraySegment<byte> compressedSegment)) {
+            inputBuffer = ArrayPool<byte>.Shared.Rent(compressedData.Length);
+            compressedData.Span.CopyTo(inputBuffer);
+            compressedSegment = new ArraySegment<byte>(inputBuffer, 0, compressedData.Length);
+        }
+
+        try {
+            using MemoryStream compressed = new(compressedSegment.Array!, compressedSegment.Offset, compressedSegment.Count, false, true);
+            using DeflateStream deflate = new(compressed, CompressionMode.Decompress);
+            using MemoryStream batch = new();
+            deflate.CopyTo(batch);
+
+            int length = checked((int)batch.Length);
+            byte[] output = ArrayPool<byte>.Shared.Rent(length);
+            batch.GetBuffer().AsSpan(0, length).CopyTo(output);
+            return (output.AsMemory(0, length), output);
+        } finally {
+            if (inputBuffer is not null) ArrayPool<byte>.Shared.Return(inputBuffer, clearArray: true);
+        }
     }
 
     #endregion

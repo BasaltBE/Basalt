@@ -281,7 +281,17 @@ public sealed class Chunk(int x, int z) {
         int maximumY = Dimension?.MaximumY ?? 319;
         int minimumSubChunkY = minimumY >> 4;
         int subChunkCount = (Dimension?.HeightRange ?? 384) >> 4;
-        List<ChunkStorageEntry> entries = new(subChunkCount + 2);
+
+        int entryCount = 1;
+        for (int subChunkY = minimumSubChunkY; subChunkY < minimumSubChunkY + subChunkCount; subChunkY++) {
+            if (GetSubChunk(subChunkY) is { Empty: false }) entryCount++;
+        }
+        if (blockActors is { Count: > 0 }) entryCount++;
+        if (PendingTicks is not null) entryCount++;
+
+        ChunkStorageEntry[] entries = new ChunkStorageEntry[entryCount];
+        int entryIndex = 0;
+
         using (BinaryStream stream = BinaryStream.Rent(64 * 1024)) {
             BinaryWriter writer = stream.GetWriter();
             for (int z = 0; z < 16; z++) {
@@ -314,7 +324,7 @@ public sealed class Chunk(int x, int z) {
                 }
             }
             if (upperBiomeData is not null) writer.WriteBytes(upperBiomeData);
-            entries.Add(new ChunkStorageEntry(ChunkStorageType.Data3D, 0, stream.Buffer[..stream.Offset].ToArray()));
+            entries[entryIndex++] = new ChunkStorageEntry(ChunkStorageType.Data3D, 0, stream.Buffer[..stream.Offset].ToArray());
         }
 
         for (int subChunkY = minimumSubChunkY; subChunkY < minimumSubChunkY + subChunkCount; subChunkY++) {
@@ -323,7 +333,7 @@ public sealed class Chunk(int x, int z) {
             using BinaryStream stream = BinaryStream.Rent(64 * 1024);
             BinaryWriter writer = stream.GetWriter();
             subChunk.Serialize(ref writer, checked((sbyte)subChunkY), ChunkSerializationMode.LevelDb);
-            entries.Add(new ChunkStorageEntry(ChunkStorageType.SubChunk, checked((sbyte)subChunkY), stream.Buffer[..stream.Offset].ToArray()));
+            entries[entryIndex++] = new ChunkStorageEntry(ChunkStorageType.SubChunk, checked((sbyte)subChunkY), stream.Buffer[..stream.Offset].ToArray());
         }
 
         if (blockActors is { Count: > 0 }) {
@@ -333,23 +343,27 @@ public sealed class Chunk(int x, int z) {
                 foreach (BlockActor actor in actors.Values) actor.OnWrite(actor.Nbt);
             }
             foreach (CompoundTag actor in blockActors.Values) NbtCodec.Write(actor, ref writer, Options.LittleEndian);
-            entries.Add(new ChunkStorageEntry(ChunkStorageType.BlockActor, 0, stream.Buffer[..stream.Offset].ToArray()));
+            entries[entryIndex++] = new ChunkStorageEntry(ChunkStorageType.BlockActor, 0, stream.Buffer[..stream.Offset].ToArray());
         }
 
         if (PendingTicks is { } pendingTicks) {
             int pendingSize = pendingTicks.GetSize(Options.LittleEndian);
             int existingSize = 0;
-            foreach (ChunkStorageEntry entry in entries) existingSize = checked(existingSize + entry.Data.Length);
+            foreach (ChunkStorageEntry entry in entries.AsSpan(0, entryIndex)) existingSize = checked(existingSize + entry.Data.Length);
             if (pendingSize > WorldProviderService.MaximumChunkDataBytes - existingSize)
                 throw new InvalidDataException("Pending ticks exceed the remaining chunk storage limit.");
 
             byte[] data = new byte[pendingSize];
             int offset = 0;
             NbtCodec.Write(pendingTicks, data, ref offset, Options.LittleEndian);
-            entries.Add(new ChunkStorageEntry(ChunkStorageType.PendingTicks, 0, data));
+            // A block actor can add pending ticks in OnWrite after the initial count.
+            if (entryIndex == entries.Length) Array.Resize(ref entries, entryIndex + 1);
+            entries[entryIndex++] = new ChunkStorageEntry(ChunkStorageType.PendingTicks, 0, data);
         }
 
-        return entries.ToArray();
+        if (entryIndex != entries.Length) Array.Resize(ref entries, entryIndex);
+
+        return entries;
     }
 
     public static Chunk Deserialize(int x, int z, ChunkStorageEntry[] entries, Dimension dimension) {

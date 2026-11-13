@@ -37,6 +37,6 @@ public sealed class NetworkItemInstanceDescriptor : DataType {
         int userDataLength = checked((int)reader.ReadVarUInt());
         UserDataBuffer = userDataLength == 0
             ? string.Empty
-            : Convert.ToBase64String(reader.ReadBytes(userDataLength).ToArray());
+            : Convert.ToBase64String(reader.ReadBytes(userDataLength));
     }
 }

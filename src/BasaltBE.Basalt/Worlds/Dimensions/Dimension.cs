@@ -829,9 +829,9 @@ public sealed partial class Dimension : IDisposable {
             if (chunks.TryGetValue(key, out Chunk? chunk) && chunk is not null) {
                 if (chunk.PendingTicks is { } pending && state.CanceledRecords is { Count: > 0 } consumedRecords &&
                     pending.Get<ListTag>("tickList") is { } pendingTicks) {
-                    pendingTicks.Value.RemoveAll(record =>
-                        record is CompoundTag compound && consumedRecords.Contains(compound)
-                    );
+                    for (int index = pendingTicks.Value.Count - 1; index >= 0; index--)
+                        if (pendingTicks.Value[index] is CompoundTag compound && consumedRecords.Contains(compound))
+                            pendingTicks.Value.RemoveAt(index);
                     if (pending.Tags.Count == 2 && pendingTicks.Value.Count == 0) chunk.PendingTicks = null;
                 }
 

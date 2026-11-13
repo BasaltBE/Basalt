@@ -1,3 +1,4 @@
+using System.Buffers;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items.Types;
@@ -139,36 +140,43 @@ public class Container {
         if (item.Container is not null)
             throw new InvalidOperationException("Remove an item stack from its current slot before adding it.");
 
-        List<int> changedSlots = [];
+        int capacity = Math.Min(item.StackSize, items.Length);
+        int[]? changedBuffer = capacity > 128 ? ArrayPool<int>.Shared.Rent(capacity) : null;
+        Span<int> changedSlots = changedBuffer is null ? stackalloc int[capacity] : changedBuffer;
+        int changedCount = 0;
         int remaining = item.StackSize;
-        lock (sync) {
-            for (int i = 0; i < items.Length && remaining > 0; i++) {
-                ItemStack? existing = items[i];
-                if (existing is null || !CanContain(i, item) || !existing.CanStackWith(item) || existing.StackSize >= item.Type.MaxAmount)
-                    continue;
+        try {
+            lock (sync) {
+                for (int i = 0; i < items.Length && remaining > 0; i++) {
+                    ItemStack? existing = items[i];
+                    if (existing is null || !CanContain(i, item) || !existing.CanStackWith(item) || existing.StackSize >= item.Type.MaxAmount)
+                        continue;
 
-                int moved = Math.Min(remaining, item.Type.MaxAmount - existing.StackSize);
-                existing.SetStackSizeRaw((ushort)(existing.StackSize + moved));
-                remaining -= moved;
-                changedSlots.Add(i);
+                    int moved = Math.Min(remaining, item.Type.MaxAmount - existing.StackSize);
+                    existing.SetStackSize((ushort)(existing.StackSize + moved), update: false);
+                    remaining -= moved;
+                    changedSlots[changedCount++] = i;
+                }
+
+                for (int i = 0; i < items.Length && remaining > 0; i++) {
+                    if (items[i] is not null || !CanContain(i, item)) continue;
+
+                    int moved = Math.Min(remaining, item.Type.MaxAmount);
+                    ItemStack added = item.Clone((ushort)moved);
+                    added.Attach(this, i);
+                    items[i] = added;
+                    remaining -= moved;
+                    changedSlots[changedCount++] = i;
+                }
             }
 
-            for (int i = 0; i < items.Length && remaining > 0; i++) {
-                if (items[i] is not null || !CanContain(i, item)) continue;
+            item.SetStackSize((ushort)remaining, update: false);
+            foreach (int slot in changedSlots[..changedCount]) UpdateSlot(slot);
 
-                int moved = Math.Min(remaining, item.Type.MaxAmount);
-                ItemStack added = item.Clone((ushort)moved);
-                added.Attach(this, i);
-                items[i] = added;
-                remaining -= moved;
-                changedSlots.Add(i);
-            }
+            return remaining == 0 ? null : item;
+        } finally {
+            if (changedBuffer is not null) ArrayPool<int>.Shared.Return(changedBuffer);
         }
-
-        item.SetStackSizeRaw((ushort)remaining);
-        foreach (int slot in changedSlots) UpdateSlot(slot);
-
-        return remaining == 0 ? null : item;
     }
 
     public ItemStack? TakeItem(int slot, ushort amount = 1) {
@@ -187,12 +195,30 @@ public class Container {
                 items[slot] = null;
                 existing.Detach();
             } else {
-                existing.SetStackSizeRaw((ushort)(existing.StackSize - taken));
+                existing.SetStackSize((ushort)(existing.StackSize - taken), update: false);
             }
         }
 
         UpdateSlot(slot);
         return removed;
+    }
+
+    internal void ConsumeItem(int slot, ushort amount) {
+        ArgumentOutOfRangeException.ThrowIfNegative(slot);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(slot, items.Length);
+        if (amount == 0) return;
+
+        lock (sync) {
+            if (items[slot] is not { } item) return;
+            if (amount >= item.StackSize) {
+                items[slot] = null;
+                item.Detach();
+            } else {
+                item.SetStackSize((ushort)(item.StackSize - amount), update: false);
+            }
+        }
+
+        UpdateSlot(slot);
     }
 
     public void Swap(int firstSlot, int secondSlot) {
@@ -235,6 +261,7 @@ public class Container {
         ItemStack?[] snapshot;
         Player[] recipients;
         lock (sync) {
+            if (viewers.Count == 0) return;
             snapshot = (ItemStack?[])items.Clone();
             recipients = [.. viewers];
         }
@@ -282,6 +309,8 @@ public class Container {
     };
 
     private void SendSlot(Player[] recipients, int slot, ItemStack? item) {
+        if (recipients.Length == 0) return;
+
         NetworkItemStackDescriptor descriptor = item?.ToNetworkStackDescriptor() ?? new NetworkItemStackDescriptor();
         InventorySlotPacket packet = new() {
             ContainerId = unchecked((byte)(sbyte)(SlotOffset > 0 ? ContainerId.PlayerOnlyUi : ContainerId)),

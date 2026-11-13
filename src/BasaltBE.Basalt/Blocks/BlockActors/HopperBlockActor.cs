@@ -91,10 +91,10 @@ public sealed class HopperBlockActor : BlockActor {
 
         for (int slot = 0; slot < source.ContainerSize; slot++) {
             if (source.GetItem(slot) is not { } item || !actor.CanExtract(slot, item, 0) ||
-                InsertItem(item.Clone(1), 1) is not null)
+                Insert(new(item.Type, 1, item.Metadata, item.Nbt), 1) is not null)
                 continue;
 
-            source.TakeItem(slot);
+            source.ConsumeItem(slot, 1);
             return true;
         }
 
@@ -117,7 +117,7 @@ public sealed class HopperBlockActor : BlockActor {
                         item.Position.X < Position.X || item.Position.X >= Position.X + 1 ||
                         item.Position.Y < Position.Y + 0.5f || item.Position.Y >= Position.Y + 2 ||
                         item.Position.Z < Position.Z || item.Position.Z >= Position.Z + 1 ||
-                        InsertItem(item.Item.Clone(1), 1) is not null)
+                        Insert(new(item.Item.Type, 1, item.Item.Metadata, item.Item.Nbt), 1) is not null)
                         continue;
 
                     item.TakeItems(1);
@@ -147,9 +147,11 @@ public sealed class HopperBlockActor : BlockActor {
         if (ReferenceEquals(target.Inventory, Container)) return false;
 
         for (int slot = 0; slot < Container.ContainerSize; slot++) {
-            if (Container.GetItem(slot) is not { } item || target.InsertItem(item.Clone(1), targetFace) is not null) continue;
+            if (Container.GetItem(slot) is not { } item ||
+                target.Insert(new(item.Type, 1, item.Metadata, item.Nbt), targetFace) is not null)
+                continue;
 
-            Container.TakeItem(slot);
+            Container.ConsumeItem(slot, 1);
             return true;
         }
 

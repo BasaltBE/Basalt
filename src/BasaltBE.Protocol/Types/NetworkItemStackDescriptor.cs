@@ -23,7 +23,7 @@ public sealed class NetworkItemStackDescriptor : DataType {
         uint userDataLength = reader.ReadVarUInt();
         UserData = userDataLength == 0
             ? string.Empty
-            : Convert.ToBase64String(reader.ReadBytes(checked((int)userDataLength)).ToArray());
+            : Convert.ToBase64String(reader.ReadBytes(checked((int)userDataLength)));
     }
 
     public override void Write(ref BinaryWriter writer) {

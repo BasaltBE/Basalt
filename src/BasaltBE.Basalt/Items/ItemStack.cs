@@ -46,12 +46,14 @@ public sealed class ItemStack {
         ) {
     }
 
-    public void SetStackSize(ushort value) {
-        value = (ushort)Math.Min(value, Type.MaxAmount);
-        if (StackSize == value) return;
+    public void SetStackSize(ushort value, bool update = true) {
+        if (update) value = (ushort)Math.Min(value, Type.MaxAmount);
+        if (stackSize == value) return;
 
-        SetStackSizeRaw(value);
-        Container?.ItemChanged(this, Slot);
+        stackSize = value;
+        netId = Interlocked.Increment(ref nextNetId);
+
+        if (update) Container?.ItemChanged(this, Slot);
     }
 
     public void SetMetadata(uint value) {
@@ -256,12 +258,6 @@ public sealed class ItemStack {
         };
     }
 
-    internal void SetStackSizeRaw(ushort value) {
-        if (stackSize == value) return;
-        stackSize = value;
-        netId = Interlocked.Increment(ref nextNetId);
-    }
-
     internal void SetMetadataRaw(uint value) {
         if (Metadata == value) return;
         Metadata = value;
@@ -295,27 +291,9 @@ public sealed class ItemStack {
     }
 
     private static CompoundTag? CloneNbt(CompoundTag? tag) {
-        if (tag is null) return null;
-
-        using BinaryStream stream = BinaryStream.Rent(tag.GetSize());
-        BinaryWriter writer = stream.GetWriter();
-        BasaltBE.Nbt.Nbt.Write(tag, ref writer);
-        int offset = 0;
-        return BasaltBE.Nbt.Nbt.Read(stream.Buffer.Span[..stream.Offset], ref offset) as CompoundTag;
+        return tag is null ? null : BasaltBE.Nbt.Nbt.Clone(tag);
     }
 
-    private static bool NbtEquals(CompoundTag? left, CompoundTag? right) {
-        if (ReferenceEquals(left, right)) return true;
-        if (left is null || right is null) return false;
-
-        return CloneNbtBytes(left).AsSpan().SequenceEqual(CloneNbtBytes(right));
-    }
-
-    private static byte[] CloneNbtBytes(CompoundTag tag) {
-        using BinaryStream stream = BinaryStream.Rent(tag.GetSize());
-        BinaryWriter writer = stream.GetWriter();
-        BasaltBE.Nbt.Nbt.Write(tag, ref writer);
-        return stream.Buffer.Span[..stream.Offset].ToArray();
-    }
+    private static bool NbtEquals(CompoundTag? left, CompoundTag? right) => BasaltBE.Nbt.Nbt.AreEqual(left, right);
 
 }
