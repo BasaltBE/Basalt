@@ -1,0 +1,533 @@
+using System.Numerics;
+using BasaltBE.Basalt.Blocks;
+using BasaltBE.Basalt.Blocks.Types;
+using BasaltBE.Basalt.Entities.Enums;
+using BasaltBE.Basalt.Entities.Types;
+using BasaltBE.Basalt.Geometry;
+using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Types;
+using BasaltBE.Basalt.Worlds.Dimensions;
+using BasaltBE.Nbt.Types;
+using BasaltBE.Protocol.Packets;
+using BasaltBE.Protocol.Types;
+
+namespace BasaltBE.Basalt.Entities.Traits;
+
+[EntityTraitAppliesTo(Identifiers = [
+    "minecraft:arrow", "minecraft:egg", "minecraft:ender_pearl", "minecraft:eye_of_ender_signal",
+    "minecraft:snowball", "minecraft:wind_charge_projectile"
+])]
+public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
+    private const float ArrowGravity = 0.05f;
+    private const float ThrowableGravity = 0.03f;
+    private const float EnderPearlGravity = 0.025f;
+    private const float EyeFlightHeight = 10;
+    private const float AirDrag = 0.01f;
+    private const float ThrowableWaterDrag = 0.2f;
+    private const float ArrowWaterDrag = 0.4f;
+    private const int OwnerGraceTicks = 5;
+    private const int MaximumLifeTicks = 6000;
+    private const int ArrowGroundLifetimeTicks = 6000;
+    private const float MaximumSpeed = 64;
+    private const float WindChargeRadius = 4;
+    private EntityMovementTrait? movement;
+    private Entity? owner;
+    private int life;
+    private int ownerGraceTicks;
+    private float eyeLaunchY;
+    private bool inGround;
+    private bool critical;
+    private bool pickup = true;
+    private float damage = 2;
+    private float knockback;
+    private int ignitionTicks;
+    internal Vec3? SpawnPosition;
+    internal ulong SpawnTick;
+
+    public override void OnAdd() {
+        Entity.CollisionWidth = 0.25f;
+        Entity.CollisionHeight = 0.25f;
+        Entity.MovementUpdateInterval = 1;
+        Entity.SetFlag(ActorFlag.HasCollision, true);
+        Entity.SetFlag(ActorFlag.HasGravity, true);
+        movement = new EntityMovementTrait(Entity) { ProjectileControlled = true };
+        Entity.AddTrait(movement);
+    }
+
+    public override void OnDespawn() {
+        owner = null;
+    }
+
+    public override void OnSpawn() {
+        if (owner is null || Entity.SpawnedDimension is not { } dimension) return;
+
+        SpawnPosition = new Vec3 { X = Entity.Position.X, Y = Entity.Position.Y, Z = Entity.Position.Z };
+        SpawnTick = dimension.TickValue;
+        Tick();
+    }
+
+    public override void Read(CompoundTag tag) {
+        life = Math.Clamp((int)(tag.Get<ShortTag>("life")?.Value ?? 0), 0, MaximumLifeTicks);
+        inGround = tag.Get<ByteTag>("inGround") is { Value: not 0 };
+        critical = tag.Get<ByteTag>("IsCritical") is { Value: not 0 };
+        pickup = tag.Get<ByteTag>("pickup") is not { Value: 0 };
+
+        float savedDamage = tag.Get<FloatTag>("damage")?.Value ?? 2;
+        damage = float.IsFinite(savedDamage) ? Math.Clamp(savedDamage, 0, 1000) : 2;
+
+        knockback = Math.Clamp((int)(tag.Get<ByteTag>("Punch")?.Value ?? 0), 0, 32);
+        ignitionTicks = Math.Clamp(tag.Get<ShortTag>("Fire")?.Value ?? 0, (short)0, short.MaxValue);
+
+        Entity.SetFlag(ActorFlag.HasGravity, !inGround);
+        Entity.SetFlag(ActorFlag.Critical, critical);
+        if (inGround && movement is not null) movement.Motion.X = movement.Motion.Y = movement.Motion.Z = 0;
+    }
+
+    public override void Write(CompoundTag tag) {
+        tag.Add("life", new ShortTag { Value = checked((short)Math.Min(life, short.MaxValue)) });
+        tag.Add("inGround", new ByteTag { Value = inGround ? (byte)1 : (byte)0 });
+        tag.Add("IsCritical", new ByteTag { Value = critical ? (byte)1 : (byte)0 });
+        tag.Add("pickup", new ByteTag { Value = pickup ? (byte)1 : (byte)0 });
+        tag.Add("damage", new FloatTag { Value = damage });
+
+        if (knockback > 0) tag.Add("Punch", new ByteTag { Value = (byte)Math.Min(knockback, byte.MaxValue) });
+        if (ignitionTicks > 0) tag.Add("Fire", new ShortTag { Value = (short)Math.Min(ignitionTicks, short.MaxValue) });
+    }
+
+    public void Launch(Entity shooter, Vec3 velocity, float arrowDamage = 2, int punch = 0, int flameTicks = 0, bool isCritical = false) {
+        ArgumentNullException.ThrowIfNull(shooter);
+        ArgumentNullException.ThrowIfNull(velocity);
+        if (movement is null) throw new InvalidOperationException("Projectile movement is unavailable.");
+        if (!float.IsFinite(velocity.X) || !float.IsFinite(velocity.Y) || !float.IsFinite(velocity.Z))
+            throw new ArgumentOutOfRangeException(nameof(velocity));
+        double speed = Math.Sqrt((double)velocity.X * velocity.X + (double)velocity.Y * velocity.Y + (double)velocity.Z * velocity.Z);
+        if (speed == 0 || speed > MaximumSpeed)
+            throw new ArgumentOutOfRangeException(nameof(velocity), $"Projectile speed must be greater than 0 and no more than {MaximumSpeed}.");
+
+        owner = shooter;
+        ownerGraceTicks = OwnerGraceTicks;
+        eyeLaunchY = Entity.Position.Y;
+        damage = float.IsFinite(arrowDamage) ? Math.Clamp(arrowDamage, 0, 1000) : 2;
+        knockback = Math.Clamp(punch, 0, 32);
+        ignitionTicks = Math.Clamp(flameTicks, 0, short.MaxValue);
+        critical = isCritical;
+        inGround = false;
+        life = 0;
+        Entity.SetFlag(ActorFlag.Critical, critical);
+        Entity.SetFlag(ActorFlag.HasGravity, Entity.Type?.Identifier != "minecraft:eye_of_ender_signal");
+        movement.Motion.X = velocity.X;
+        movement.Motion.Y = velocity.Y;
+        movement.Motion.Z = velocity.Z;
+        FaceMotion(new Vector3(velocity.X, velocity.Y, velocity.Z));
+    }
+
+    public override void Tick() {
+        if (Entity.Dead || Entity.SpawnedDimension is not { } dimension || movement is null ||
+            ++life > MaximumLifeTicks) {
+            if (!Entity.Dead && Entity.SpawnedDimension is not null) Remove();
+            return;
+        }
+
+        if (ownerGraceTicks > 0) ownerGraceTicks--;
+        if (inGround) {
+            if (Entity.Type?.Identifier == "minecraft:arrow") {
+                PickUp(dimension);
+                if (life >= ArrowGroundLifetimeTicks) Remove();
+            }
+            return;
+        }
+
+        bool arrow = Entity.Type?.Identifier == "minecraft:arrow";
+        bool eye = Entity.Type?.Identifier == "minecraft:eye_of_ender_signal";
+        if (eye && (life > 80 || Entity.Position.Y >= eyeLaunchY + EyeFlightHeight)) {
+            if (Random.Shared.Next(5) != 0 && ItemPalette.Find("minecraft:ender_eye") is { } eyeItem) {
+                ItemEntity drop = new(new ItemStack(eyeItem));
+                drop.Position.X = Entity.Position.X;
+                drop.Position.Y = Entity.Position.Y;
+                drop.Position.Z = Entity.Position.Z;
+                drop.Spawn(dimension);
+            }
+            ProjectileSound(dimension, "eyeofender.break");
+            Remove();
+            return;
+        }
+
+        bool water = Entity.GetFluidContact().WaterDepth > 0;
+        Vector3 velocity = new(movement.Motion.X, movement.Motion.Y, movement.Motion.Z);
+        if (water) {
+            float inertia = arrow ? 1 - ArrowWaterDrag : 1 - ThrowableWaterDrag;
+            velocity.X *= inertia;
+            velocity.Y *= inertia;
+            velocity.Z *= inertia;
+        }
+        if (!arrow && !eye) {
+            velocity.Y -= Entity.Type?.Identifier == "minecraft:ender_pearl" ? EnderPearlGravity : ThrowableGravity;
+            if (!water) velocity *= 1 - AirDrag;
+        }
+
+        double speed = Math.Sqrt((double)velocity.X * velocity.X + (double)velocity.Y * velocity.Y + (double)velocity.Z * velocity.Z);
+        if (speed > MaximumSpeed) velocity *= (float)(MaximumSpeed / speed);
+
+        Vector3 start = new(Entity.Position.X, Entity.Position.Y + Entity.CollisionHeight * 0.5f, Entity.Position.Z);
+        Vector3 end = start + velocity;
+        float? blockTime = FindBlockHit(dimension, start, end);
+        Entity? target = FindEntityHit(dimension, start, end, blockTime, out float entityTime);
+        if (target is not null) {
+            Entity.Position.X = start.X + velocity.X * entityTime;
+            Entity.Position.Y = start.Y + velocity.Y * entityTime - Entity.CollisionHeight * 0.5f;
+            Entity.Position.Z = start.Z + velocity.Z * entityTime;
+            Entity.OnMove();
+            HitEntity(dimension, target, velocity);
+            return;
+        }
+
+        if (blockTime is { } hitTime) {
+            Entity.Position.X = start.X + velocity.X * hitTime;
+            Entity.Position.Y = start.Y + velocity.Y * hitTime - Entity.CollisionHeight * 0.5f;
+            Entity.Position.Z = start.Z + velocity.Z * hitTime;
+            Entity.OnMove();
+            HitBlock(dimension);
+            return;
+        }
+
+        Entity.Position.X += velocity.X;
+        Entity.Position.Y += velocity.Y;
+        Entity.Position.Z += velocity.Z;
+        FaceMotion(velocity);
+        Entity.OnMove();
+
+        if (arrow) {
+            if (!water) velocity *= 1 - AirDrag;
+            velocity.Y -= ArrowGravity;
+        }
+        movement.Motion.X = velocity.X;
+        movement.Motion.Y = velocity.Y;
+        movement.Motion.Z = velocity.Z;
+    }
+
+    private float? FindBlockHit(Dimension dimension, Vector3 start, Vector3 end) {
+        float? nearest = null;
+        float radius = Entity.CollisionWidth * 0.5f;
+        float halfHeight = Entity.CollisionHeight * 0.5f;
+        Vector3 delta = end - start;
+        int x = (int)MathF.Floor(start.X);
+        int y = (int)MathF.Floor(start.Y);
+        int z = (int)MathF.Floor(start.Z);
+        int stepX = Math.Sign(delta.X);
+        int stepY = Math.Sign(delta.Y);
+        int stepZ = Math.Sign(delta.Z);
+        float deltaX = stepX == 0 ? float.PositiveInfinity : MathF.Abs(1 / delta.X);
+        float deltaY = stepY == 0 ? float.PositiveInfinity : MathF.Abs(1 / delta.Y);
+        float deltaZ = stepZ == 0 ? float.PositiveInfinity : MathF.Abs(1 / delta.Z);
+        float nextX = stepX switch {
+            > 0 => (x + 1 - start.X) / delta.X,
+            < 0 => (start.X - x) / -delta.X,
+            _ => float.PositiveInfinity
+        };
+        float nextY = stepY switch {
+            > 0 => (y + 1 - start.Y) / delta.Y,
+            < 0 => (start.Y - y) / -delta.Y,
+            _ => float.PositiveInfinity
+        };
+        float nextZ = stepZ switch {
+            > 0 => (z + 1 - start.Z) / delta.Z,
+            < 0 => (start.Z - z) / -delta.Z,
+            _ => float.PositiveInfinity
+        };
+        int rangeX = (int)MathF.Ceiling(radius);
+        int rangeY = (int)MathF.Ceiling(halfHeight);
+        int rangeZ = (int)MathF.Ceiling(radius);
+        Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
+
+        while (true) {
+            for (int blockX = x - rangeX; blockX <= x + rangeX; blockX++) {
+                for (int blockZ = z - rangeZ; blockZ <= z + rangeZ; blockZ++) {
+                    bool loaded = dimension.GetChunk(blockX >> 4, blockZ >> 4) is not null;
+                    for (int blockY = Math.Max(dimension.MinimumY, y - rangeY);
+                        blockY <= Math.Min(dimension.MaximumY, y + rangeY);
+                        blockY++) {
+                        int count;
+                        if (loaded) {
+                            count = dimension.GetPermutation(blockX, blockY, blockZ).GetCollisionBoxes(boxes);
+                        } else {
+                            boxes[0] = new(0, 0, 0, 1, 1, 1);
+                            count = 1;
+                        }
+
+                        for (int index = 0; index < count; index++) {
+                            BlockCollisionBox box = boxes[index];
+                            AxisAlignedBox bounds = new(
+                                new Vector3(blockX + box.MinX, blockY + box.MinY, blockZ + box.MinZ),
+                                new Vector3(blockX + box.MaxX, blockY + box.MaxY, blockZ + box.MaxZ)
+                            );
+                            if (!bounds.Expand(new Vector3(radius, halfHeight, radius))
+                                    .IntersectsSegment(start, end, out float time, out _) ||
+                                nearest is { } previous && time >= previous)
+                                continue;
+
+                            nearest = time;
+                        }
+                    }
+                }
+            }
+
+            float next = Math.Min(nextX, Math.Min(nextY, nextZ));
+            if (next > 1 || float.IsPositiveInfinity(next)) return nearest;
+            if (nextX <= nextY && nextX <= nextZ) {
+                x += stepX;
+                nextX += deltaX;
+            } else if (nextY <= nextZ) {
+                y += stepY;
+                nextY += deltaY;
+            } else {
+                z += stepZ;
+                nextZ += deltaZ;
+            }
+        }
+    }
+
+    private Entity? FindEntityHit(Dimension dimension, Vector3 start, Vector3 end, float? blockTime, out float nearest) {
+        nearest = blockTime ?? 1;
+        Entity? closest = null;
+        float radius = Entity.CollisionWidth * 0.5f;
+        float halfHeight = Entity.CollisionHeight * 0.5f;
+        int minCellX = (int)MathF.Floor(Math.Min(start.X, end.X) - 1) >> 3;
+        int maxCellX = (int)MathF.Floor(Math.Max(start.X, end.X) + 1) >> 3;
+        int minCellZ = (int)MathF.Floor(Math.Min(start.Z, end.Z) - 1) >> 3;
+        int maxCellZ = (int)MathF.Floor(Math.Max(start.Z, end.Z) + 1) >> 3;
+
+        for (int x = minCellX; x <= maxCellX; x++) {
+            for (int z = minCellZ; z <= maxCellZ; z++) {
+                foreach (Entity other in dimension.EntityIndex.GetCellEntities(x, z)) {
+                    if (ReferenceEquals(other, Entity) ||
+                        ReferenceEquals(other, owner) && ownerGraceTicks > 0 ||
+                        other.Dead || other.Type is null || other is ItemEntity ||
+                        other.GetTrait<ProjectileTrait>() is not null ||
+                        other is Player player && (!player.Spawned || player.Disposed))
+                        continue;
+
+                    float targetHeight = other.GetCollisionHeight();
+                    float width = Math.Max(other.CollisionWidth, 0.25f) * 0.5f;
+                    float height = Math.Max(targetHeight, 0.25f) * 0.5f;
+                    AxisAlignedBox bounds = new(
+                        new Vector3(other.Position.X - width, other.Position.Y + targetHeight * 0.5f - height,
+                            other.Position.Z - width),
+                        new Vector3(other.Position.X + width, other.Position.Y + targetHeight * 0.5f + height,
+                            other.Position.Z + width)
+                    );
+                    if (!bounds.Expand(new Vector3(radius, halfHeight, radius))
+                        .IntersectsSegment(start, end, out float time, out _))
+                        continue;
+
+                    if ((blockTime is { } block && time >= block) ||
+                        (closest is not null && time >= nearest))
+                        continue;
+
+                    nearest = time;
+                    closest = other;
+                }
+            }
+        }
+
+        return closest;
+    }
+
+    private void HitEntity(Dimension dimension, Entity target, Vector3 velocity) {
+        if (Entity.Type?.Identifier == "minecraft:ender_pearl") {
+            TeleportOwner(dimension);
+        } else if (Entity.Type?.Identifier == "minecraft:wind_charge_projectile") {
+            WindBurst(dimension);
+        } else if (Entity.Type?.Identifier == "minecraft:arrow") {
+            int arrowDamage = (int)MathF.Ceiling(velocity.Length() * damage);
+            if (critical) arrowDamage += Random.Shared.Next(arrowDamage / 2 + 2);
+            target.GetTrait<EntityHealthTrait>()?.ApplyDamage(arrowDamage, EntityDamageCause.Entity, owner, ignitionTicks);
+            if (knockback > 0 && target.GetTrait<EntityMovementTrait>() is { } targetMovement) {
+                float length = MathF.Sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z);
+                if (length > 0) {
+                    targetMovement.Motion.X += velocity.X / length * knockback * 0.6f;
+                    targetMovement.Motion.Z += velocity.Z / length * knockback * 0.6f;
+                    targetMovement.Motion.Y = Math.Max(targetMovement.Motion.Y, 0.1f);
+                    dimension.Broadcast(new SetActorMotionPacket {
+                        TargetRuntimeId = target.RuntimeId,
+                        Motion = targetMovement.Motion
+                    }, target);
+                }
+            }
+            ProjectileSound(dimension, "projectile.hit");
+            Remove();
+        } else {
+            ProjectileSound(dimension, "projectile.hit");
+            if (Entity.Type?.Identifier == "minecraft:egg") Hatch(dimension);
+            Remove();
+        }
+    }
+
+    private void HitBlock(Dimension dimension) {
+        if (Entity.Type?.Identifier == "minecraft:ender_pearl") TeleportOwner(dimension);
+        else if (Entity.Type?.Identifier == "minecraft:wind_charge_projectile") WindBurst(dimension);
+        else if (Entity.Type?.Identifier == "minecraft:arrow") Stick();
+        else {
+            ProjectileSound(dimension, "projectile.hit");
+            if (Entity.Type?.Identifier == "minecraft:egg") Hatch(dimension);
+            Remove();
+        }
+    }
+
+    private void Stick() {
+        inGround = true;
+        life = 0;
+        Entity.SetFlag(ActorFlag.HasGravity, false);
+        movement!.Motion.X = movement.Motion.Y = movement.Motion.Z = 0;
+    }
+
+    private void PickUp(Dimension dimension) {
+        if (!pickup) return;
+        if (ItemPalette.Find("minecraft:arrow") is not { } arrow) return;
+
+        foreach (Player player in dimension.GetPlayers()) {
+            if (player.SpawnedDimension != dimension || !player.Spawned || player.Disposed || player.Dead) continue;
+
+            float dx = player.Position.X - Entity.Position.X;
+            float dy = player.Position.Y - Entity.Position.Y;
+            float dz = player.Position.Z - Entity.Position.Z;
+            if (MathF.Abs(dy) > 2f || dx * dx + dz * dz > 6.25f) continue;
+
+            using Lock.Scope sync = player.Sync.EnterScope();
+            if (player.SpawnedDimension != dimension || !player.Spawned || player.Disposed || player.Dead ||
+                player.GetTrait<PlayerInventoryTrait>() is not { } inventory)
+                continue;
+
+            if (inventory.Inventory.AddItem(new ItemStack(arrow)) is not null) continue;
+            dimension.Broadcast(new TakeItemActorPacket {
+                ItemRuntimeId = Entity.RuntimeId,
+                ActorRuntimeId = player.RuntimeId
+            }, Entity);
+            ProjectileSound(dimension, "random.pop");
+            Remove();
+            return;
+        }
+    }
+
+    private void TeleportOwner(Dimension dimension) {
+        if (owner is not Player player || !player.Spawned || player.Disposed || player.Dead ||
+            !ReferenceEquals(player.Dimension, dimension) ||
+            !SpaceFree(dimension, player, Entity.Position.X, Entity.Position.Y, Entity.Position.Z)) {
+            Remove();
+            return;
+        }
+
+        player.Teleport(new Vec3 { X = Entity.Position.X, Y = Entity.Position.Y, Z = Entity.Position.Z });
+        player.GetTrait<EntityHealthTrait>()?.ApplyDamage(5, EntityDamageCause.Unknown, player);
+        ProjectileSound(dimension, "portal.travel");
+        Remove();
+    }
+
+    private static bool SpaceFree(Dimension dimension, Player player, float x, float y, float z) {
+        int blockX = (int)MathF.Floor(x);
+        int blockY = (int)MathF.Floor(y);
+        int blockZ = (int)MathF.Floor(z);
+        float halfWidth = player.CollisionWidth * 0.5f;
+        float height = player.GetCollisionHeight();
+        int minX = (int)MathF.Floor(x - halfWidth);
+        int maxX = (int)MathF.Floor(x + halfWidth);
+        int minZ = (int)MathF.Floor(z - halfWidth);
+        int maxZ = (int)MathF.Floor(z + halfWidth);
+        int maxY = (int)MathF.Floor(y + height);
+        Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
+
+        if (blockY < dimension.MinimumY || maxY > dimension.MaximumY ||
+            dimension.GetChunk(blockX >> 4, blockZ >> 4) is null)
+            return false;
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int bz = minZ; bz <= maxZ; bz++) {
+                if (dimension.GetChunk(bx >> 4, bz >> 4) is null) return false;
+                for (int by = blockY; by <= maxY; by++) {
+                    int count = dimension.GetPermutation(bx, by, bz).GetCollisionBoxes(boxes);
+                    for (int i = 0; i < count; i++) {
+                        BlockCollisionBox box = boxes[i];
+                        if (x + halfWidth > bx + box.MinX && x - halfWidth < bx + box.MaxX &&
+                            y + height > by + box.MinY && y < by + box.MaxY &&
+                            z + halfWidth > bz + box.MinZ && z - halfWidth < bz + box.MaxZ)
+                            return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void WindBurst(Dimension dimension) {
+        int minCellX = (int)MathF.Floor((Entity.Position.X - WindChargeRadius) / 8);
+        int maxCellX = (int)MathF.Floor((Entity.Position.X + WindChargeRadius) / 8);
+        int minCellZ = (int)MathF.Floor((Entity.Position.Z - WindChargeRadius) / 8);
+        int maxCellZ = (int)MathF.Floor((Entity.Position.Z + WindChargeRadius) / 8);
+        Vector3 origin = new(Entity.Position.X, Entity.Position.Y + Entity.CollisionHeight * 0.5f, Entity.Position.Z);
+
+        for (int x = minCellX; x <= maxCellX; x++) {
+            for (int z = minCellZ; z <= maxCellZ; z++) {
+                foreach (Entity target in dimension.EntityIndex.GetCellEntities(x, z)) {
+                    if (ReferenceEquals(target, Entity) || target.Dead || target.GetTrait<ProjectileTrait>() is not null ||
+                        target.GetTrait<EntityMovementTrait>() is not { } targetMovement)
+                        continue;
+
+                    Vector3 center = new(
+                        target.Position.X,
+                        target.Position.Y + target.GetCollisionHeight() * 0.5f,
+                        target.Position.Z
+                    );
+                    Vector3 direction = center - origin;
+                    float distance = direction.Length();
+                    if (distance > WindChargeRadius) continue;
+                    if (distance < 0.05f) direction = Vector3.UnitY;
+                    else direction /= distance;
+
+                    float strength = (1 - distance / WindChargeRadius) * 1.5f;
+                    targetMovement.Motion.X += direction.X * strength;
+                    targetMovement.Motion.Y += direction.Y * strength + 0.25f;
+                    targetMovement.Motion.Z += direction.Z * strength;
+                    dimension.Broadcast(new SetActorMotionPacket {
+                        TargetRuntimeId = target.RuntimeId,
+                        Motion = targetMovement.Motion
+                    }, target);
+                }
+            }
+        }
+
+        ProjectileSound(dimension, "wind_charge.burst");
+        Remove();
+    }
+
+    private void Hatch(Dimension dimension) {
+        if (Random.Shared.Next(8) != 0 || EntityPalette.Find("minecraft:chicken") is not { } chicken) return;
+        int count = Random.Shared.Next(32) == 0 ? 4 : 1;
+        for (int i = 0; i < count; i++) {
+            Entity chick = new(chicken);
+            chick.SetFlag(ActorFlag.Baby, true);
+            chick.Position.X = Entity.Position.X;
+            chick.Position.Y = Entity.Position.Y;
+            chick.Position.Z = Entity.Position.Z;
+            chick.Spawn(dimension);
+        }
+    }
+
+    private void ProjectileSound(Dimension dimension, string sound) => dimension.Broadcast(new LevelSoundEventPacket {
+        SoundEvent = sound,
+        Position = Entity.Position,
+        ActorIdentifier = Entity.Type?.Identifier ?? string.Empty,
+        ActorUniqueId = unchecked((long)Entity.RuntimeId)
+    }, Entity);
+
+    private void FaceMotion(Vector3 velocity) {
+        Vec2 rotation = Entity.GetRotationFromDirection(new Vec3 { X = velocity.X, Y = velocity.Y, Z = velocity.Z });
+        Entity.Rotation.X = rotation.X;
+        Entity.Rotation.Y = rotation.Y;
+        Entity.HeadRotation = Entity.Rotation.Y;
+    }
+
+    private void Remove() {
+        if (Entity.SpawnedDimension is not { } dimension) return;
+        dimension.Broadcast(new RemoveActorPacket { ActorId = Entity.UniqueId }, Entity);
+        dimension.RemoveEntity(Entity);
+    }
+}

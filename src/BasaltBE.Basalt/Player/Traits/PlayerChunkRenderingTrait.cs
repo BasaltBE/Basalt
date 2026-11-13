@@ -192,7 +192,11 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                     });
                 } else {
                     PrimedTntTrait? primedTnt = entity.GetTrait<PrimedTntTrait>();
-                    Vec3 position = entity.Position;
+                    ProjectileTrait? projectile = entity.GetTrait<ProjectileTrait>();
+                    Vec3? spawnPosition = projectile?.SpawnTick == player.Dimension.TickValue
+                        ? projectile.SpawnPosition
+                        : null;
+                    Vec3 position = spawnPosition ?? entity.Position;
                     if (primedTnt is not null)
                         position = new Vec3 { X = entity.Position.X, Y = entity.Position.Y + 0.5f, Z = entity.Position.Z };
 
@@ -215,6 +219,23 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                                 _ => entity.Flags.CreateSnapshot()
                             }
                     });
+                    if (projectile is not null && entity.GetTrait<EntityMovementTrait>() is { } projectileMovement) {
+                        if (spawnPosition is { } initialPosition) {
+                            MoveActorDeltaPacket firstMove = new();
+                            firstMove.MoveData.ActorRuntimeId = entity.RuntimeId;
+                            firstMove.MoveData.PositionX = initialPosition.X != entity.Position.X ? entity.Position.X : null;
+                            firstMove.MoveData.PositionY = initialPosition.Y != entity.Position.Y ? entity.Position.Y : null;
+                            firstMove.MoveData.PositionZ = initialPosition.Z != entity.Position.Z ? entity.Position.Z : null;
+                            firstMove.MoveData.IsOnGround = false;
+                            firstMove.MoveData.Ticks = 0;
+                            send(firstMove);
+                        }
+
+                        send(new SetActorMotionPacket {
+                            TargetRuntimeId = entity.RuntimeId,
+                            Motion = projectileMovement.Motion
+                        });
+                    }
                 }
                 state = new EntityRenderState(entity);
                 renderedEntities.Add(entity.RuntimeId, state);
@@ -266,7 +287,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                     movementPacket.MoveData.ForceMove = false;
                     movementPacket.MoveData.ForceMoveLocalEntity = false;
                     movementPacket.MoveData.ForceCompletion = false;
-                    movementPacket.MoveData.Ticks = 0;
+                    movementPacket.MoveData.Ticks = (ulong)movementUpdateInterval;
                     movementPackets.Add(movementPacket);
                     state.X = entity.Position.X;
                     state.Y = entity.Position.Y;

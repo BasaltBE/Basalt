@@ -23,6 +23,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     internal Vector2 BroadcastRotation;
     internal float BroadcastHeadRotation;
     internal bool BroadcastOnGround;
+    internal bool ProjectileControlled;
     public readonly Vec3 Motion = new();
     public float Gravity = 0.08f;
     public float Drag = 0.02f;
@@ -50,7 +51,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     }
 
     public override void OnSpawn() {
-        if (Entity is not Player) Entity.SetFlag(ActorFlag.HasGravity, true);
+        if (Entity is not Player && !ProjectileControlled) Entity.SetFlag(ActorFlag.HasGravity, true);
         BroadcastPosition = new Vector3(Entity.Position.X, Entity.Position.Y, Entity.Position.Z);
         BroadcastRotation = new Vector2(Entity.Rotation.X, Entity.Rotation.Y);
         BroadcastHeadRotation = Entity.HeadRotation;
@@ -97,7 +98,9 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     }
 
     public override void Tick() {
-        if (Entity is Player || Entity.Dead || Entity.SpawnedDimension is not Dimension dimension) return;
+        if (Entity is Player || ProjectileControlled || Entity.Dead ||
+            Entity.SpawnedDimension is not Dimension dimension)
+            return;
 
         FluidContact fluid = Entity.GetFluidContact();
         bool water = fluid.WaterDepth > 0;

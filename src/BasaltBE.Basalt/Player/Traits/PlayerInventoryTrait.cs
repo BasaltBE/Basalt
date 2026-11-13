@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Network.Handlers;
@@ -21,6 +22,20 @@ public sealed class PlayerInventoryTrait : EntityTrait {
         LegacySetSlot[]? LegacySetItemSlots
     )> transactions = new();
     private int pendingTransactions;
+    internal ulong BowStartTick;
+    internal int BowSlot = -1;
+
+    internal void StartBow(int slot) {
+        BowStartTick = Entity.SimulationAge;
+        BowSlot = slot;
+        Entity.SetFlag(ActorFlag.UsingItem, true);
+    }
+
+    internal void StopBow() {
+        BowStartTick = 0;
+        BowSlot = -1;
+        Entity.SetFlag(ActorFlag.UsingItem, false);
+    }
 
     public readonly EntityContainer Inventory;
     public readonly EntityContainer Cursor;
@@ -60,6 +75,7 @@ public sealed class PlayerInventoryTrait : EntityTrait {
     public override void OnDespawn() {
         while (transactions.TryDequeue(out _))
             Interlocked.Decrement(ref pendingTransactions);
+        StopBow();
     }
 
     internal bool MatchesItem(int slot, NetworkItemStackDescriptor descriptor, out ItemStack? item) {

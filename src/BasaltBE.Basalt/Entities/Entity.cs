@@ -93,6 +93,48 @@ public class Entity {
     /// </summary>
     public Vec3 GetPosition() => Position;
 
+    public Vec3 GetLookDirection() {
+        if (!float.IsFinite(Rotation.X) || !float.IsFinite(Rotation.Y))
+            throw new InvalidOperationException("Entity rotation must be finite.");
+
+        float pitch = Rotation.X * (MathF.PI / 180);
+        float yaw = Rotation.Y * (MathF.PI / 180);
+        float horizontal = MathF.Cos(pitch);
+        return new Vec3 {
+            X = -MathF.Sin(yaw) * horizontal,
+            Y = -MathF.Sin(pitch),
+            Z = MathF.Cos(yaw) * horizontal
+        };
+    }
+
+    public Vec2 GetRotationTo(Vec3 target) {
+        ArgumentNullException.ThrowIfNull(target);
+        Vec3 head = GetHeadPosition();
+        return GetRotationFromDirection(new Vec3 {
+            X = target.X - head.X,
+            Y = target.Y - head.Y,
+            Z = target.Z - head.Z
+        });
+    }
+
+    public static Vec2 GetRotationFromDirection(Vec3 direction) {
+        ArgumentNullException.ThrowIfNull(direction);
+        if (!float.IsFinite(direction.X) || !float.IsFinite(direction.Y) || !float.IsFinite(direction.Z))
+            throw new ArgumentOutOfRangeException(nameof(direction));
+
+        float scale = Math.Max(MathF.Abs(direction.X), Math.Max(MathF.Abs(direction.Y), MathF.Abs(direction.Z)));
+        if (scale == 0) throw new ArgumentException("Direction must not be zero.", nameof(direction));
+        float x = direction.X / scale;
+        float y = direction.Y / scale;
+        float z = direction.Z / scale;
+        float horizontal = MathF.Sqrt(x * x + z * z);
+
+        return new Vec2 {
+            X = -MathF.Atan2(y, horizontal) * (180 / MathF.PI),
+            Y = MathF.Atan2(-x, z) * (180 / MathF.PI)
+        };
+    }
+
     /// <summary>
     /// Returns a new head-position snapshot.
     /// </summary>

@@ -49,7 +49,7 @@ internal sealed class PlayerAuthInputHandler {
             MathF.Abs(packet.Position.Z) > MaximumCoordinate) {
             return;
         }
-        if (movement.InputTick is ulong previousTick && packet.ClientTick.Tick <= previousTick) return;
+        bool staleInput = movement.InputTick is ulong previousTick && packet.ClientTick.Tick <= previousTick;
 
         Span<bool> inputs = stackalloc bool[(int)PlayerAuthInputData.InternalUpdate + 1];
         inputs.Clear();
@@ -58,15 +58,12 @@ internal sealed class PlayerAuthInputHandler {
             inputs[(int)input] = true;
         }
 
+        if (staleInput) return;
+
         movement.InputTick = packet.ClientTick.Tick;
         if (packet.InputMode is >= InputMode.Mouse and < InputMode.Count) player.InputMode = packet.InputMode;
 
         PlayerInventoryTrait? playerInventory = player.GetTrait<PlayerInventoryTrait>();
-        if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
-            playerInventory is { } foodInventory &&
-            foodInventory.Inventory.GetItem(foodInventory.SelectedSlot) is { Type.FoodNutrition: > 0 } food)
-            player.GetTrait<PlayerHungerTrait>()?.StartEating(foodInventory.SelectedSlot, food);
-
         if (inputs[(int)PlayerAuthInputData.PerformItemInteraction] && packet.ItemUseTransaction is { } interaction) {
             playerInventory?.QueueTransaction(
                 interaction.ItemUseTransaction,
@@ -74,6 +71,28 @@ internal sealed class PlayerAuthInputHandler {
                 interaction.LegacySetItemSlots
             );
         }
+
+        if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
+            playerInventory is { } foodInventory &&
+            foodInventory.Inventory.GetItem(foodInventory.SelectedSlot) is { Type.FoodNutrition: > 0 } food)
+            player.GetTrait<PlayerHungerTrait>()?.StartEating(foodInventory.SelectedSlot, food);
+
+        if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
+            playerInventory is { } bowInventory &&
+            bowInventory.Inventory.GetItem(bowInventory.SelectedSlot) is { Type.Identifier: "minecraft:bow" } bow) {
+            bool drawCanceled = false;
+            if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+                PlayerItemUseEvent itemUse = new(player, bow, PlayerItemUseAction.Use, 0);
+                player.Network.Server.Events.Emit(itemUse);
+                drawCanceled = itemUse.IsCanceled();
+            }
+            if (!drawCanceled) bowInventory.StartBow(bowInventory.SelectedSlot);
+        }
+
+        if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
+            packet.ItemUseTransaction is null &&
+            playerInventory is { } projectileInventory)
+            InventoryTransactionHandler.QueueProjectileUse(player, projectileInventory);
 
         float deltaX = packet.Position.X - player.Position.X;
         float feetY = packet.Position.Y - player.HeadOffset;

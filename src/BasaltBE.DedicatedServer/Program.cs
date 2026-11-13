@@ -64,12 +64,13 @@ internal static class Program {
                     type.Identifier.EndsWith("_slab", StringComparison.Ordinal);
             }
 
+            EntityPalette.RegisterTrait<PlayerInventoryTrait>();
             EntityPalette.RegisterTrait<PlayerChunkRenderingTrait>();
             EntityPalette.RegisterTrait<PlayerBucketTrait>();
-            EntityPalette.RegisterTrait<PlayerInventoryTrait>();
             EntityPalette.RegisterTrait<EntityArmorTrait>();
             EntityPalette.RegisterTrait<PlayerToolTrait>();
             EntityPalette.RegisterTrait<EntityMovementTrait>();
+            EntityPalette.RegisterTrait<ProjectileTrait>();
             EntityPalette.RegisterTrait<PrimedTntTrait>();
             EntityPalette.RegisterTrait<EntityHealthTrait>();
             EntityPalette.RegisterTrait<PlayerHungerTrait>();

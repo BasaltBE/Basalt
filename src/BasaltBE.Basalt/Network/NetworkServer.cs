@@ -512,10 +512,12 @@ public sealed class NetworkServer : IDisposable {
         ) {
             ReadOnlySpan<byte> packetPrefix = currentPacketPayload.Span[..Math.Min(24, currentPacketPayload.Length)];
             ReadOnlySpan<byte> payloadPrefix = message.Payload.Span[..Math.Min(8, message.Payload.Length)];
+            string packetData = $"packet prefix: {Convert.ToHexString(packetPrefix)}" +
+                (currentPacketPayload.Length > packetPrefix.Length ? " (truncated)" : string.Empty);
             Logger.Scoped("Network").Error(
                 $"Bedrock packet processing failed for {message.Peer.ConnectionId} at packet 0x{currentPacketId:X}: {error.Message} " +
                 $"(compression: {(compressionNegotiated ? PacketCompressionAlgorithm.ZLib.ToString() : "not negotiated")}, " +
-                $"packet prefix: {Convert.ToHexString(packetPrefix)}, payload prefix: {Convert.ToHexString(payloadPrefix)})."
+                $"{packetData}, payload prefix: {Convert.ToHexString(payloadPrefix)})."
             );
         } finally {
             if (decompressed is not null) {

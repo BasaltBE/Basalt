@@ -46,6 +46,7 @@ internal sealed class InventoryTransactionHandler {
             if (transaction is ItemReleaseInventoryTransaction release) {
                 if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release)
                     player.GetTrait<PlayerHungerTrait>()?.CancelEating();
+                ReleaseItem(player, inventory, release);
                 return;
             }
 
@@ -117,7 +118,27 @@ internal sealed class InventoryTransactionHandler {
 
             switch (transaction) {
                 case ItemUseInventoryTransaction use:
+                    if (use.ActionType == ItemUseInventoryTransactionActionType.Destroy && use.Face == byte.MaxValue &&
+                        item is not null && ThrowProjectile(player, inventory, item, slot))
+                        break;
+
+                    if (use.ActionType == ItemUseInventoryTransactionActionType.Place && use.Face > 5 &&
+                        item is not null && ThrowProjectile(player, inventory, item, slot))
+                        break;
+
                     if (use.ActionType == ItemUseInventoryTransactionActionType.Use) {
+                        if (item?.Type.Identifier == "minecraft:bow") {
+                            if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+                                PlayerItemUseEvent itemUse = new(player, item, PlayerItemUseAction.Use, 0);
+                                player.Network.Server.Events.Emit(itemUse);
+                                if (itemUse.IsCanceled()) break;
+                            }
+                            inventory.StartBow(slot);
+                            break;
+                        }
+
+                        if (item is not null && ThrowProjectile(player, inventory, item, slot)) break;
+
                         if (item is not null && item.Type.FoodNutrition > 0) {
                             player.GetTrait<PlayerHungerTrait>()?.StartEating(slot, item);
                             break;
@@ -243,6 +264,151 @@ internal sealed class InventoryTransactionHandler {
             }
         }
     }
+
+    private static void ReleaseItem(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {
+        if (release.ActionType is not (ItemReleaseInventoryTransactionActionType.Release or ItemReleaseInventoryTransactionActionType.Use) ||
+            release.Hand != HandSlot.Mainhand || (uint)release.Slot >= 9 ||
+            release.Slot != inventory.SelectedSlot ||
+            !inventory.MatchesItem(release.Slot, release.Item, out ItemStack? item) || item is null)
+            return;
+
+        if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release && item.Type.Identifier == "minecraft:bow")
+            ReleaseBow(player, inventory, release);
+    }
+
+    private static void ReleaseBow(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {
+        int slot = inventory.BowSlot;
+        ulong startTick = inventory.BowStartTick;
+        inventory.StopBow();
+        if (release.Hand != HandSlot.Mainhand || slot < 0 || slot >= 9 || release.Slot != slot ||
+            slot != inventory.SelectedSlot || inventory.Inventory.GetItem(slot) is not { Type.Identifier: "minecraft:bow" } bow ||
+            !inventory.MatchesItem(slot, release.Item, out _) ||
+            player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative))
+            return;
+
+        int chargeTicks = (int)Math.Min(20, player.SimulationAge >= startTick ? player.SimulationAge - startTick : 0);
+        float charge = chargeTicks / 20f;
+        float power = Math.Clamp((charge * charge + charge * 2) / 3, 0, 1);
+        if (power < 0.1f) return;
+
+        int arrowSlot = -1;
+        for (int index = 0; index < inventory.Inventory.ContainerSize; index++) {
+            if (inventory.Inventory.GetItem(index)?.Type.Identifier != "minecraft:arrow") continue;
+            arrowSlot = index;
+            break;
+        }
+        bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
+        bool infinity = bow.GetEnchantmentLevel(EnchantmentPalette.Infinity) > 0;
+        if (arrowSlot < 0 && !creative) return;
+
+        int durabilityDamage = 1;
+        if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+            PlayerItemUseEvent itemUse = new(player, bow, PlayerItemUseAction.Release, durabilityDamage);
+            player.Network.Server.Events.Emit(itemUse);
+            durabilityDamage = itemUse.DurabilityDamage;
+            if (itemUse.IsCanceled()) {
+                if (!creative) bow.DamageDurability(durabilityDamage);
+                return;
+            }
+        }
+
+        Vec3 direction = player.GetLookDirection();
+        float velocity = power * 3;
+        int powerLevel = bow.GetEnchantmentLevel(EnchantmentPalette.Power);
+        float damage = 2 + (powerLevel > 0 ? powerLevel * 0.5f + 0.5f : 0);
+
+        player.Dimension.LaunchProjectile(
+            "minecraft:arrow",
+            player,
+            new Vec3 {
+                X = player.Position.X + direction.X * 0.16f,
+                Y = player.Position.Y + player.HeadOffset - 0.1f + direction.Y * 0.16f,
+                Z = player.Position.Z + direction.Z * 0.16f
+            },
+            new Vec3 { X = direction.X * velocity, Y = direction.Y * velocity, Z = direction.Z * velocity },
+            new ProjectileLaunchOptions {
+                Damage = damage,
+                Knockback = bow.GetEnchantmentLevel(EnchantmentPalette.Punch),
+                FireTicks = bow.GetEnchantmentLevel(EnchantmentPalette.Flame) > 0 ? 100 : 0,
+                Critical = charge >= 1
+            }
+        );
+        if (!creative && !(infinity && arrowSlot >= 0))
+            inventory.Inventory.GetItem(arrowSlot)?.DecrementStack();
+        if (!creative) bow.DamageDurability(durabilityDamage);
+
+        player.Dimension.Broadcast(new LevelSoundEventPacket {
+            SoundEvent = "bow.shoot",
+            Position = player.Position,
+            ActorIdentifier = "minecraft:player",
+            ActorUniqueId = unchecked((long)player.RuntimeId)
+        }, player);
+    }
+
+    internal static void QueueProjectileUse(Player player, PlayerInventoryTrait inventory) {
+        int slot = inventory.SelectedSlot;
+        if (inventory.Inventory.GetItem(slot) is not { } item || ProjectileIdentifier(item) is null) return;
+
+        inventory.QueueTransaction(new ItemUseInventoryTransaction {
+            ActionType = ItemUseInventoryTransactionActionType.Use,
+            TriggerType = ItemUseInventoryTransactionTriggerType.PlayerInput,
+            Slot = slot,
+            Hand = HandSlot.Mainhand,
+            Item = item.ToNetworkStackDescriptor(),
+            FromPosition = player.GetHeadPosition()
+        }, 0);
+    }
+
+    private static bool ThrowProjectile(Player player, PlayerInventoryTrait inventory, ItemStack item, int slot) {
+        string? projectileIdentifier = ProjectileIdentifier(item);
+        if (projectileIdentifier is null || EntityPalette.Find(projectileIdentifier) is null) return false;
+
+        if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+            PlayerItemUseEvent itemUse = new(player, item, PlayerItemUseAction.Use, 0);
+            player.Network.Server.Events.Emit(itemUse);
+            if (itemUse.IsCanceled()) return true;
+        }
+
+        Vec3 direction = player.GetLookDirection();
+        float eyeLift = projectileIdentifier == "minecraft:eye_of_ender_signal" ? 0.5f : 0;
+        float speed = 1.5f;
+        player.Dimension.LaunchProjectile(
+            projectileIdentifier,
+            player,
+            new Vec3 {
+                X = player.Position.X,
+                Y = player.Position.Y + player.HeadOffset - 0.125f,
+                Z = player.Position.Z
+            },
+            new Vec3 {
+                X = direction.X * speed,
+                Y = (direction.Y + eyeLift) * speed,
+                Z = direction.Z * speed
+            }
+        );
+        if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DecrementStack();
+        inventory.Inventory.UpdateSlot(slot);
+
+        player.Dimension.Broadcast(new LevelSoundEventPacket {
+            SoundEvent = projectileIdentifier == "minecraft:wind_charge_projectile" ? "wind_charge.throw" : "throw",
+            Position = player.Position,
+            ActorIdentifier = "minecraft:player",
+            ActorUniqueId = unchecked((long)player.RuntimeId)
+        }, player);
+        return true;
+    }
+
+    // idk it's prob best to add an Identifier list to avoid writing each name cause its annoyibg
+    private static string? ProjectileIdentifier(ItemStack item) => item.Type.Identifier is "minecraft:red_egg" ||
+        item.Type.Tags.Contains("minecraft:egg", StringComparer.Ordinal)
+            ? "minecraft:egg"
+            : item.Type.Identifier switch {
+        "minecraft:snowball" => "minecraft:snowball",
+        "minecraft:ender_pearl" => "minecraft:ender_pearl",
+        "minecraft:ender_eye" => "minecraft:eye_of_ender_signal",
+        "minecraft:wind_charge" => "minecraft:wind_charge_projectile",
+        _ => null
+    };
 
     private static bool EquipArmorFromLegacyUse(
         Player player,
@@ -575,7 +741,7 @@ internal sealed class InventoryTransactionHandler {
                 inventory.Inventory.UpdateSlot(use.Slot);
             }
             player.OnUseItemOnBlock(item, clicked, use.Position, use.Face, use.ClickPosition);
-            return false;
+            return item is not null && ThrowProjectile(player, inventory, item, use.Slot);
         }
 
         int x = use.Position.X;

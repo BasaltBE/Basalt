@@ -48,12 +48,21 @@ public sealed class EventEmitter {
 
         public void Emit(uint packetId, NethernetPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
             TPacket packet = new();
+            int offset = 0;
             try {
                 using (Profiler.BeginZone("Network.DeserializePacket")) {
-                    int offset = 0;
                     BinaryReader reader = new(payload.Span, ref offset);
                     packet.Deserialize(ref reader);
-                    if (offset != payload.Length) throw new InvalidDataException($"Bedrock packet 0x{packetId:X} has trailing data.");
+                    if (offset != payload.Length) {
+                        int remaining = payload.Length - offset;
+                        int length = Math.Min(remaining, 32);
+                        string tail = Convert.ToHexString(payload.Span.Slice(offset, length));
+                        string truncated = remaining > length ? " (truncated)" : string.Empty;
+                        throw new InvalidDataException(
+                            $"Bedrock packet 0x{packetId:X} has trailing data at offset {offset}: " +
+                            $"{remaining} bytes remain, tail: {tail}{truncated}."
+                        );
+                    }
                 }
             } catch (Exception error) when (
                 packetId == PacketEvents.ItemStackRequest.PacketId &&
