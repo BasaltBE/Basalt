@@ -54,6 +54,7 @@ public sealed class World : IDisposable {
     public WorldStorageMetrics StorageMetrics => storage?.Metrics ?? default;
     private readonly Dictionary<string, Dimension> dimensions = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, Dimension> dimensionSnapshot;
+    private Dimension[] dimensionList = [];
     public IReadOnlyDictionary<string, Dimension> Dimensions => Volatile.Read(ref dimensionSnapshot);
     public bool Initialized => Volatile.Read(ref initialization) == 2;
 
@@ -104,7 +105,7 @@ public sealed class World : IDisposable {
     public Dimension? GetDimension(string identifier) => Dimensions.GetValueOrDefault(identifier);
 
     public Dimension? GetDimension(DimensionType type) {
-        foreach (Dimension dimension in Dimensions.Values) {
+        foreach (Dimension dimension in Volatile.Read(ref dimensionList)) {
             if (dimension.Type == type) return dimension;
         }
 
@@ -159,6 +160,7 @@ public sealed class World : IDisposable {
         dimension.World = this;
         dimension.SimulationRadius = Server?.Properties.TickDistance ?? 4;
         dimensions.Add(identifier, dimension);
+        Volatile.Write(ref dimensionList, dimensions.Values.ToArray());
         Volatile.Write(ref dimensionSnapshot,
             new ReadOnlyDictionary<string, Dimension>(new Dictionary<string, Dimension>(dimensions, StringComparer.OrdinalIgnoreCase)));
         return dimension;
@@ -271,20 +273,20 @@ public sealed class World : IDisposable {
             }
         }
         ChunkSendBudgetRemaining = Stopwatch.Frequency * Dimension.ChunkSendBudgetMilliseconds / 1000;
-        foreach (Dimension dimension in Dimensions.Values) dimension.Tick();
+        foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.Tick();
 
         if (Server is { } server) {
             int requested = Volatile.Read(ref AutosaveRequested);
             if (requested != autosaveRequest) {
                 autosaveRequest = requested;
-                foreach (Dimension dimension in Dimensions.Values) dimension.QueueEntitySaves();
+                foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.QueueEntitySaves();
                 if (storage is { SupportsWorldData: true } && !GameRules.Save())
                     Logger.Scoped("Storage").Warn($"Could not queue world data save for {Identifier}; provider queue is full.");
                 if (storage is not null && !storage.Flush(Identifier))
                     Logger.Scoped("Storage").Warn($"Could not queue autosave flush for world {Identifier}; provider queue is full.");
 
                 List<Player> snapshot = [];
-                foreach (Dimension dimension in Dimensions.Values)
+                foreach (Dimension dimension in Volatile.Read(ref dimensionList))
                     foreach (Player player in dimension.GetPlayers()) snapshot.Add(player);
                 autosavePlayers = snapshot.ToArray();
                 autosavePlayerIndex = 0;

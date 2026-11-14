@@ -22,7 +22,9 @@ public sealed class NethernetServer : IDisposable, IAsyncDisposable {
     private readonly IServerIdentity identity;
     private readonly bool ownsIdentity;
     private readonly Channel<NethernetMessage> incoming;
-    private readonly Channel<OutgoingMessage> outgoing;
+    private readonly Queue<OutgoingMessage> outgoing = new();
+    private readonly object outgoingSync = new();
+    private bool outgoingCompleted;
     private readonly ConcurrentDictionary<NethernetPeer, NethernetConnection> connections = new();
     private readonly ConcurrentDictionary<NethernetPeer, Task> monitors = new();
     private readonly CancellationTokenSource cancellation = new();
@@ -58,11 +60,6 @@ public sealed class NethernetServer : IDisposable, IAsyncDisposable {
         ownsIdentity = identity is null;
         peerCapacity = new SemaphoreSlim(options.MaximumPeers, options.MaximumPeers);
         incoming = Channel.CreateBounded<NethernetMessage>(new BoundedChannelOptions(options.MaximumQueuedMessages) {
-            FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = true,
-            SingleWriter = false
-        });
-        outgoing = Channel.CreateBounded<OutgoingMessage>(new BoundedChannelOptions(MaximumOutgoingMessages) {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
             SingleWriter = false
@@ -141,7 +138,13 @@ public sealed class NethernetServer : IDisposable, IAsyncDisposable {
         try {
             buffer = ArrayPool<byte>.Shared.Rent(Math.Max(payload.Length, 1));
             payload.Span.CopyTo(buffer);
-            if (outgoing.Writer.TryWrite(new OutgoingMessage(connection, buffer, payload.Length, reliability))) return;
+            lock (outgoingSync) {
+                if (!outgoingCompleted && outgoing.Count < MaximumOutgoingMessages) {
+                    outgoing.Enqueue(new OutgoingMessage(connection, buffer, payload.Length, reliability));
+                    if (outgoing.Count == 1) Monitor.Pulse(outgoingSync);
+                    return;
+                }
+            }
         } catch {
             connection.ReleaseQueuedSendBytes(payload.Length);
             Interlocked.Add(ref queuedSendBytes, -payload.Length);
@@ -177,7 +180,10 @@ public sealed class NethernetServer : IDisposable, IAsyncDisposable {
         cancellation.Cancel();
         startupCancellation.Dispose();
         incoming.Writer.TryComplete();
-        outgoing.Writer.TryComplete();
+        lock (outgoingSync) {
+            outgoingCompleted = true;
+            Monitor.PulseAll(outgoingSync);
+        }
         if (sendThread is not null && sendThread != Thread.CurrentThread)
             sendThread.Join();
         if (messageTask is not null) await messageTask.ConfigureAwait(false);
@@ -191,25 +197,28 @@ public sealed class NethernetServer : IDisposable, IAsyncDisposable {
     }
 
     private void SendLoop() {
-        try {
-            while (outgoing.Reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult()) {
-                while (outgoing.Reader.TryRead(out OutgoingMessage message)) {
-                    try {
-                        if (!message.Connection.Completion.IsCompleted)
-                            message.Connection.SendAsync(message.Buffer.AsMemory(0, message.Length), message.Reliability)
-                                .AsTask().GetAwaiter().GetResult();
-                    } catch (Exception error) {
-                        Log.Warn($"Send to peer {message.Connection.Peer.ConnectionId} failed: {error.Message}");
-                        message.Connection.Close(error);
-                    } finally {
-                        message.Connection.ReleaseQueuedSendBytes(message.Length);
-                        Interlocked.Add(ref queuedSendBytes, -message.Length);
-                        CryptographicOperations.ZeroMemory(message.Buffer.AsSpan(0, message.Length));
-                        ArrayPool<byte>.Shared.Return(message.Buffer);
-                    }
-                }
+        while (true) {
+            OutgoingMessage message;
+            lock (outgoingSync) {
+                while (outgoing.Count == 0 && !outgoingCompleted) Monitor.Wait(outgoingSync);
+                if (outgoing.Count == 0) return;
+                message = outgoing.Dequeue();
             }
-        } catch (ChannelClosedException) { }
+
+            try {
+                if (!message.Connection.Completion.IsCompleted)
+                    message.Connection.SendAsync(message.Buffer.AsMemory(0, message.Length), message.Reliability)
+                        .AsTask().GetAwaiter().GetResult();
+            } catch (Exception error) {
+                Log.Warn($"Send to peer {message.Connection.Peer.ConnectionId} failed: {error.Message}");
+                message.Connection.Close(error);
+            } finally {
+                message.Connection.ReleaseQueuedSendBytes(message.Length);
+                Interlocked.Add(ref queuedSendBytes, -message.Length);
+                CryptographicOperations.ZeroMemory(message.Buffer.AsSpan(0, message.Length));
+                ArrayPool<byte>.Shared.Return(message.Buffer);
+            }
+        }
     }
 
     private bool ReserveQueuedSendBytes(int length) {

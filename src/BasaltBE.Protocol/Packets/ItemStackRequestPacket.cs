@@ -19,7 +19,7 @@ public sealed class ItemStackRequestPacket : DataPacket {
     public override void Deserialize(ref BinaryReader reader) {
         uint count = reader.ReadVarUInt();
         if (count > 100) throw new InvalidDataException("Item stack request packet cannot contain more than 100 requests.");
-        Requests = new ItemStackRequestData[(int)count];
+        Requests = count == 0 ? [] : new ItemStackRequestData[(int)count];
         for (int i = 0; i < Requests.Length; i++) {
             Requests[i] = new ItemStackRequestData();
             Requests[i].Read(ref reader);

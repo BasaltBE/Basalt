@@ -11,6 +11,7 @@ namespace BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 public sealed class BlockStorage {
     public const int Size = 16;
     public const int CellCount = Size * Size * Size;
+    const int PaletteDictionaryThreshold = 16;
 
     static readonly byte[] SingletonIndices = new byte[CellCount / 8];
     [ThreadStatic] static (BlockPermutation Permutation, byte[] Nbt)[]? nativePermutations;
@@ -56,13 +57,13 @@ public sealed class BlockStorage {
             }
 
             indices = new ushort[CellCount];
-            palette = [implicitPermutation];
-            paletteIndices = new Dictionary<BlockPermutation, ushort> { [implicitPermutation] = 0 };
+            palette = new List<BlockPermutation>(4) { implicitPermutation };
             if (nativeImplicitNbt is not null) nativePaletteNbt = [nativeImplicitNbt];
         }
 
+        List<BlockPermutation> blockPalette = palette!;
         ushort oldIndex = indices[index];
-        BlockPermutation previous = palette![oldIndex];
+        BlockPermutation previous = blockPalette[oldIndex];
         if (previous == permutation) {
             return;
         }
@@ -78,18 +79,33 @@ public sealed class BlockStorage {
             nonAirCount--;
         }
 
-        if (!paletteIndices!.TryGetValue(permutation, out ushort paletteIndex)) {
-            if (palette!.Count > CellCount) {
+        int paletteIndex;
+        if (paletteIndices is null) {
+            paletteIndex = blockPalette.IndexOf(permutation);
+        } else if (paletteIndices.TryGetValue(permutation, out ushort existingIndex)) {
+            paletteIndex = existingIndex;
+        } else {
+            paletteIndex = -1;
+        }
+
+        if (paletteIndex < 0) {
+            if (blockPalette.Count > CellCount) {
                 throw new InvalidOperationException("A subchunk cannot contain more unique permutations than cells.");
             }
 
-            paletteIndex = checked((ushort)palette.Count);
-            palette.Add(permutation);
-            paletteIndices.Add(permutation, paletteIndex);
+            paletteIndex = blockPalette.Count;
+            blockPalette.Add(permutation);
+            if (paletteIndices is not null) {
+                paletteIndices.Add(permutation, checked((ushort)paletteIndex));
+            } else if (blockPalette.Count > PaletteDictionaryThreshold) {
+                paletteIndices = new Dictionary<BlockPermutation, ushort>(blockPalette.Count);
+                for (int i = 0; i < blockPalette.Count; i++)
+                    paletteIndices.TryAdd(blockPalette[i], checked((ushort)i));
+            }
             nativePaletteNbt?.Add(null);
         }
 
-        indices[index] = paletteIndex;
+        indices[index] = checked((ushort)paletteIndex);
     }
 
     public void Serialize(ref BinaryWriter writer, ChunkSerializationMode mode = ChunkSerializationMode.Network) {
@@ -165,7 +181,8 @@ public sealed class BlockStorage {
         BlockStorage storage = new();
         if (paletteCount > 1) {
             storage.palette = new List<BlockPermutation>(paletteCount);
-            storage.paletteIndices = new Dictionary<BlockPermutation, ushort>(paletteCount);
+            if (paletteCount > PaletteDictionaryThreshold)
+                storage.paletteIndices = new Dictionary<BlockPermutation, ushort>(paletteCount);
             if (mode == ChunkSerializationMode.LevelDb) storage.nativePaletteNbt = new List<byte[]?>(paletteCount);
         }
 
@@ -189,7 +206,7 @@ public sealed class BlockStorage {
                 storage.nativeImplicitNbt = nativeNbt;
             } else {
                 storage.palette!.Add(permutation);
-                storage.paletteIndices!.TryAdd(permutation, checked((ushort)i));
+                storage.paletteIndices?.TryAdd(permutation, checked((ushort)i));
                 storage.nativePaletteNbt?.Add(nativeNbt);
             }
         }

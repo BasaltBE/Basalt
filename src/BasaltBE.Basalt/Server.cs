@@ -181,7 +181,9 @@ public sealed class Server : IDisposable {
     public World GetWorld() => GetWorld(Properties.DefaultWorldName);
 
     public World GetWorld(string identifier) {
-        foreach (World world in Worlds) {
+        IReadOnlyList<World> snapshot = Worlds;
+        for (int index = 0; index < snapshot.Count; index++) {
+            World world = snapshot[index];
             if (string.Equals(world.Identifier, identifier, StringComparison.OrdinalIgnoreCase)) return world;
         }
 
@@ -189,7 +191,9 @@ public sealed class Server : IDisposable {
     }
 
     public Player? GetPlayer(string username) {
-        foreach (World world in Worlds) {
+        IReadOnlyList<World> snapshot = Worlds;
+        for (int index = 0; index < snapshot.Count; index++) {
+            World world = snapshot[index];
             Player? player = world.GetPlayer(username);
             if (player is not null) return player;
         }
@@ -198,7 +202,9 @@ public sealed class Server : IDisposable {
     }
 
     public Player? GetPlayerByXuid(string xuid) {
-        foreach (World world in Worlds) {
+        IReadOnlyList<World> snapshot = Worlds;
+        for (int index = 0; index < snapshot.Count; index++) {
+            World world = snapshot[index];
             Player? player = world.GetPlayerByXuid(xuid);
             if (player is not null) return player;
         }
@@ -300,7 +306,8 @@ public sealed class Server : IDisposable {
         }
         if (workers.Length == 0) {
             Commands.Tick();
-            foreach (World world in Worlds) world.Tick();
+            IReadOnlyList<World> snapshot = Worlds;
+            for (int index = 0; index < snapshot.Count; index++) snapshot[index].Tick();
         } else {
             Poll();
         }

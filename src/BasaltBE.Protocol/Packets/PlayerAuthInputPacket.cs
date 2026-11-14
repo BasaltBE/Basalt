@@ -60,7 +60,7 @@ public sealed class PlayerAuthInputPacket : DataPacket {
             uint actionCount = reader.ReadVarUInt();
             if (actionCount > MaximumInputCount)
                 throw new InvalidDataException("Player auth input contains too many block actions.");
-            PlayerBlockActions = new PlayerBlockActionData[(int)actionCount];
+            PlayerBlockActions = actionCount == 0 ? [] : new PlayerBlockActionData[(int)actionCount];
             for (int i = 0; i < PlayerBlockActions.Length; i++) {
                 PlayerBlockActions[i] = new PlayerBlockActionData();
                 PlayerBlockActions[i].Read(ref reader);

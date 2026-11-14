@@ -81,11 +81,11 @@ public sealed class EntityAttributes {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(modifier.Operation, 2);
         if (!values.TryGetValue(name, out EntityAttribute existing)) return false;
 
-        AttributeModifier[] modifiers = [.. existing.Modifiers];
-        int index = Array.FindIndex(modifiers, item => item.Id == modifier.Id);
-        if (index >= 0) modifiers[index] = modifier;
-        else Array.Resize(ref modifiers, modifiers.Length + 1);
-        if (index < 0) modifiers[^1] = modifier;
+        int index = 0;
+        while (index < existing.Modifiers.Length && existing.Modifiers[index].Id != modifier.Id) index++;
+        AttributeModifier[] modifiers = new AttributeModifier[existing.Modifiers.Length + (index == existing.Modifiers.Length ? 1 : 0)];
+        existing.Modifiers.CopyTo(modifiers, 0);
+        modifiers[index] = modifier;
 
         float current = Calculate(existing.Default, modifiers, existing.Minimum, existing.Maximum);
         values[name] = new EntityAttribute(
@@ -105,8 +105,9 @@ public sealed class EntityAttributes {
     public bool RemoveModifier(string name, string id) {
         if (!values.TryGetValue(name, out EntityAttribute existing)) return false;
 
-        int index = Array.FindIndex(existing.Modifiers, modifier => modifier.Id == id);
-        if (index < 0) return false;
+        int index = 0;
+        while (index < existing.Modifiers.Length && existing.Modifiers[index].Id != id) index++;
+        if (index == existing.Modifiers.Length) return false;
 
         AttributeModifier[] modifiers = new AttributeModifier[existing.Modifiers.Length - 1];
         Array.Copy(existing.Modifiers, 0, modifiers, 0, index);
@@ -126,7 +127,7 @@ public sealed class EntityAttributes {
     }
 
     public UpdateAttributesPacket? CreateUpdate(ulong runtimeId, bool all = false, ulong tick = 0) {
-        if (values.Count == 0 || (!all && dirty is null)) return null;
+        if (values.Count == 0 || (!all && dirty is not { Count: > 0 })) return null;
 
         int count = all ? values.Count : dirty!.Count;
         AttributeData[] attributes = new AttributeData[count];
@@ -137,7 +138,7 @@ public sealed class EntityAttributes {
             foreach (string name in dirty!) attributes[index++] = values[name].ToProtocolData();
         }
 
-        dirty = null;
+        dirty?.Clear();
         return new UpdateAttributesPacket { ActorRuntimeId = runtimeId, Attributes = attributes, Tick = tick };
     }
 

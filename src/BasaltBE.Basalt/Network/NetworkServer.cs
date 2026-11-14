@@ -51,6 +51,8 @@ public sealed class NetworkServer : IDisposable {
     private readonly ConcurrentDictionary<NethernetPeer, byte> compressionPeers = [];
     private readonly ConcurrentDictionary<NethernetPeer, OutgoingPacketQueue> outgoingPackets = [];
     private int disposed;
+    [ThreadStatic] private static PooledBufferStream? compressionBuffer;
+    [ThreadStatic] private static BinaryStream? packetBuffer;
 
     private readonly ConcurrentDictionary<NethernetPeer, InboundConnection> inbound = [];
 
@@ -225,10 +227,15 @@ public sealed class NetworkServer : IDisposable {
     private void QueuePackets(Player player, ReadOnlyMemory<byte> packets, MessageReliability reliability) {
         OutgoingPacketQueue queue = outgoingPackets.GetOrAdd(player.Peer, static _ => new OutgoingPacketQueue());
         PooledBufferStream pending = reliability == MessageReliability.Unreliable ? queue.Unreliable : queue.Reliable;
-        ulong bufferedBytes = nethernet.GetOutgoingBufferedBytes(player.Peer);
-        int batchTargetBytes = bufferedBytes < QueuePressureThresholdBytes
-            ? LowPressureBatchTargetBytes
-            : OutgoingBatchTargetBytes;
+        if (pending.Length + packets.Length < LowPressureBatchTargetBytes) {
+            pending.Write(packets.Span);
+            return;
+        }
+
+        int batchTargetBytes = OutgoingBatchTargetBytes;
+        if (packets.Length < OutgoingBatchTargetBytes &&
+            nethernet.GetOutgoingBufferedBytes(player.Peer) < QueuePressureThresholdBytes)
+            batchTargetBytes = LowPressureBatchTargetBytes;
         if (pending.Length + packets.Length > batchTargetBytes) {
             if (pending.Length > 0) {
                 SendBatch(player.Peer, pending.WrittenMemory, true, true,
@@ -549,7 +556,14 @@ public sealed class NetworkServer : IDisposable {
 
         using Lock.Scope sync = player is null || recipients is not null ? default : player.Sync.EnterScope();
         if (recipients is null && player?.Disposed == true) throw new ObjectDisposedException(nameof(Player));
-        using BinaryStream packetStream = BinaryStream.Rent(packetBufferCapacity);
+        BinaryStream? packetStream = packetBuffer;
+        packetBuffer = null;
+        if (packetStream is not null && packetStream.Buffer.Length < packetBufferCapacity) {
+            ((IDisposable)packetStream).Dispose();
+            packetStream = null;
+        }
+        packetStream ??= BinaryStream.Rent(packetBufferCapacity);
+        packetStream.Offset = 0;
         int writtenLength = 0;
         try {
             int batchLength = 0;
@@ -613,6 +627,9 @@ public sealed class NetworkServer : IDisposable {
             }
         } finally {
             CryptographicOperations.ZeroMemory(packetStream.Buffer.Span[..Math.Max(packetStream.Offset, writtenLength)]);
+            packetStream.Offset = 0;
+            if (packetBuffer is null && packetStream.Buffer.Length <= MaximumBatchLength) packetBuffer = packetStream;
+            else ((IDisposable)packetStream).Dispose();
         }
     }
 
@@ -628,25 +645,25 @@ public sealed class NetworkServer : IDisposable {
         byte[]? markedBatch = null;
         PooledBufferStream? compressedBatch = null;
         int markedBatchLength = 0;
+        bool compressed = false;
         try {
             if (compressionNegotiated && compress) {
                 using ProfilerZone compressionZone = Profiler.BeginZone("Network.CompressPacket");
                 if (method == PacketCompressionAlgorithm.Snappy)
                     throw new NotSupportedException("Bedrock Snappy compression is not supported.");
                 if (method == PacketCompressionAlgorithm.ZLib && payload.Length >= CompressionThreshold) {
-                    compressedBatch = new PooledBufferStream(payload.Length + 1);
+                    compressedBatch = compressionBuffer ?? new PooledBufferStream(payload.Length + 1);
+                    compressionBuffer = null;
                     compressedBatch.WriteByte((byte)method);
                     using (DeflateStream deflater = new(compressedBatch, CompressionLevel.Fastest, true))
                         deflater.Write(payload.Span);
                     if (compressedBatch.Length - 1 < payload.Length) {
                         payload = compressedBatch.WrittenMemory;
-                    } else {
-                        compressedBatch.Dispose();
-                        compressedBatch = null;
+                        compressed = true;
                     }
                 }
 
-                if (compressedBatch is null) {
+                if (!compressed) {
                     markedBatchLength = payload.Length + 1;
                     markedBatch = ArrayPool<byte>.Shared.Rent(markedBatchLength);
                     markedBatch[0] = unchecked((byte)PacketCompressionAlgorithm.None);
@@ -671,7 +688,14 @@ public sealed class NetworkServer : IDisposable {
                 }
             }
         } finally {
-            compressedBatch?.Dispose();
+            if (compressedBatch is not null) {
+                if (compressedBatch.Capacity <= OutgoingBatchTargetBytes && compressionBuffer is null) {
+                    compressedBatch.Clear();
+                    compressionBuffer = compressedBatch;
+                } else {
+                    compressedBatch.Dispose();
+                }
+            }
             if (markedBatch is not null) {
                 CryptographicOperations.ZeroMemory(markedBatch.AsSpan(0, markedBatchLength));
                 ArrayPool<byte>.Shared.Return(markedBatch);

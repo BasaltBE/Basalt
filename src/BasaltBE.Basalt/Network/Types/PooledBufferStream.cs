@@ -13,6 +13,7 @@ internal sealed class PooledBufferStream : Stream {
     }
 
     internal ReadOnlyMemory<byte> WrittenMemory => buffer.AsMemory(0, length);
+    internal int Capacity => buffer.Length;
 
     internal void Clear() {
         ObjectDisposedException.ThrowIf(buffer.Length == 0, this);
