@@ -1,12 +1,12 @@
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Items.Containers;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class ContainerCloseHandler {
-    public void Handle(NethernetPeer peer, Player? player, ContainerClosePacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, ContainerClosePacket packet) {
         if (player is null) throw new InvalidDataException("Container close arrived before player login.");
         if (player.Disposed) return;
 

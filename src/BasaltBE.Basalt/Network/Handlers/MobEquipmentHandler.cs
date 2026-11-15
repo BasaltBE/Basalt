@@ -1,6 +1,6 @@
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -8,7 +8,7 @@ using BasaltBE.Protocol.Types;
 namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class MobEquipmentHandler {
-    public void Handle(NethernetPeer peer, Player? player, MobEquipmentPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, MobEquipmentPacket packet) {
         if (player is null) throw new InvalidDataException("Equipment arrived before player login.");
         using Lock.Scope tickSync = player.TickSync.EnterScope();
         lock (player.Sync) {

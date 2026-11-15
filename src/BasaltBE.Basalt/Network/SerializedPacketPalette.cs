@@ -7,7 +7,7 @@ using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Network;
 
-public sealed class SerializedPacketPalette(NetworkServer network) {
+public sealed class SerializedPacketPalette(NetworkManager network) {
     private readonly ConcurrentDictionary<Type, byte[]> packets = [];
 
     public void Serialize<T>(T packet) where T : DataPacket {

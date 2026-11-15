@@ -3,7 +3,7 @@ using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Network.ResourcePacks;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Protocol;
 using BasaltBE.Protocol.Enums;
@@ -12,8 +12,8 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
-internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
-    public void Handle(NethernetPeer peer, Player? player, ResourcePackClientResponsePacket packet) {
+internal sealed class ResourcePackClientResponseHandler(NetworkManager network) {
+    public void Handle(NetworkPeer peer, Player? player, ResourcePackClientResponsePacket packet) {
         using ProfilerZone zone = Profiler.BeginZone("Network.ResourcePackResponse");
         if (player is null) throw new InvalidDataException("Resource pack response arrived before player login.");
 
@@ -25,7 +25,7 @@ internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
                 SendStack(player, includePacks: true);
                 break;
             case ResourcePackClientResponseStackFinished:
-                Logger.Scoped("Network").Debug($"Resource packs applied by {peer.ConnectionId}.");
+                Logger.Scoped("Network").Debug($"Resource packs applied by {peer.Value}.");
                 CompoundTag structureData = new();
                 structureData.Add("processors", new ListTag());
                 structureData.Add("template_pools", new ListTag());

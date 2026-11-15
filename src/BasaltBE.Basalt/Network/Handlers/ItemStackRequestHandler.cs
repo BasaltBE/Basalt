@@ -7,7 +7,7 @@ using BasaltBE.Basalt.Events.Types;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -19,7 +19,7 @@ internal sealed class ItemStackRequestHandler {
     [ThreadStatic]
     private static RequestState? cachedState;
 
-    public void Handle(NethernetPeer peer, Player? player, ItemStackRequestPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, ItemStackRequestPacket packet) {
         if (player is null) throw new InvalidDataException("Item stack request arrived before player login.");
         if (player.Disposed) return;
 

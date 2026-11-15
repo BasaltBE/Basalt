@@ -8,28 +8,28 @@ using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Logging;
 using BasaltBE.Nbt.Types;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
-internal sealed class LoginHandler(NetworkServer network) {
+internal sealed class LoginHandler(NetworkManager network) {
     private const int MaximumConcurrentAuthentications = 4;
     private readonly LoginAuthenticator authenticator = new();
-    private readonly ConcurrentDictionary<NethernetPeer, byte> pending = [];
+    private readonly ConcurrentDictionary<NetworkPeer, byte> pending = [];
     private readonly ConcurrentQueue<LoginCompletion> completed = new();
     private int activeAuthentications;
     private int disposed;
 
-    private readonly record struct LoginCompletion(NethernetPeer Peer, AuthenticatedLogin? Login, Exception? Error);
+    private readonly record struct LoginCompletion(NetworkPeer Peer, AuthenticatedLogin? Login, Exception? Error);
 
-    private sealed record AuthenticationRequest(LoginHandler Handler, NethernetPeer Peer, byte[] ConnectionRequest);
+    private sealed record AuthenticationRequest(LoginHandler Handler, NetworkPeer Peer, byte[] ConnectionRequest);
 
     internal void Start() => authenticator.Start();
 
-    public void Handle(NethernetPeer peer, Player? player, LoginPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, LoginPacket packet) {
         using ProfilerZone zone = Profiler.BeginZone("Network.Login");
         if (player is not null || !network.CompressionNegotiated(peer) ||
             packet.ClientNetworkVersion < BedrockProtocol.MinimumProtocolVersion ||
@@ -39,7 +39,7 @@ internal sealed class LoginHandler(NetworkServer network) {
         QueueLoginAuthentication(peer, packet.ConnectionRequest);
     }
 
-    private void QueueLoginAuthentication(NethernetPeer peer, ReadOnlyMemory<byte> connectionRequest) {
+    private void QueueLoginAuthentication(NetworkPeer peer, ReadOnlyMemory<byte> connectionRequest) {
         if (Volatile.Read(ref disposed) != 0) return;
         if (Interlocked.Increment(ref activeAuthentications) > MaximumConcurrentAuthentications) {
             Interlocked.Decrement(ref activeAuthentications);
@@ -96,7 +96,7 @@ internal sealed class LoginHandler(NetworkServer network) {
 
             if (completion.Error is not null) {
                 Logger.Scoped("Network").Warn(
-                    $"Login failed for {completion.Peer.ConnectionId}: {completion.Error.Message}"
+                    $"Login failed for {completion.Peer.Value}: {completion.Error.Message}"
                 );
                 network.Disconnect(completion.Peer);
                 continue;
@@ -107,16 +107,16 @@ internal sealed class LoginHandler(NetworkServer network) {
             } catch (Exception error) when (
                 error is InvalidDataException or InvalidOperationException or ArgumentException or ObjectDisposedException) {
                 Logger.Scoped("Network").Warn(
-                    $"Login failed for {completion.Peer.ConnectionId}: {error.Message}"
+                    $"Login failed for {completion.Peer.Value}: {error.Message}"
                 );
                 network.Disconnect(completion.Peer);
             }
         }
     }
 
-    internal void Disconnected(NethernetPeer peer) => pending.TryRemove(peer, out _);
+    internal void Disconnected(NetworkPeer peer) => pending.TryRemove(peer, out _);
 
-    private void Complete(NethernetPeer peer, AuthenticatedLogin login) {
+    private void Complete(NetworkPeer peer, AuthenticatedLogin login) {
         CompoundTag? playerData = network.Server.PlayerData.Load(login.Xuid);
         World world = network.Server.GetWorld();
         Dimension dimension = world.GetDimension(DimensionType.Overworld)

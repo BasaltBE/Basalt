@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using BasaltBE.Basalt.Profiling;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 
 namespace BasaltBE.Basalt.Network.Login;
 

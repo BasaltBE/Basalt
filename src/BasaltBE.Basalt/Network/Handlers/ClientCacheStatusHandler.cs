@@ -2,14 +2,14 @@ using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Network.ResourcePacks;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
-internal sealed class ClientCacheStatusHandler(NetworkServer network) {
-    public void Handle(NethernetPeer peer, Player? player, ClientCacheStatusPacket packet) {
+internal sealed class ClientCacheStatusHandler(NetworkManager network) {
+    public void Handle(NetworkPeer peer, Player? player, ClientCacheStatusPacket packet) {
         using ProfilerZone zone = Profiler.BeginZone("Network.ClientCacheStatus");
         if (player is null) throw new InvalidDataException("Client cache status arrived before player login.");
 
@@ -29,7 +29,7 @@ internal sealed class ClientCacheStatusHandler(NetworkServer network) {
             ResourcePacks = packs
         });
         Logger.Scoped("Network").Debug(
-            $"Sent resource pack info to {peer.ConnectionId}: {packs.Length} packs (client cache: {packet.SupportsCache})."
+            $"Sent resource pack info to {peer.Value}: {packs.Length} packs (client cache: {packet.SupportsCache})."
         );
     }
 }

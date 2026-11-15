@@ -5,7 +5,7 @@ using Basalt.Binary;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
 using BinaryReader = Basalt.Binary.BinaryReader;
 
@@ -16,7 +16,7 @@ public sealed class EventEmitter {
 
     public void Subscribe<TPacket>(
         PacketEvent<TPacket> packetEvent,
-        Action<NethernetPeer, Player?, TPacket> subscriber
+        Action<NetworkPeer, Player?, TPacket> subscriber
     ) where TPacket : DataPacket, new() {
         ArgumentNullException.ThrowIfNull(packetEvent);
         ArgumentNullException.ThrowIfNull(subscriber);
@@ -26,7 +26,7 @@ public sealed class EventEmitter {
         typedDispatcher.Subscribe(subscriber);
     }
 
-    internal bool Emit(uint packetId, NethernetPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
+    internal bool Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
         using ProfilerZone zone = Profiler.BeginZone("Network.Dispatch");
         if (!dispatchers.TryGetValue(packetId, out IPacketDispatcher? dispatcher)) return false;
         dispatcher.Emit(packetId, peer, player, payload);
@@ -34,19 +34,19 @@ public sealed class EventEmitter {
     }
 
     private interface IPacketDispatcher {
-        void Emit(uint packetId, NethernetPeer peer, Player? player, ReadOnlyMemory<byte> payload);
+        void Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload);
     }
 
     private sealed class PacketDispatcher<TPacket> : IPacketDispatcher where TPacket : DataPacket, new() {
         private readonly Lock sync = new();
-        private Action<NethernetPeer, Player?, TPacket>[] subscribers = [];
+        private Action<NetworkPeer, Player?, TPacket>[] subscribers = [];
 
-        public void Subscribe(Action<NethernetPeer, Player?, TPacket> subscriber) {
+        public void Subscribe(Action<NetworkPeer, Player?, TPacket> subscriber) {
             lock (sync)
                 Volatile.Write(ref subscribers, [.. subscribers, subscriber]);
         }
 
-        public void Emit(uint packetId, NethernetPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
+        public void Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
             TPacket packet = new();
             int offset = 0;
             try {
@@ -71,7 +71,7 @@ public sealed class EventEmitter {
                 string prefix = Convert.ToHexString(payload.Span[..length]);
                 string truncated = payload.Length > length ? " (truncated)" : string.Empty;
                 Logger.Scoped("Network").Warn(
-                    $"Could not decode item stack request from {peer.ConnectionId}: {error.Message} " +
+                    $"Could not decode item stack request from peer {peer.Value}: {error.Message} " +
                     $"({payload.Length} bytes, payload: {prefix}{truncated})."
                 );
                 return;
@@ -79,7 +79,7 @@ public sealed class EventEmitter {
 
             try {
                 using (Profiler.BeginZone("Network.HandlePacket")) {
-                    foreach (Action<NethernetPeer, Player?, TPacket> subscriber in Volatile.Read(ref subscribers))
+                    foreach (Action<NetworkPeer, Player?, TPacket> subscriber in Volatile.Read(ref subscribers))
                         subscriber(peer, player, packet);
                 }
             } finally {

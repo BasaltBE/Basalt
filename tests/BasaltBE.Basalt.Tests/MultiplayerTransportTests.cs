@@ -10,8 +10,9 @@ using BasaltBE.Basalt.Blocks.Traits;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Entities.Types;
-using BasaltBE.NetherNet;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -23,7 +24,61 @@ namespace BasaltBE.Basalt.Tests;
 
 [Collection("Block trait registrations")]
 public sealed class MultiplayerTransportTests {
-    readonly Dictionary<NethernetClient, Queue<(uint Id, byte[] Payload)>> receivedPackets = [];
+    readonly Dictionary<NetworkClient, Queue<(uint Id, byte[] Payload)>> receivedPackets = [];
+
+    [Fact]
+    public async Task DisconnectingOnePeerDoesNotAffectAnotherPeer() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "Network isolation test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0),
+            ReliableFragmentLength = 128
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => events.Writer.TryWrite(message));
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        NetworkClientOptions options = new() {
+            SignalingUri = new Uri($"http://127.0.0.1:{port}"),
+            ReliableFragmentLength = 128
+        };
+        await using NetworkClient first = new(options);
+        await using NetworkClient second = new(options);
+        await first.ConnectAsync(timeout.Token);
+        NetworkEvent firstConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, firstConnected.Type);
+        NetworkPeer firstPeer = firstConnected.Peer;
+        await second.ConnectAsync(timeout.Token);
+        NetworkEvent secondConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, secondConnected.Type);
+        NetworkPeer secondPeer = secondConnected.Peer;
+        Assert.NotEqual(default, firstPeer);
+        Assert.NotEqual(firstPeer, secondPeer);
+
+        transport.Disconnect(firstPeer);
+        NetworkEvent disconnected;
+        do disconnected = await events.Reader.ReadAsync(timeout.Token);
+        while (disconnected.Type != NetworkEventType.Disconnected || disconnected.Peer != firstPeer);
+
+        byte[] payload = GC.AllocateUninitializedArray<byte>(4096);
+        Random.Shared.NextBytes(payload);
+        await second.SendAsync(payload, DeliveryMode.Reliable, timeout.Token);
+        NetworkEvent received;
+        do received = await events.Reader.ReadAsync(timeout.Token);
+        while (received.Type != NetworkEventType.Payload);
+        Assert.Equal(secondPeer, received.Peer);
+        Assert.Equal(payload, received.Payload.ToArray());
+    }
 
     [Fact]
     public async Task ScheduledButtonUpdateAndSoundReachItsChunkViewer() {
@@ -33,16 +88,16 @@ public sealed class MultiplayerTransportTests {
         reservation.Stop();
         using MultiplayerFixture fixture = new(port);
         var network = fixture.Server.Network;
-        NethernetServer transport = (NethernetServer)typeof(Network.NetworkServer)
-            .GetField("nethernet", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
-        Channel<NethernetPeer> connected = Channel.CreateUnbounded<NethernetPeer>();
+        NetworkServer transport = (NetworkServer)typeof(Network.NetworkManager)
+            .GetField("transport", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
+        Channel<NetworkPeer> connected = Channel.CreateUnbounded<NetworkPeer>();
         transport.Start(message => {
-            if (message.Connected)
+            if (message.Type == NetworkEventType.Connected)
                 connected.Writer.TryWrite(message.Peer);
         });
 
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(45));
-        await using NethernetClient client = new(new NethernetClientOptions {
+        await using NetworkClient client = new(new NetworkClientOptions {
             SignalingUri = new Uri($"http://127.0.0.1:{port}")
         });
         await client.ConnectAsync(timeout.Token);
@@ -100,20 +155,20 @@ public sealed class MultiplayerTransportTests {
         reservation.Stop();
         using MultiplayerFixture fixture = new(port);
         var network = fixture.Server.Network;
-        NethernetServer transport = (NethernetServer)typeof(Network.NetworkServer)
-            .GetField("nethernet", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
-        Channel<NethernetPeer> connected = Channel.CreateUnbounded<NethernetPeer>();
+        NetworkServer transport = (NetworkServer)typeof(Network.NetworkManager)
+            .GetField("transport", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
+        Channel<NetworkPeer> connected = Channel.CreateUnbounded<NetworkPeer>();
         transport.Start(message => {
-            if (message.Connected)
+            if (message.Type == NetworkEventType.Connected)
                 connected.Writer.TryWrite(message.Peer);
         });
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(45));
-        NethernetClientOptions options = new() { SignalingUri = new Uri($"http://127.0.0.1:{port}") };
-        await using NethernetClient first = new(options);
-        await using NethernetClient second = new(options);
-        await using NethernetClient third = new(options);
+        NetworkClientOptions options = new() { SignalingUri = new Uri($"http://127.0.0.1:{port}") };
+        await using NetworkClient first = new(options);
+        await using NetworkClient second = new(options);
+        await using NetworkClient third = new(options);
         await first.ConnectAsync(timeout.Token);
-        NethernetPeer firstPeer = await connected.Reader.ReadAsync(timeout.Token);
+        NetworkPeer firstPeer = await connected.Reader.ReadAsync(timeout.Token);
 
         using BinaryStream skinStream = BinaryStream.Rent(32 * 1024);
         BinaryWriter skinWriter = skinStream.GetWriter();
@@ -206,14 +261,14 @@ public sealed class MultiplayerTransportTests {
         return list;
     }
 
-    private async Task<(uint Id, byte[] Payload)> ReceivePacket(NethernetClient client, CancellationToken token) {
+    private async Task<(uint Id, byte[] Payload)> ReceivePacket(NetworkClient client, CancellationToken token) {
         if (!receivedPackets.TryGetValue(client, out var packets)) {
             packets = new();
             receivedPackets.Add(client, packets);
         }
         if (packets.TryDequeue(out var queued)) return queued;
-        NethernetMessage message = await client.ReceiveAsync(token);
-        Assert.False(message.Disconnected);
+        NetworkEvent message = await client.ReceiveAsync(token);
+        Assert.Equal(NetworkEventType.Payload, message.Type);
         ReadOnlyMemory<byte> payload = message.Payload;
         byte[] batch;
         if (payload.Span[0] == 0) {
@@ -238,5 +293,10 @@ public sealed class MultiplayerTransportTests {
         }
 
         return packets.Dequeue();
+    }
+
+    private sealed class TestIdentity : IServerIdentity {
+        public string AddAssertion(string answerSdp) => answerSdp;
+        public void Dispose() { }
     }
 }

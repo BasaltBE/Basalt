@@ -12,7 +12,7 @@ using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.LootTables;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -34,7 +34,7 @@ internal sealed class PlayerAuthInputHandler {
     [ThreadStatic]
     private static CorrectPlayerMovePredictionPacket? movementCorrection;
 
-    public void Handle(NethernetPeer peer, Player? player, PlayerAuthInputPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, PlayerAuthInputPacket packet) {
         if (player is null) throw new InvalidDataException("Player auth input arrived before player login.");
         using Lock.Scope tickSync = player.TickSync.EnterScope();
         if (player.Disposed || !player.Spawned || player.Dead) return;

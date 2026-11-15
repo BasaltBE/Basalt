@@ -5,7 +5,7 @@ using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Network.Handlers;
 using BasaltBE.Nbt.Enums;
 using BasaltBE.Nbt.Types;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;

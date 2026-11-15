@@ -1,4 +1,4 @@
-﻿
+
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 18
 VisualStudioVersion = 18.10.12224.181 stable
@@ -7,7 +7,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Basalt", "src\BasaltBE.Basalt\BasaltBE.Basalt.csproj", "{66FB8744-F762-49CB-BA4A-52677DCAB997}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.NetherNet", "src\BasaltBE.NetherNet\BasaltBE.NetherNet.csproj", "{EF3C3DEB-EF6C-4E77-858F-F94F42AA2450}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Network", "src\BasaltBE.Network\BasaltBE.Network.csproj", "{EF3C3DEB-EF6C-4E77-858F-F94F42AA2450}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Protocol", "src\BasaltBE.Protocol\BasaltBE.Protocol.csproj", "{EC6594E4-9E14-4255-9C3E-E658CD1E3955}"
 EndProject

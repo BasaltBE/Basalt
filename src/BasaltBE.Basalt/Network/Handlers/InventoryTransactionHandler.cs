@@ -9,7 +9,7 @@ using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -21,7 +21,7 @@ internal sealed class InventoryTransactionHandler {
     [ThreadStatic]
     private static UpdateBlockPacket? blockUpdate;
 
-    public void Handle(NethernetPeer peer, Player? player, InventoryTransactionPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, InventoryTransactionPacket packet) {
         if (player is null) throw new InvalidDataException("Inventory transaction arrived before player login.");
         using Lock.Scope tickSync = player.TickSync.EnterScope();
         if (player.Disposed || !player.Spawned) return;

@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 
 namespace BasaltBE.Basalt.Network.Login;
 

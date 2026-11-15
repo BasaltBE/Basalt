@@ -7,7 +7,7 @@ using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Nbt.Types;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -15,7 +15,7 @@ using BasaltBE.Protocol.Types;
 namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class BlockPickRequestHandler {
-    public void Handle(NethernetPeer peer, Player? player, BlockPickRequestPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, BlockPickRequestPacket packet) {
         if (player is null) throw new InvalidDataException("Block pick request arrived before player login.");
         if (!player.Spawned || player.Disposed ||
             packet.Position.Y < player.Dimension.MinimumY || packet.Position.Y > player.Dimension.MaximumY ||

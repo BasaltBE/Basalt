@@ -406,8 +406,8 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
             chunkSendBlockedTick == player.Dimension.TickValue)
             return false;
 
-        ulong outgoingBufferedBytes = player.Network.GetOutgoingBufferedBytes(player);
-        if (outgoingBufferedBytes >= MaximumOutgoingBufferedBytes) {
+        ulong queuedSendBytes = player.Network.GetQueuedSendBytes(player);
+        if (queuedSendBytes >= MaximumOutgoingBufferedBytes) {
             chunkSendBlockedTick = player.Dimension.TickValue;
             return false;
         }

@@ -7,7 +7,7 @@ using BasaltBE.Basalt.Network;
 
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Dimensions;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -18,15 +18,17 @@ namespace BasaltBE.Basalt.Entities;
 public sealed class Player : Entity, IDisposable {
     public readonly Lock Sync = new();
     internal readonly Lock TickSync = new();
-    internal readonly NetworkServer Network;
+    internal readonly NetworkManager Network;
     public readonly PlayerAbilities Abilities = new();
     public readonly PlayerPermissions Permissions;
 
     public World World;
     public Dimension Dimension;
 
-    /// <summary>NetherNet connection associated with this player.</summary>
-    public readonly NethernetPeer Peer;
+    /// <summary>
+    /// NetherNet connection associated with this player.
+    /// </summary>
+    public readonly NetworkPeer Peer;
 
     /// <summary>Username from the Bedrock login data.</summary>
     public readonly string Username;
@@ -70,10 +72,10 @@ public sealed class Player : Entity, IDisposable {
         Network.SendPacket(this, packets, reliable, immediate);
 
     public Player(
-        NetworkServer network,
+        NetworkManager network,
         World world,
         Dimension dimension,
-        NethernetPeer peer,
+        NetworkPeer peer,
         string username,
         string xuid,
         Guid uuid,

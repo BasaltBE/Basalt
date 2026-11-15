@@ -5,7 +5,7 @@ namespace BasaltBE.Plugins;
 
 internal sealed class PluginLoadContext : AssemblyLoadContext {
     internal static readonly string[] HostAssemblies = [
-        "BasaltBE.Plugins.dll", "BasaltBE.Basalt.dll", "BasaltBE.NetherNet.dll",
+        "BasaltBE.Plugins.dll", "BasaltBE.Basalt.dll", "BasaltBE.Network.dll",
         "BasaltBE.Protocol.dll", "BasaltBE.Nbt.dll", "BasaltBE.Logger.dll", "BasaltBE.Data.dll", "Binary.dll"
     ];
 

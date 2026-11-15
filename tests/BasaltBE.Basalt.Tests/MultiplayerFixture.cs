@@ -4,7 +4,7 @@ using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Properties;
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Dimensions;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 
 namespace BasaltBE.Basalt.Tests;
 
@@ -27,9 +27,9 @@ internal sealed class MultiplayerFixture : IDisposable {
         Dimension = World.GetDimension("minecraft:overworld")!;
     }
 
-    internal Player CreatePlayer(NethernetPeer? peer = null, byte[]? skin = null) {
+    internal Player CreatePlayer(NetworkPeer? peer = null, byte[]? skin = null) {
         ulong id = ++nextPlayer;
-        Player player = new(Server.Network, World, Dimension, peer ?? new NethernetPeer(id, id),
+        Player player = new(Server.Network, World, Dimension, peer ?? new NetworkPeer(id),
             "Player" + id, id.ToString(), Guid.NewGuid(), 8, "test", skin ?? []) {
             Spawned = true,
             Listed = true

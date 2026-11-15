@@ -5,8 +5,8 @@ using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.Network.Events;
 using BasaltBE.Basalt.Properties;
-using BasaltBE.NetherNet.Enums;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Attributes;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -33,9 +33,9 @@ public sealed class NetworkServerTests {
     [Fact]
     public void OnMessageDoesNotEmitPlayerPacketsBeforeLogin() {
         using BasaltBE.Basalt.Server server = new(new ServerProperties(), new ServerIdentityStub());
-        NetworkServer network = server.Network;
-        NethernetPeer peer = new(1, 2);
-        network.OnMessage(new NethernetMessage(peer, MessageReliability.Reliable, ReadOnlyMemory<byte>.Empty, Connected: true));
+        NetworkManager network = server.Network;
+        NetworkPeer peer = new(1);
+        network.OnMessage(new NetworkEvent(NetworkEventType.Connected, peer, DeliveryMode.Reliable, ReadOnlyMemory<byte>.Empty));
         Player? receivedPlayer = null;
         ClientCacheStatusPacket? receivedPacket = null;
         network.Events.Subscribe(PacketEvents.ClientCacheStatus, (peer, player, packet) => {
@@ -43,7 +43,7 @@ public sealed class NetworkServerTests {
             receivedPacket = packet;
         });
 
-        network.OnMessage(new NethernetMessage(peer, MessageReliability.Reliable, new byte[] { 3, 0x81, 1, 1 }));
+        network.OnMessage(new NetworkEvent(NetworkEventType.Payload, peer, DeliveryMode.Reliable, new byte[] { 3, 0x81, 1, 1 }));
 
         Assert.Null(receivedPlayer);
         Assert.Null(receivedPacket);
@@ -52,8 +52,8 @@ public sealed class NetworkServerTests {
     [Fact]
     public void OnMessagePreservesDecompressedBatchWhenOutputGrows() {
         using BasaltBE.Basalt.Server server = new(new ServerProperties(), new ServerIdentityStub());
-        NetworkServer network = server.Network;
-        NethernetPeer peer = new(1, 2);
+        NetworkManager network = server.Network;
+        NetworkPeer peer = new(1);
         byte[] expected = new byte[8192];
         Array.Fill(expected, (byte)'A');
         server.Generators.Register<Worlds.VoidGenerator>("void");
@@ -84,7 +84,7 @@ public sealed class NetworkServerTests {
         payload[0] = (byte)PacketCompressionAlgorithm.ZLib;
         compressed.CopyTo(payload, 1);
 
-        network.OnMessage(new NethernetMessage(peer, MessageReliability.Reliable, payload));
+        network.OnMessage(new NetworkEvent(NetworkEventType.Payload, peer, DeliveryMode.Reliable, payload));
 
         Assert.Equal(expected, received);
     }

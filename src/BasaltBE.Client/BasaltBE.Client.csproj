@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Data\skin.json" LogicalName="BasaltBE.Client.Data.skin.json" />
-    <ProjectReference Include="..\BasaltBE.NetherNet\BasaltBE.NetherNet.csproj" />
+    <ProjectReference Include="..\BasaltBE.Network\BasaltBE.Network.csproj" />
     <ProjectReference Include="..\BasaltBE.Protocol\BasaltBE.Protocol.csproj" />
   </ItemGroup>
 </Project>

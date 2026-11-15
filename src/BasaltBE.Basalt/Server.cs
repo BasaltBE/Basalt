@@ -25,8 +25,8 @@ using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Providers;
 using BasaltBE.Basalt.Worlds.Structures;
 using BasaltBE.Basalt.Worlds.Features;
-using BasaltBE.NetherNet;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol;
 using BasaltBE.Protocol.Packets;
 
@@ -46,7 +46,7 @@ public sealed class Server : IDisposable {
     int autosaveRequest;
     private IReadOnlyList<World> worldSnapshot = Array.AsReadOnly(Array.Empty<World>());
     public readonly ServerProperties Properties;
-    public readonly NetworkServer Network;
+    public readonly NetworkManager Network;
     public readonly EventEmitter Events = new();
     public readonly ChunkGeneratorRegistry Generators = new();
     public readonly CustomDimensionRegistry CustomDimensions;
@@ -78,7 +78,7 @@ public sealed class Server : IDisposable {
         Properties = properties;
         ArgumentException.ThrowIfNullOrWhiteSpace(Properties.DefaultWorldName);
 
-        Network = new NetworkServer(this, new NethernetServerOptions {
+        Network = new NetworkManager(this, new NetworkServerOptions {
             Advertisement = new ServerAdvertisement {
                 Name = Properties.ServerName,
                 Protocol = BedrockProtocol.ProtocolVersion,

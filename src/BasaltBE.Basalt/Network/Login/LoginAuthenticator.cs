@@ -7,7 +7,7 @@ using BinaryWriter = Basalt.Binary.BinaryWriter;
 using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 
 namespace BasaltBE.Basalt.Network.Login;
 

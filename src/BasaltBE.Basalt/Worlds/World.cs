@@ -2,7 +2,8 @@ using System.Diagnostics;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network.Types;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Events;
@@ -33,7 +34,7 @@ public sealed class World : IDisposable {
     internal int OwnerThread;
     internal bool Started;
     internal long GameTime;
-    readonly ConcurrentQueue<(NethernetMessage Message, byte[]? Buffer)> inbound = new();
+    readonly ConcurrentQueue<(NetworkEvent Message, byte[]? Buffer)> inbound = new();
     long queuedBytes;
     int queuedMessages;
     Player[] autosavePlayers = [];
@@ -222,8 +223,8 @@ public sealed class World : IDisposable {
         }
     }
 
-    internal bool Enqueue(NethernetMessage message) {
-        if (message.Disconnected) {
+    internal bool Enqueue(NetworkEvent message) {
+        if (message.Type == NetworkEventType.Disconnected) {
             inbound.Enqueue((message, null));
             return true;
         }

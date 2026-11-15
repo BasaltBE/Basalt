@@ -9,9 +9,9 @@ using BasaltBE.Client.Auth;
 using BasaltBE.Client.Events;
 using BasaltBE.Client.Login;
 using BasaltBE.Client.Network.Handlers;
-using BasaltBE.NetherNet;
-using BasaltBE.NetherNet.Enums;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Attributes;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -27,7 +27,7 @@ public sealed class BedrockClient : IAsyncDisposable {
     private readonly BedrockClientOptions options;
     private readonly HttpClient authenticationHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
     private readonly BedrockAuthenticator authenticator;
-    private readonly NethernetClient transport;
+    private readonly NetworkClient transport;
     private readonly CancellationTokenSource lifetime = new();
     internal readonly TaskCompletionSource SpawnCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<DataPacket> outgoingPackets = new();
@@ -60,7 +60,7 @@ public sealed class BedrockClient : IAsyncDisposable {
 
         this.options = options;
         authenticator = new BedrockAuthenticator(authenticationHttp);
-        transport = new NethernetClient(new NethernetClientOptions {
+        transport = new NetworkClient(new NetworkClientOptions {
             SignalingUri = options.ServerUri,
             ClientVersion = Protocol.BedrockProtocol.MinecraftVersion,
             ProtocolVersion = options.ProtocolVersion,
@@ -164,12 +164,12 @@ public sealed class BedrockClient : IAsyncDisposable {
 
     private async Task ReceivePacketsAsync(CancellationToken cancellationToken) {
         while (true) {
-            NethernetMessage message = await transport.ReceiveAsync(cancellationToken).ConfigureAwait(false);
-            if (message.Disconnected) {
+            NetworkEvent message = await transport.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+            if (message.Type == NetworkEventType.Disconnected) {
                 return;
             }
 
-            if (message.Connected || message.Payload.IsEmpty) {
+            if (message.Type != NetworkEventType.Payload || message.Payload.IsEmpty) {
                 continue;
             }
 
@@ -246,7 +246,7 @@ public sealed class BedrockClient : IAsyncDisposable {
                 batch = compressedBatch.GetBuffer().AsMemory(0, checked((int)compressedBatch.Length));
             }
 
-            await transport.SendAsync(batch, MessageReliability.Reliable, cancellationToken).ConfigureAwait(false);
+            await transport.SendAsync(batch, DeliveryMode.Reliable, cancellationToken).ConfigureAwait(false);
         } finally {
             CryptographicOperations.ZeroMemory(compressedBatch.GetBuffer().AsSpan(0, checked((int)compressedBatch.Length)));
             compressedBatch.SetLength(0);

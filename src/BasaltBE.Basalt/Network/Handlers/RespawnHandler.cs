@@ -1,14 +1,14 @@
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class RespawnHandler {
-    public void Handle(NethernetPeer peer, Player? player, RespawnPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, RespawnPacket packet) {
         if (player is null) throw new InvalidDataException("Respawn arrived before player login.");
         using Lock.Scope tickSync = player.TickSync.EnterScope();
         if (player.Disposed || !player.Spawned || !player.Dead ||

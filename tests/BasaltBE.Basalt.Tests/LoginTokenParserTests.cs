@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.Network.Login;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using Xunit;
 
 namespace BasaltBE.Basalt.Tests;

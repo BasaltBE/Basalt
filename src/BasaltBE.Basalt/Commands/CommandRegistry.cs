@@ -5,7 +5,7 @@ using System.Text.Json;
 using BasaltBE.Basalt.Commands.Types;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 
