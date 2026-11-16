@@ -96,7 +96,7 @@ internal sealed class LoginHandler(NetworkManager network) {
 
             if (completion.Error is not null) {
                 Logger.Scoped("Network").Warn(
-                    $"Login failed for {completion.Peer.Value}: {completion.Error.Message}"
+                    $"Login failed: {completion.Error.Message}"
                 );
                 network.Disconnect(completion.Peer);
                 continue;
@@ -107,7 +107,7 @@ internal sealed class LoginHandler(NetworkManager network) {
             } catch (Exception error) when (
                 error is InvalidDataException or InvalidOperationException or ArgumentException or ObjectDisposedException) {
                 Logger.Scoped("Network").Warn(
-                    $"Login failed for {completion.Peer.Value}: {error.Message}"
+                    $"Login failed: {error.Message}"
                 );
                 network.Disconnect(completion.Peer);
             }

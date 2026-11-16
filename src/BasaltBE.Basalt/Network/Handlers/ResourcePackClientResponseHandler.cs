@@ -25,7 +25,7 @@ internal sealed class ResourcePackClientResponseHandler(NetworkManager network) 
                 SendStack(player, includePacks: true);
                 break;
             case ResourcePackClientResponseStackFinished:
-                Logger.Scoped("Network").Debug($"Resource packs applied by {peer.Value}.");
+                Logger.Scoped("Network").Debug("Resource packs applied by client.");
                 CompoundTag structureData = new();
                 structureData.Add("processors", new ListTag());
                 structureData.Add("template_pools", new ListTag());

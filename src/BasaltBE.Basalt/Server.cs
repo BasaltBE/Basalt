@@ -33,6 +33,7 @@ using BasaltBE.Protocol.Packets;
 namespace BasaltBE.Basalt;
 
 public sealed class Server : IDisposable {
+    private static readonly ScopedLogger Log = Logger.Scoped("DedicatedServer");
     private int stopping;
     private int disposed;
     private int coordinatorThread;
@@ -228,16 +229,24 @@ public sealed class Server : IDisposable {
         if (Worlds.Count == 0) throw new InvalidOperationException("Create a world before starting the server.");
 
         _ = GetWorld();
+
         EntityPalette.Freeze();
+
         BlockPalette.Freeze();
+
         ItemPalette.Freeze();
+
         Commands.Prepare();
+
         CookingPalette.Initialize();
+
         BlockActors.Freeze();
         Structures.Freeze();
         Features.Freeze();
         FeatureRules.Freeze();
+
         Network.SerializedPackets.SerializeDefault();
+
         coordinatorThread = Environment.CurrentManagedThreadId;
         nextAutosaveTick = Properties.AutosaveIntervalSeconds > 0 ? (ulong)Properties.AutosaveIntervalSeconds * 20 : ulong.MaxValue;
         Started = true;
@@ -245,6 +254,7 @@ public sealed class Server : IDisposable {
             world.Started = true;
             world.OwnerThread = Environment.CurrentManagedThreadId;
         }
+
         if (Properties.Ticking == "world") {
             int count = Math.Min(Properties.TickingThreads, Worlds.Count);
             workers = new WorldTickWorker[count];

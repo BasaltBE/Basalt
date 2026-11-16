@@ -40,12 +40,13 @@ internal sealed class LoginAuthenticator : IDisposable {
             IsBackground = true,
             Name = "BasaltBE Login Key Refresh"
         };
+        refreshThread.Start();
+        Volatile.Write(ref started, 1);
     }
 
     public void Start() {
         using ProfilerZone zone = Profiler.BeginZone("Login.Start");
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-        if (Interlocked.Exchange(ref started, 1) == 0) refreshThread.Start();
         initialRefresh.Wait();
         if (initialRefreshError is not null) {
             Exception error = initialRefreshError;

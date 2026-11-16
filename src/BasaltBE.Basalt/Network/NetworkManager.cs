@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -37,6 +38,7 @@ public sealed class NetworkManager : IDisposable {
     private const int OutgoingBatchTargetBytes = 8 * 1024;
     internal const ushort CompressionThreshold = 512;
 
+    private static readonly ScopedLogger Log = Logger.Scoped("DedicatedServer");
     private static readonly ConcurrentDictionary<Type, uint> packetIds = [];
     private readonly BasaltBE.Network.NetworkServer transport;
     internal readonly LoginHandler Login;
@@ -111,6 +113,7 @@ public sealed class NetworkManager : IDisposable {
     public void Start() {
         using ProfilerZone zone = Profiler.BeginZone("Network.Start");
         Login.Start();
+
         transport.Start(OnMessage);
     }
 
@@ -413,7 +416,7 @@ public sealed class NetworkManager : IDisposable {
         Interlocked.Decrement(ref connection.Messages);
         Interlocked.Add(ref connection.Bytes, -length);
         if (Interlocked.Exchange(ref connection.Closed, 1) == 0) {
-            Logger.Scoped("Network").Warn($"Disconnecting peer {message.Peer.Value}: inbound queue limit reached.");
+            Logger.Scoped("Network").Warn("Disconnecting peer: inbound queue limit reached.");
             world.Enqueue(new NetworkEvent(NetworkEventType.Disconnected, message.Peer, message.Delivery, default));
             transport.Disconnect(message.Peer);
         }
@@ -488,7 +491,7 @@ public sealed class NetworkManager : IDisposable {
                 currentPacketPayload = packetPayload;
                 offset = packetEnd;
                 Logger.Scoped("Network").Debug(
-                    $"Received Bedrock packet 0x{packetId:X} ({packetLength} bytes) from {message.Peer.Value}."
+                    $"Received Bedrock packet 0x{packetId:X} ({packetLength} bytes)."
                 );
                 if (player is null && packetId != PacketEvents.Login.PacketId && packetId != PacketEvents.RequestNetworkSettings.PacketId)
                     throw new InvalidDataException("Bedrock packet arrived before Login.");
@@ -496,7 +499,7 @@ public sealed class NetworkManager : IDisposable {
                 using (Profiler.BeginZone("Network.DispatchPacket"))
                     handled = Events.Emit(packetId, message.Peer, player, packetPayload);
                 if (!handled) {
-                    Logger.Scoped("Network").Debug($"Ignoring unhandled Bedrock packet 0x{packetId:X} ({packetLength} bytes) from {message.Peer.Value}.");
+                    Logger.Scoped("Network").Debug($"Ignoring unhandled Bedrock packet 0x{packetId:X} ({packetLength} bytes).");
                     continue;
                 }
 
@@ -520,7 +523,7 @@ public sealed class NetworkManager : IDisposable {
             string packetData = $"packet prefix: {Convert.ToHexString(packetPrefix)}" +
                 (currentPacketPayload.Length > packetPrefix.Length ? " (truncated)" : string.Empty);
             Logger.Scoped("Network").Error(
-                $"Bedrock packet processing failed for {message.Peer.Value} at packet 0x{currentPacketId:X}: {error.Message} " +
+                $"Bedrock packet processing failed at packet 0x{currentPacketId:X}: {error.Message} " +
                 $"(compression: {(compressionNegotiated ? PacketCompressionAlgorithm.ZLib.ToString() : "not negotiated")}, " +
                 $"{packetData}, payload prefix: {Convert.ToHexString(payloadPrefix)})."
             );
@@ -583,7 +586,7 @@ public sealed class NetworkManager : IDisposable {
                 if (packetLength > MaximumBatchLength - batchLength - 5)
                     throw new InvalidDataException("Bedrock packet batch exceeds the configured limit.");
                 Logger.Scoped("Network").Debug(
-                    $"Sending Bedrock packet ({currentPacket.GetType().Name}, {packetLength} bytes) to {peer.Value}."
+                    $"Sending Bedrock packet ({currentPacket.GetType().Name}, {packetLength} bytes)."
                 );
 
                 int prefixOffset = batchLength;

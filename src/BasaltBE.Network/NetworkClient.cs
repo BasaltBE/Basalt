@@ -23,6 +23,7 @@ public sealed class NetworkClient : IAsyncDisposable {
     private readonly ulong networkId = RandomNetworkId();
     private NethernetConnection? connection;
     private Task? monitor;
+    private int queuedPayloads;
     private int connected;
     private int disposed;
 
@@ -31,13 +32,14 @@ public sealed class NetworkClient : IAsyncDisposable {
         ArgumentNullException.ThrowIfNull(options.SignalingUri);
         if (!options.SignalingUri.IsAbsoluteUri ||
             options.SignalingUri.Scheme is not ("http" or "https") ||
-            options.MaximumQueuedMessages < 1 || options.MaximumSdpLength < 1 ||
+            options.MaximumQueuedMessages < 1 || options.MaximumQueuedMessages == int.MaxValue ||
+            options.MaximumSdpLength < 1 ||
             options.MaximumPacketLength < 1 || options.ReliableFragmentLength is < 1 or > 262_143 ||
             options.UnreliableFragmentLength is < 1 or > 262_143 || options.NegotiationTimeout <= TimeSpan.Zero ||
             options.RequestTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(options));
         this.options = options;
-        incoming = Channel.CreateBounded<NetworkEvent>(new BoundedChannelOptions(options.MaximumQueuedMessages) {
+        incoming = Channel.CreateBounded<NetworkEvent>(new BoundedChannelOptions(options.MaximumQueuedMessages + 1) {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = false,
             SingleWriter = false
@@ -88,9 +90,17 @@ public sealed class NetworkClient : IAsyncDisposable {
             IPAddress? address = await ResolveAddressAsync(options.SignalingUri.Host, linked.Token).ConfigureAwait(false);
             dataConnection.SetPeer(new TransportPeer(networkId, 0, address));
             dataConnection.MessageHandler = message => {
-                NetworkEvent networkEvent = new(NetworkEventType.Payload, default, message.Delivery, message.Payload);
-                if (!incoming.Writer.TryWrite(networkEvent))
+                if (Interlocked.Increment(ref queuedPayloads) > options.MaximumQueuedMessages) {
+                    Interlocked.Decrement(ref queuedPayloads);
                     dataConnection.Close(new IOException("NetherNet client receive queue is full."));
+                    return;
+                }
+
+                NetworkEvent networkEvent = new(NetworkEventType.Payload, default, message.Delivery, message.Payload);
+                if (!incoming.Writer.TryWrite(networkEvent)) {
+                    Interlocked.Decrement(ref queuedPayloads);
+                    dataConnection.Close(new IOException("NetherNet client receive queue is full."));
+                }
             };
 
             dataConnection.Attach(transport.CreateDataChannel(new RtcCreateDataChannelArgs {
@@ -152,7 +162,21 @@ public sealed class NetworkClient : IAsyncDisposable {
         }
     }
 
-    public ValueTask<NetworkEvent> ReceiveAsync(CancellationToken cancellationToken = default) => incoming.Reader.ReadAsync(cancellationToken);
+    public ValueTask<NetworkEvent> ReceiveAsync(CancellationToken cancellationToken = default) {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (incoming.Reader.TryRead(out NetworkEvent message)) {
+            if (message.Type == NetworkEventType.Payload) Interlocked.Decrement(ref queuedPayloads);
+            return ValueTask.FromResult(message);
+        }
+
+        return ReceivePendingAsync(cancellationToken);
+    }
+
+    private async ValueTask<NetworkEvent> ReceivePendingAsync(CancellationToken cancellationToken) {
+        NetworkEvent message = await incoming.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (message.Type == NetworkEventType.Payload) Interlocked.Decrement(ref queuedPayloads);
+        return message;
+    }
 
     public ValueTask SendAsync(
         ReadOnlyMemory<byte> payload,
@@ -179,12 +203,19 @@ public sealed class NetworkClient : IAsyncDisposable {
     private async Task MonitorConnectionAsync(NethernetConnection dataConnection) {
         Exception? error = await dataConnection.Completion.ConfigureAwait(false);
         Volatile.Write(ref connected, 0);
-        incoming.Writer.TryWrite(new NetworkEvent(NetworkEventType.Disconnected, default,
-            DeliveryMode.Unreliable, ReadOnlyMemory<byte>.Empty));
-        if (error is not null and not ObjectDisposedException)
-            incoming.Writer.TryComplete(error);
-        else
-            incoming.Writer.TryComplete();
+        try {
+            await incoming.Writer.WriteAsync(new NetworkEvent(NetworkEventType.Disconnected, default,
+                DeliveryMode.Unreliable, ReadOnlyMemory<byte>.Empty)).ConfigureAwait(false);
+        } catch (ChannelClosedException) { }
+
+        try {
+            await dataConnection.DisposeAsync().ConfigureAwait(false);
+        } finally {
+            if (error is not null and not ObjectDisposedException)
+                incoming.Writer.TryComplete(error);
+            else
+                incoming.Writer.TryComplete();
+        }
     }
 
     private static async Task WaitForIceAsync(IRtcPeerConnection peer, CancellationToken cancellationToken) {

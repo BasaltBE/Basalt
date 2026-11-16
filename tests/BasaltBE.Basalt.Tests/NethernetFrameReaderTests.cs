@@ -34,6 +34,29 @@ public sealed class NethernetFrameReaderTests {
     }
 
     [Fact]
+    public void ReadsEmptyReliableAndUnreliablePayloads() {
+        NethernetFrameReader reader = new(32, 8, 32);
+
+        TransportMessage reliable = Assert.IsType<TransportMessage>(reader.Read([0], true, Peer));
+        TransportMessage unreliable = Assert.IsType<TransportMessage>(reader.Read([0], false, Peer));
+
+        Assert.Equal(DeliveryMode.Reliable, reliable.Delivery);
+        Assert.Equal(DeliveryMode.Unreliable, unreliable.Delivery);
+        Assert.Empty(reliable.Payload.ToArray());
+        Assert.Empty(unreliable.Payload.ToArray());
+    }
+
+    [Fact]
+    public void ReadsMessageAtConfiguredMaximumLength() {
+        NethernetFrameReader reader = new(6, 4, 6);
+
+        Assert.Null(reader.Read([1, 1, 2, 3, 4], true, Peer));
+        TransportMessage message = Assert.IsType<TransportMessage>(reader.Read([0, 5, 6], true, Peer));
+
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6 }, message.Payload.ToArray());
+    }
+
+    [Fact]
     public void ReassemblesReliableFragmentsAndResetsForNextMessage() {
         NethernetFrameReader reader = new(32, 4, 32);
 

@@ -29,7 +29,7 @@ internal sealed class ClientCacheStatusHandler(NetworkManager network) {
             ResourcePacks = packs
         });
         Logger.Scoped("Network").Debug(
-            $"Sent resource pack info to {peer.Value}: {packs.Length} packs (client cache: {packet.SupportsCache})."
+            $"Sent resource pack info: {packs.Length} packs (client cache: {packet.SupportsCache})."
         );
     }
 }

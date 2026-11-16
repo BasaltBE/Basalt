@@ -33,6 +33,7 @@ internal static class Program {
 
     private static void Main(string[] args) {
         long startupStarted = Stopwatch.GetTimestamp();
+
         #region Startup
 
         Profiler.Enabled = args.Contains("--tracy", StringComparer.OrdinalIgnoreCase);
@@ -58,11 +59,14 @@ internal static class Program {
             ServerProperties properties = ServerPropertiesFile.LoadFromPath(propertiesPath);
             ServerPropertiesFile.SaveToPath(propertiesPath, properties);
 
+            _ = BlockPalette.Types;
             foreach (BlockType type in BlockPalette.Types) {
                 type.Solid |= type.Identifier is "minecraft:farmland" or "minecraft:grass_path" ||
                     type.Identifier.EndsWith("_stairs", StringComparison.Ordinal) ||
                     type.Identifier.EndsWith("_slab", StringComparison.Ordinal);
             }
+
+            _ = EntityPalette.Types;
 
             EntityPalette.RegisterTrait<PlayerInventoryTrait>();
             EntityPalette.RegisterTrait<PlayerChunkRenderingTrait>();
@@ -76,8 +80,11 @@ internal static class Program {
             EntityPalette.RegisterTrait<PlayerHungerTrait>();
             EntityPalette.RegisterTrait<PlayerExperienceTrait>();
             EntityPalette.RegisterTrait<ExperienceOrbTrait>();
+
+            _ = ItemPalette.Types;
             ItemPalette.RegisterBlockPlacement("minecraft:repeater", "minecraft:unpowered_repeater");
             ItemPalette.RegisterBlockPlacement("minecraft:comparator", "minecraft:unpowered_comparator");
+
             BlockPalette.RegisterTrait<CraftingTableTrait>();
             BlockPalette.RegisterTrait<EnchantingTableTrait>();
             BlockPalette.RegisterTrait<GrindstoneTrait>();
@@ -316,4 +323,5 @@ internal static class Program {
             Console.CancelKeyPress -= cancel;
         }
     }
+
 }

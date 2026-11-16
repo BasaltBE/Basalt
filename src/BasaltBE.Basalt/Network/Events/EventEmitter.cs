@@ -71,7 +71,7 @@ public sealed class EventEmitter {
                 string prefix = Convert.ToHexString(payload.Span[..length]);
                 string truncated = payload.Length > length ? " (truncated)" : string.Empty;
                 Logger.Scoped("Network").Warn(
-                    $"Could not decode item stack request from peer {peer.Value}: {error.Message} " +
+                    $"Could not decode item stack request: {error.Message} " +
                     $"({payload.Length} bytes, payload: {prefix}{truncated})."
                 );
                 return;

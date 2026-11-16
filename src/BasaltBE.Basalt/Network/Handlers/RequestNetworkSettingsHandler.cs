@@ -26,7 +26,7 @@ internal sealed class RequestNetworkSettingsHandler(NetworkManager network) {
                 Message = message,
                 FilteredMessage = message
             }, compress: false);
-            Logger.Scoped("Network").Warn($"Rejected unsupported Bedrock protocol {packet.ClientNetworkVersion} from {peer.Value}.");
+            Logger.Scoped("Network").Warn($"Rejected unsupported Bedrock protocol {packet.ClientNetworkVersion}.");
             return;
         }
 
@@ -38,6 +38,6 @@ internal sealed class RequestNetworkSettingsHandler(NetworkManager network) {
             ClientThrottleThreshold = 0,
         }, compress: false);
         network.SetCompression(peer);
-        Logger.Scoped("Network").Debug($"Bedrock protocol {packet.ClientNetworkVersion} negotiated with {peer.Value}.");
+        Logger.Scoped("Network").Debug($"Bedrock protocol {packet.ClientNetworkVersion} negotiated.");
     }
 }

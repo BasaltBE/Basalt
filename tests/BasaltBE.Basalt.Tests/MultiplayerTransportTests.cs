@@ -81,6 +81,67 @@ public sealed class MultiplayerTransportTests {
     }
 
     [Fact]
+    public async Task ClientReceiveQueueOverflowDisconnectsOnlyThatPeer() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "Network receive queue test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0)
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => {
+            events.Writer.TryWrite(message);
+            if (message.Type == NetworkEventType.Payload)
+                transport.Send(message.Peer, message.Payload, message.Delivery);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        Uri signalingUri = new($"http://127.0.0.1:{port}");
+        await using NetworkClient overloadedClient = new(new NetworkClientOptions {
+            SignalingUri = signalingUri,
+            MaximumQueuedMessages = 1
+        });
+        await using NetworkClient healthyClient = new(new NetworkClientOptions { SignalingUri = signalingUri });
+        await overloadedClient.ConnectAsync(timeout.Token);
+        NetworkEvent overloadedConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, overloadedConnected.Type);
+
+        await healthyClient.ConnectAsync(timeout.Token);
+        NetworkEvent healthyConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, healthyConnected.Type);
+
+        byte[] overflowPayload = [42];
+        transport.Send(overloadedConnected.Peer, overflowPayload);
+        transport.Send(overloadedConnected.Peer, overflowPayload);
+
+        byte[] healthyPayload = [84];
+        await healthyClient.SendAsync(healthyPayload, DeliveryMode.Reliable, timeout.Token);
+        NetworkEvent healthyEcho = await healthyClient.ReceiveAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Payload, healthyEcho.Type);
+        Assert.Equal(healthyPayload, healthyEcho.Payload.ToArray());
+        Assert.True(healthyClient.Connected);
+
+        while (overloadedClient.Connected) await Task.Delay(10, timeout.Token);
+
+        Assert.Equal(NetworkEventType.Payload, (await overloadedClient.ReceiveAsync(timeout.Token)).Type);
+        Assert.Equal(NetworkEventType.Disconnected, (await overloadedClient.ReceiveAsync(timeout.Token)).Type);
+
+        NetworkEvent disconnected = await events.Reader.ReadAsync(timeout.Token);
+        while (disconnected.Type != NetworkEventType.Disconnected)
+            disconnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(overloadedConnected.Peer, disconnected.Peer);
+    }
+
+    [Fact]
     public async Task ScheduledButtonUpdateAndSoundReachItsChunkViewer() {
         using TcpListener reservation = new(IPAddress.Loopback, 0);
         reservation.Start();
