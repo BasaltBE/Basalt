@@ -2,6 +2,7 @@ using System.Globalization;
 using BasaltBE.Basalt.Commands.Enums;
 using BasaltBE.Basalt.Commands.Types;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Protocol.Types;
 
@@ -10,9 +11,9 @@ namespace BasaltBE.Basalt.Commands.Vanilla;
 public sealed class TeleportCommand : Command {
     public TeleportCommand() : base("tp", "Teleports entities (players, mobs, etc.).", "basalt.command.tp", ["teleport"]) {
         AddOverload(new CommandParameter("destination", new TargetEnum(playersOnly: true)));
-        AddOverload(new("victim", new TargetEnum(playersOnly: true)), new("destination", new TargetEnum(playersOnly: true)));
+        AddOverload(new("victim", new TargetEnum()), new("destination", new TargetEnum(playersOnly: true)));
         AddOverload(new CommandParameter("position", new PositionEnum()));
-        AddOverload(new("victim", new TargetEnum(playersOnly: true)), new("position", new PositionEnum()));
+        AddOverload(new("victim", new TargetEnum()), new("position", new PositionEnum()));
     }
 
     public override CommandResult Execute(CommandContext context) {
@@ -20,8 +21,8 @@ public sealed class TeleportCommand : Command {
         foreach (CommandParameter parameter in context.Parameters)
             if (parameter.Name == "victim") selected = context.Get<Entity[]?>("victim");
         if (selected is null && context.Player is { } sender) selected = [sender];
-        if (selected is null || selected.Length == 0) return new(false, "No players matched the target.");
-        if (selected.Length > 128) return new(false, "Select no more than 128 players.");
+        if (selected is null || selected.Length == 0) return new(false, "No entities matched the target.");
+        if (selected.Length > 128) return new(false, "Select no more than 128 entities.");
 
         Dimension? dimension = null;
         Vec3? position = null;
@@ -45,12 +46,36 @@ public sealed class TeleportCommand : Command {
 
         List<string> moved = [];
         foreach (Entity entity in selected) {
-            if (entity is not Player { Spawned: true, Disposed: false } player) continue;
+            if (entity is Player { Spawned: true, Disposed: false } player) {
+                player.TransferTo(dimension ?? player.Dimension, position);
+                moved.Add(player.Username);
+                continue;
+            }
+            if (entity.SpawnedDimension is not { } currentDimension) continue;
 
-            player.TransferTo(dimension ?? player.Dimension, position);
-            moved.Add(player.Username);
+            Dimension targetDimension = dimension ?? currentDimension;
+            if (!ReferenceEquals(currentDimension, targetDimension)) currentDimension.RemoveEntity(entity);
+            entity.Position.X = position.X;
+            entity.Position.Y = position.Y;
+            entity.Position.Z = position.Z;
+            if (entity.GetTrait<EntityMovementTrait>() is { } movement) {
+                movement.Motion.X = 0;
+                movement.Motion.Y = 0;
+                movement.Motion.Z = 0;
+                movement.Jumping = false;
+                movement.HorizontalCollision = false;
+                movement.VerticalCollision = false;
+                movement.Grounded = false;
+                movement.AiMotionX = 0;
+                movement.AiMotionZ = 0;
+                movement.AiJump = false;
+            }
+            entity.GetTrait<EntityHealthTrait>()?.ResetFallDamage();
+            if (ReferenceEquals(currentDimension, targetDimension)) entity.OnMove();
+            else targetDimension.AddEntity(entity);
+            moved.Add(entity.Type?.Identifier ?? "entity");
         }
-        if (moved.Count == 0) return new(false, "No selected players are online and spawned.");
+        if (moved.Count == 0) return new(false, "No selected entities are spawned.");
 
         string destinationText = destinationName ?? string.Create(CultureInfo.InvariantCulture,
             $"{position.X:0.###}, {position.Y:0.###}, {position.Z:0.###}");

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Linq.Expressions;
+using BasaltBE.Basalt.Entities.AI;
 using BasaltBE.Basalt.Entities.Traits;
 
 namespace BasaltBE.Basalt.Entities.Types;
@@ -14,6 +15,7 @@ public static class EntityPalette {
         .ToDictionary(type => type.RuntimeId!.Value);
     static readonly List<TraitRegistration> TraitRegistrations = [];
     static readonly ConcurrentDictionary<EntityType, EntityTraitFactory[]> TraitFactories = new(ReferenceEqualityComparer.Instance);
+    static readonly Dictionary<EntityType, EntityAiProfile> AiProfiles = new(ReferenceEqualityComparer.Instance);
     static readonly Dictionary<string, CustomEntity> Definitions = new(StringComparer.Ordinal);
     internal static bool Frozen;
 
@@ -43,9 +45,16 @@ public static class EntityPalette {
     }
 
     internal static void Freeze() {
-        foreach (EntityType type in Types) CacheTraitFactories(type);
+        foreach (EntityType type in Types) {
+            CacheTraitFactories(type);
+            if (EntityAiProfile.Prepare(type) is { } profile) AiProfiles.Add(type, profile);
+        }
+
         Frozen = true;
     }
+
+    internal static EntityAiProfile GetAiProfile(EntityType type) => AiProfiles.GetValueOrDefault(type)
+        ?? throw new InvalidOperationException($"Entity '{type.Identifier}' has no prepared AI profile.");
 
     public static EntityType? Find(string identifier) => ByIdentifier.GetValueOrDefault(identifier);
 
@@ -53,19 +62,42 @@ public static class EntityPalette {
 
     public static EntityType? FindByRuntimeId(int runtimeId) => ByRuntimeId.GetValueOrDefault(runtimeId);
 
+    public static void RegisterAiTraits() {
+        string[] identifiers = Types
+            .Where(EntityAiProfile.Supports)
+            .Select(type => type.Identifier)
+            .ToArray();
+        RegisterTrait<EntityAiTrait>(identifiers);
+    }
+
     public static void RegisterTrait<TTrait>(string? identifier = null) where TTrait : EntityTrait {
-        if (Frozen) throw new InvalidOperationException("Register entity traits before starting the server.");
-        Type traitType = typeof(TTrait);
         EntityTraitAppliesToAttribute targets = identifier is not null
             ? new EntityTraitAppliesToAttribute { Identifiers = [identifier] }
-            : traitType.GetCustomAttribute<EntityTraitAppliesToAttribute>()
-            ?? throw new InvalidOperationException($"Trait '{traitType}' has no EntityTraitAppliesTo attribute.");
+            : typeof(TTrait).GetCustomAttribute<EntityTraitAppliesToAttribute>()
+            ?? throw new InvalidOperationException($"Trait '{typeof(TTrait)}' has no EntityTraitAppliesTo attribute.");
+        RegisterTrait<TTrait>(targets, identifier is null);
+    }
+
+    public static void RegisterTrait<TTrait>(string[] identifiers) where TTrait : EntityTrait {
+        ArgumentNullException.ThrowIfNull(identifiers);
+        if (identifiers.Length == 0) throw new InvalidOperationException($"Trait '{typeof(TTrait)}' has no entity targets.");
+        RegisterTrait<TTrait>(new EntityTraitAppliesToAttribute { Identifiers = identifiers }, false);
+    }
+
+    static void RegisterTrait<TTrait>(EntityTraitAppliesToAttribute targets, bool allTargets) where TTrait : EntityTrait {
+        if (Frozen) throw new InvalidOperationException("Register entity traits before starting the server.");
+        Type traitType = typeof(TTrait);
         if (TraitRegistrations.Any(registration => registration.TraitType == traitType &&
-            (identifier is null || registration.Matches(Find(identifier)
-                ?? throw new KeyNotFoundException($"Entity '{identifier}' was not found.")))))
+            (allTargets || targets.Identifiers.Any(identifier => registration.Matches(Find(identifier)
+                ?? throw new KeyNotFoundException($"Entity '{identifier}' was not found."))))))
             throw new InvalidOperationException($"Trait '{traitType}' is already registered for this entity.");
         if (targets.Identifiers.Length + targets.Families.Length + targets.Components.Length == 0)
             throw new InvalidOperationException($"Trait '{traitType}' has no entity targets.");
+
+        foreach (string identifier in targets.Identifiers) {
+            if (!ByIdentifier.ContainsKey(identifier))
+                throw new KeyNotFoundException($"Entity '{identifier}' was not found.");
+        }
 
         ConstructorInfo constructor = traitType.GetConstructor([typeof(Entity)])
             ?? throw new InvalidOperationException($"Trait '{traitType}' must have a public constructor that takes an Entity.");

@@ -17,6 +17,8 @@ namespace BasaltBE.Basalt.Entities.Traits;
 )]
 public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     private const float CollisionEpsilon = 0.001f;
+    private const float AiMovementScale = 0.7f;
+    private const float AiJumpVelocity = 0.42f;
     internal const float PositionBroadcastThreshold = 0.01f;
     internal const float RotationBroadcastThreshold = 1;
     internal Vector3 BroadcastPosition;
@@ -24,6 +26,10 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     internal float BroadcastHeadRotation;
     internal bool BroadcastOnGround;
     internal bool ProjectileControlled;
+    internal ulong KnockbackUntilTick;
+    internal float AiMotionX;
+    internal float AiMotionZ;
+    internal bool AiJump;
     public readonly Vec3 Motion = new();
     public float Gravity = 0.08f;
     public float Drag = 0.02f;
@@ -52,6 +58,9 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
 
     public override void OnSpawn() {
         if (Entity is not Player && !ProjectileControlled) Entity.SetFlag(ActorFlag.HasGravity, true);
+        AiMotionX = 0;
+        AiMotionZ = 0;
+        AiJump = false;
         BroadcastPosition = new Vector3(Entity.Position.X, Entity.Position.Y, Entity.Position.Z);
         BroadcastRotation = new Vector2(Entity.Rotation.X, Entity.Rotation.Y);
         BroadcastHeadRotation = Entity.HeadRotation;
@@ -62,6 +71,9 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         Motion.X = 0;
         Motion.Y = 0;
         Motion.Z = 0;
+        AiMotionX = 0;
+        AiMotionZ = 0;
+        AiJump = false;
         Grounded = false;
         Jumping = false;
         HorizontalCollision = false;
@@ -102,11 +114,21 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             Entity.SpawnedDimension is not Dimension dimension)
             return;
 
+        float aiMotionX = AiMotionX;
+        float aiMotionZ = AiMotionZ;
+        AiMotionX = 0;
+        AiMotionZ = 0;
+        if (Entity.SimulationAge < KnockbackUntilTick) aiMotionX = aiMotionZ = 0;
+
         FluidContact fluid = Entity.GetFluidContact();
         bool water = fluid.WaterDepth > 0;
         bool lava = !water && fluid.LavaDepth > 0;
+        bool aiJump = AiJump && Grounded && !water && !lava;
+        AiJump = false;
         bool gravity = Entity.Flags.Get(ActorFlag.HasGravity);
-        if (!gravity && Motion.X == 0 && Motion.Y == 0 && Motion.Z == 0 && !water && !lava) return;
+        if (!gravity && Motion.X == 0 && Motion.Y == 0 && Motion.Z == 0 &&
+            aiMotionX == 0 && aiMotionZ == 0 && !aiJump && !water && !lava)
+            return;
 
         float width = Entity.CollisionWidth;
         float height = Entity.GetCollisionHeight();
@@ -160,22 +182,28 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             }
         }
 
+        if (aiJump) velocity.Y = MathF.Max(velocity.Y, AiJumpVelocity);
+
+        Vector3 requested = velocity;
+        requested.X += aiMotionX * AiMovementScale;
+        requested.Z += aiMotionZ * AiMovementScale;
+
         Vector3 position = new(Entity.Position.X, Entity.Position.Y, Entity.Position.Z);
-        Vector3 moved = ClipMotion(dimension, position, velocity, width, height);
-        if (living && (Grounded || velocity.Y < 0 && moved.Y != velocity.Y) &&
-            (moved.X != velocity.X || moved.Z != velocity.Z)) {
+        Vector3 moved = ClipMotion(dimension, position, requested, width, height);
+        if (living && !aiJump && (Grounded || requested.Y < 0 && moved.Y != requested.Y) &&
+            (moved.X != requested.X || moved.Z != requested.Z)) {
             Vector3 up = ClipMotion(dimension, position, new Vector3(0, 0.6f, 0), width, height);
-            Vector3 across = ClipMotion(dimension, position + up, new Vector3(velocity.X, 0, velocity.Z), width, height);
-            Vector3 down = ClipMotion(dimension, position + up + across, new Vector3(0, velocity.Y - up.Y, 0), width, height);
+            Vector3 across = ClipMotion(dimension, position + up, new Vector3(requested.X, 0, requested.Z), width, height);
+            Vector3 down = ClipMotion(dimension, position + up + across, new Vector3(0, requested.Y - up.Y, 0), width, height);
             if (across.X * across.X + across.Z * across.Z > moved.X * moved.X + moved.Z * moved.Z) moved = up + across + down;
         }
 
-        HorizontalCollision = moved.X != velocity.X || moved.Z != velocity.Z;
-        VerticalCollision = moved.Y != velocity.Y;
-        Grounded = VerticalCollision && velocity.Y < 0;
-        Motion.X = moved.X != velocity.X || MathF.Abs(velocity.X) < 0.003f && !water && !lava ? 0 : velocity.X;
+        HorizontalCollision = moved.X != requested.X || moved.Z != requested.Z;
+        VerticalCollision = moved.Y != requested.Y;
+        Grounded = VerticalCollision && requested.Y < 0;
+        Motion.X = moved.X != requested.X || MathF.Abs(velocity.X) < 0.003f && !water && !lava ? 0 : velocity.X;
         Motion.Y = VerticalCollision ? 0 : velocity.Y;
-        Motion.Z = moved.Z != velocity.Z || MathF.Abs(velocity.Z) < 0.003f && !water && !lava ? 0 : velocity.Z;
+        Motion.Z = moved.Z != requested.Z || MathF.Abs(velocity.Z) < 0.003f && !water && !lava ? 0 : velocity.Z;
 
         if (moved != Vector3.Zero) {
             Entity.Position.X += moved.X;
@@ -243,6 +271,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     internal bool CalculateKnockback(Entity source, Vec3 velocity) {
         float resistance = Math.Clamp(Entity.Attributes.Get("minecraft:knockback_resistance")?.Current ?? 0, 0, 1);
         float strength = 1 - resistance;
+        if (AiMotionX * AiMotionX + AiMotionZ * AiMotionZ > 0.0001f) strength *= 0.8f;
         if (strength == 0) return false;
 
         float x = Entity.Position.X - source.Position.X;

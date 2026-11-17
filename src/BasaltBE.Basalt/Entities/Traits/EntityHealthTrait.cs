@@ -312,6 +312,21 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
 
         if (ignitionTicks > 0) Ignite(ignitionTicks, source);
         Entity.Attributes.SetCurrent(AttributeName, current);
+        Entity.PanicUntil = Entity.SimulationAge + 100;
+        Entity.PanicFromX = source?.Position.X ?? Entity.Position.X;
+        Entity.PanicFromZ = source?.Position.Z ?? Entity.Position.Z;
+        Entity.PanicCause = cause is EntityDamageCause.Fire or EntityDamageCause.FireTick &&
+            Entity.SpawnedDimension?.GetPermutation(
+                (int)MathF.Floor(Entity.Position.X),
+                (int)MathF.Floor(Entity.Position.Y - 0.001f),
+                (int)MathF.Floor(Entity.Position.Z)
+            ).Identifier == "minecraft:magma"
+                ? "magma"
+                : cause switch {
+            EntityDamageCause.FireTick => "fire_tick",
+            EntityDamageCause.Entity => "entity_attack",
+            _ => cause.ToString().ToLowerInvariant()
+        };
         if (Entity is Player) Entity.GetTrait<PlayerHungerTrait>()?.AddExhaustion(damage * 0.1f);
         if (attackTick is ulong appliedAttackTick) lastAttackTick = appliedAttackTick;
         Entity.OnHurt(hurt);
@@ -461,6 +476,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             movement.Motion.X = packet.Motion.X;
             movement.Motion.Y = packet.Motion.Y;
             movement.Motion.Z = packet.Motion.Z;
+            movement.KnockbackUntilTick = Entity.SimulationAge + 10;
             dimension.Broadcast(packet, Entity);
         }
     }

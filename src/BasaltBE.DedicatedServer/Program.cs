@@ -73,6 +73,7 @@ internal static class Program {
             EntityPalette.RegisterTrait<PlayerBucketTrait>();
             EntityPalette.RegisterTrait<EntityArmorTrait>();
             EntityPalette.RegisterTrait<PlayerToolTrait>();
+            EntityPalette.RegisterAiTraits();
             EntityPalette.RegisterTrait<EntityMovementTrait>();
             EntityPalette.RegisterTrait<ProjectileTrait>();
             EntityPalette.RegisterTrait<PrimedTntTrait>();
