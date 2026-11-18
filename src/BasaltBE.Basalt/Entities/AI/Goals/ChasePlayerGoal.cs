@@ -28,6 +28,8 @@ internal sealed class ChasePlayerGoal(
 ) : EntityGoal(priority, order) {
     private const float StopRangeSquared = 2.25f;
     private const float Speed = 0.15f;
+    private const float FleeSpeed = 0.35f;
+    private const float PanicRange = 16;
 
     public override EntityGoalControl Controls => EntityGoalControl.Move | EntityGoalControl.Jump;
 
@@ -36,12 +38,12 @@ internal sealed class ChasePlayerGoal(
         if (target is null) return false;
         float targetDx = target.Position.X - entity.Position.X;
         float targetDz = target.Position.Z - entity.Position.Z;
-        if (flee && targetDx * targetDx + targetDz * targetDz >= fleeDistance * fleeDistance) return false;
+        if (flee && targetDx * targetDx + targetDz * targetDz >= detectionRange * detectionRange) return false;
         state.DestinationX = target.Position.X;
         state.DestinationY = target.Position.Y;
         if (flee) SetFleeDestination(entity, target, ref state);
         else state.DestinationZ = target.Position.Z;
-        state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, Speed);
+        state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, flee ? FleeSpeed : Speed);
         return state.Speed > 0;
     }
 
@@ -53,15 +55,18 @@ internal sealed class ChasePlayerGoal(
         float dz = target.Position.Z - entity.Position.Z;
         float targetDistance = dx * dx + dz * dz;
         if (flee) {
-            if (targetDistance >= fleeDistance * fleeDistance) return false;
-            SetFleeDestination(entity, target, ref state);
+            if (targetDistance >= PanicRange * PanicRange) return false;
+            float destinationDistance = DistanceSquared(
+                entity.Position.X, entity.Position.Z, state.DestinationX, state.DestinationZ
+            );
+            if (destinationDistance < 2.25f) SetFleeDestination(entity, target, ref state);
         } else if (targetDistance <= StopRangeSquared && MathF.Abs(target.Position.Y - entity.Position.Y) < 1.8f) return true;
         else {
             state.DestinationX = target.Position.X;
             state.DestinationY = target.Position.Y;
         }
         if (!flee) state.DestinationZ = target.Position.Z;
-        state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, Speed);
+        state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, flee ? FleeSpeed : Speed);
         return state.Speed > 0;
     }
 
@@ -81,7 +86,7 @@ internal sealed class ChasePlayerGoal(
             return;
         }
 
-        if (tick >= state.PathTick + 10 || !state.DirectPath &&
+        if (movement.HorizontalCollision || tick >= state.PathTick + 10 || !state.DirectPath &&
             (state.Path is null || state.PathLength > 0 && state.PathIndex >= state.PathLength)) {
             EntityPathfinder.FindPath(entity, entity.SpawnedDimension!, state.DestinationX, state.DestinationY, state.DestinationZ, StopRangeSquared, ref state);
             state.PathIndex = 0;
@@ -91,6 +96,7 @@ internal sealed class ChasePlayerGoal(
         if (state.DirectPath) {
             float moveX = flee ? state.DestinationX - entity.Position.X : targetDx;
             float moveZ = flee ? state.DestinationZ - entity.Position.Z : targetDz;
+            if (flee && moveX * moveX + moveZ * moveZ < 0.0001f) { moveX = 1; moveZ = 0; }
             float scale = state.Speed / MathF.Sqrt(moveX * moveX + moveZ * moveZ);
             movement.AiMotionX = moveX * scale;
             movement.AiMotionZ = moveZ * scale;
@@ -202,6 +208,7 @@ internal sealed class ChasePlayerGoal(
     bool IsTargetInRange(Entity entity, Entity target) {
         if (!MatchesTarget(target) || MathF.Abs(target.Position.Y - entity.Position.Y) > targetSearchHeight) return false;
         float range = TargetRangeSquared(target);
+        if (flee) range = Math.Max(range, PanicRange * PanicRange);
         return DistanceSquared(entity.Position.X, entity.Position.Z, target.Position.X, target.Position.Z) <= range;
     }
 
@@ -242,6 +249,7 @@ internal sealed class ChasePlayerGoal(
     }
 
     float TargetRangeSquared(Entity candidate) {
+        if (flee) return detectionRange * detectionRange;
         if (targets is null || targets.Length == 0) return detectionRange * detectionRange;
         float range = 0;
         foreach (EntityTypeFilter target in targets) {

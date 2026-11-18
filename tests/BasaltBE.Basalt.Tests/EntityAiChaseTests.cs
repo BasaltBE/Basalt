@@ -57,6 +57,45 @@ public sealed class EntityAiChaseTests {
     }
 
     [Fact]
+    public void FleeGoalUsesHigherSpeedThanChaseGoal() {
+        using MultiplayerFixture fixture = new();
+        Entity villager = new("minecraft:villager_v2");
+        villager.Position.X = 0.5f;
+        villager.Position.Y = 1;
+        villager.Position.Z = 0.5f;
+        EntityMovementTrait movement = new(villager);
+        villager.AddTrait(movement);
+        villager.Spawn(fixture.Dimension);
+
+        Entity zombie = new("minecraft:zombie");
+        zombie.Position.X = 2.5f;
+        zombie.Position.Y = 1;
+        zombie.Position.Z = 0.5f;
+        zombie.Spawn(fixture.Dimension);
+
+        ChasePlayerGoal goal = new(1, 0, [new EntityTypeFilter()], 0, speedMultiplier: 0.6f, flee: true);
+        EntityGoalState state = default;
+
+        Assert.Equal(0.5f, movement.MovementSpeed);
+        Assert.True(goal.CanStart(villager, fixture.Dimension, movement, ref state, 0));
+        Assert.Equal(0.3f, state.Speed);
+        float fleeDestinationX = state.DestinationX;
+
+        zombie.Position.X = 9.5f;
+        zombie.OnMove();
+        Assert.True(goal.CanContinue(villager, fixture.Dimension, movement, ref state, 1));
+        Assert.Equal(fleeDestinationX, state.DestinationX);
+
+        zombie.Position.X = 15.5f;
+        zombie.OnMove();
+        Assert.True(goal.CanContinue(villager, fixture.Dimension, movement, ref state, 2));
+
+        zombie.Position.X = 17.5f;
+        zombie.OnMove();
+        Assert.False(goal.CanContinue(villager, fixture.Dimension, movement, ref state, 3));
+    }
+
+    [Fact]
     public void FleeGoalMovesAwayFromNearbyThreatOnDirectPath() {
         using MultiplayerFixture fixture = new();
         BlockPermutation stone = BlockPalette.FindDefaultPermutation("minecraft:stone")!;
@@ -87,6 +126,14 @@ public sealed class EntityAiChaseTests {
         Assert.True(state.DirectPath);
         Assert.True(movement.AiMotionX < 0);
         Assert.True(movement.AiMotionX * (villager.Position.X - zombie.Position.X) > 0);
+
+        villager.Position.X -= 0.2f;
+        villager.OnMove();
+        Assert.True(goal.CanContinue(villager, fixture.Dimension, movement, ref state, 1));
+        goal.Tick(villager, movement, ref state, 1);
+
+        Assert.True(movement.AiMotionX < 0);
+        Assert.Equal(0, movement.AiMotionZ, 5);
     }
 
     [Fact]

@@ -58,7 +58,7 @@ internal sealed class RandomStrollGoal(
         float distanceSquared = dx * dx + dz * dz;
         if (distanceSquared <= ArrivalRadiusSquared && MathF.Abs(entity.Position.Y - state.DestinationY) <= 0.25f)
             return false;
-        if (tick >= state.PathTick + 10 || !state.DirectPath &&
+        if (movement.HorizontalCollision || tick >= state.PathTick + 10 || !state.DirectPath &&
             (state.Path is null || state.PathLength > 0 && state.PathIndex >= state.PathLength)) {
             EntityPathfinder.FindPath(entity, dimension, state.DestinationX, state.DestinationY, state.DestinationZ, ArrivalRadiusSquared, ref state);
             state.PathIndex = 0;

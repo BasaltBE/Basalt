@@ -69,15 +69,21 @@ internal sealed class EntityAiProfile {
             ));
         }
         if (components.AvoidMobType is { } avoid) {
-            float range = avoid.MaxDistance is double configuredRange && double.IsFinite(configuredRange) && configuredRange > 0
-                ? (float)Math.Min(configuredRange, 64)
-                : 8;
+            float range = type.Identifier == "minecraft:villager_v2"
+                ? 16
+                : avoid.MaxDistance is double configuredRange && double.IsFinite(configuredRange) && configuredRange > 0
+                    ? (float)Math.Min(configuredRange, 64)
+                    : 8;
             float fleeDistance = avoid.MaxFlee is double configuredFlee && double.IsFinite(configuredFlee) && configuredFlee > 0
                 ? (float)Math.Min(configuredFlee, 32)
                 : 8;
+            float fleeSpeed = avoid.EntityTypes is { Length: > 0 } entityTypes
+                ? (float)(entityTypes[0].SprintSpeedMultiplier ?? entityTypes[0].WalkSpeedMultiplier ?? 1.5)
+                : 1.5f;
             goals.Add(new ChasePlayerGoal(
                 ValidPriority(avoid.Priority, 3), order++, avoid.EntityTypes, 0,
-                detectionRange: range, speedMultiplier: 1.5f, flee: true, fleeDistance: fleeDistance
+                detectionRange: range, speedMultiplier: fleeSpeed, flee: true, fleeDistance: fleeDistance,
+                mustSee: type.Identifier == "minecraft:villager_v2"
             ));
         }
         if (components.Tempt is { Items.Length: > 0 } tempt) {

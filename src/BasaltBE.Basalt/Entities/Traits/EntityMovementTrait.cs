@@ -92,7 +92,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             if (speed is double configuredSpeed && double.IsFinite(configuredSpeed) &&
                 configuredSpeed >= 0 && configuredSpeed <= float.MaxValue)
                 MovementSpeed = (float)configuredSpeed;
-        }
+        } else if (Entity.Type?.Identifier == "minecraft:villager_v2") MovementSpeed = 0.5f;
 
         float maximum = Entity.Type?.PropertiesPayload?.Components.Movement?.Max is double max &&
             double.IsFinite(max) && max >= MovementSpeed && max <= float.MaxValue
