@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Basalt.Entities.AI;
@@ -103,6 +104,7 @@ internal sealed class RandomStrollGoal(
     }
 
     public override void Tick(Entity entity, EntityMovementTrait movement, ref EntityGoalState state, ulong tick) {
+        using ProfilerZone profile = Profiler.Zone("RandomStroll.Tick");
         if (state.DirectPath) {
             float directX = state.DestinationX - entity.Position.X;
             float directZ = state.DestinationZ - entity.Position.Z;

@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities.AI.Goals;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Dimensions;
@@ -24,6 +25,7 @@ internal static class EntityPathfinder {
         float stopDistanceSquared,
         ref EntityGoalState state
     ) {
+        using ProfilerZone profile = Profiler.Zone("EntityPathfinder.FindPath");
         SearchWorkspace search = currentSearch ??= new SearchWorkspace();
         search.Clear();
 

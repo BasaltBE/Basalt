@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
@@ -11,6 +12,7 @@ public sealed class SuperflatGenerator : IChunkGenerator {
     static readonly BlockPermutation Grass = Find("minecraft:grass_block");
 
     public Chunk Generate(Dimension dimension, int chunkX, int chunkZ) {
+        using ProfilerZone profile = Profiler.Zone("Superflat.Generate");
         Chunk chunk = new(chunkX, chunkZ);
         SetLayer(chunk, dimension.MinimumY, Bedrock);
         SetLayer(chunk, dimension.MinimumY + 1, Dirt);

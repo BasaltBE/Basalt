@@ -45,7 +45,7 @@ internal sealed class LoginAuthenticator : IDisposable {
     }
 
     public void Start() {
-        using ProfilerZone zone = Profiler.BeginZone("Login.Start");
+        using ProfilerZone zone = Profiler.Zone("Login.Start");
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         initialRefresh.Wait();
         if (initialRefreshError is not null) {
@@ -56,7 +56,7 @@ internal sealed class LoginAuthenticator : IDisposable {
     }
 
     public void Dispose() {
-        using ProfilerZone zone = Profiler.BeginZone("Login.Dispose");
+        using ProfilerZone zone = Profiler.Zone("Login.Dispose");
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         refreshCancellation.Cancel();
         refreshSignal.Set();
@@ -67,9 +67,9 @@ internal sealed class LoginAuthenticator : IDisposable {
     }
 
     public AuthenticatedLogin Authenticate(ReadOnlyMemory<byte> connectionRequest) {
-        using ProfilerZone authenticationZone = Profiler.BeginZone("Login.Authenticate");
+        using ProfilerZone authenticationZone = Profiler.Zone("Login.Authenticate");
         LoginTokenData tokens;
-        using (Profiler.BeginZone("Login.ParseConnectionRequest"))
+        using (Profiler.Zone("Login.ParseConnectionRequest"))
             tokens = LoginTokenParser.Parse(connectionRequest);
         LoginIdentity identity = tokens.Identity;
         if (identity.AuthenticationType != 0 || string.IsNullOrEmpty(identity.Token))
@@ -78,7 +78,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         TokenParts identityParts;
         MultiplayerTokenHeader identityHeader;
         MultiplayerTokenPayload claims;
-        using (Profiler.BeginZone("Login.ParseMultiplayerToken")) {
+        using (Profiler.Zone("Login.ParseMultiplayerToken")) {
             identityParts = ParseToken(Encoding.UTF8.GetBytes(identity.Token));
             identityHeader = JsonSerializer.Deserialize<MultiplayerTokenHeader>(
                 identityParts.Header, LoginJson.Options);
@@ -93,7 +93,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         ClientData client;
         Guid uuid;
         byte[] skin;
-        using (Profiler.BeginZone("Login.ValidateClientData")) {
+        using (Profiler.Zone("Login.ValidateClientData")) {
             ECParameters authenticatedKey = ReadPublicKey(claims.ClientPublicKey);
             if (!clientKey.Q.X!.AsSpan().SequenceEqual(authenticatedKey.Q.X) ||
                 !clientKey.Q.Y!.AsSpan().SequenceEqual(authenticatedKey.Q.Y))
@@ -123,7 +123,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         MultiplayerTokenHeader header,
         MultiplayerTokenPayload claims
     ) {
-        using ProfilerZone zone = Profiler.BeginZone("Login.ValidateMultiplayerToken");
+        using ProfilerZone zone = Profiler.Zone("Login.ValidateMultiplayerToken");
         if (header.Algorithm is not ("RS256" or "ES384") || string.IsNullOrEmpty(header.KeyId))
             throw new CryptographicException("Xbox multiplayer token header is invalid.");
 
@@ -152,7 +152,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         Guid.TryParse(selfSignedId, out Guid uuid) ? uuid : Guid.Empty;
 
     internal OpenIdSigningKey GetSigningKey(string keyId, string algorithm) {
-        using ProfilerZone zone = Profiler.BeginZone("Login.GetSigningKey");
+        using ProfilerZone zone = Profiler.Zone("Login.GetSigningKey");
         SigningKeyCache? cache = Volatile.Read(ref signingKeyCache);
         if (cache is not null && DateTimeOffset.UtcNow < cache.Expires) {
             OpenIdSigningKey? key = FindSigningKey(cache.Keys, keyId, algorithm);
@@ -169,7 +169,7 @@ internal sealed class LoginAuthenticator : IDisposable {
             Exception? error = null;
             try {
                 OpenIdSigningKey[] keys;
-                using (Profiler.BeginZone("Login.RefreshSigningKeys"))
+                using (Profiler.Zone("Login.RefreshSigningKeys"))
                     keys = fetchSigningKeys(refreshCancellation.Token);
                 if (keys.Length == 0) throw new CryptographicException("Minecraft authorization service returned no signing keys.");
                 DateTimeOffset expires = DateTimeOffset.UtcNow.Add(KeyLifetime);
@@ -230,6 +230,7 @@ internal sealed class LoginAuthenticator : IDisposable {
             Modulus = Base64Url.Decode(key.Modulus.AsSpan()),
             Exponent = Base64Url.Decode(key.Exponent.AsSpan())
         });
+        using ProfilerZone verifyZone = Profiler.Zone("Crypto.RSA.VerifyData");
         return rsa.VerifyData(token.SigningInput, token.Signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     }
 
@@ -241,6 +242,7 @@ internal sealed class LoginAuthenticator : IDisposable {
             Curve = ECCurve.NamedCurves.nistP384,
             Q = new ECPoint { X = x, Y = y }
         });
+        using ProfilerZone verifyZone = Profiler.Zone("Crypto.ECDsa.VerifyData");
         return ecdsa.VerifyData(token.SigningInput, token.Signature,
             HashAlgorithmName.SHA384, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
     }

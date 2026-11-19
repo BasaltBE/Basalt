@@ -10,7 +10,7 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class ClientCacheStatusHandler(NetworkManager network) {
     public void Handle(NetworkPeer peer, Player? player, ClientCacheStatusPacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.ClientCacheStatus");
+        using ProfilerZone zone = Profiler.Zone("Network.ClientCacheStatus");
         if (player is null) throw new InvalidDataException("Client cache status arrived before player login.");
 
         ResourcePack[] resourcePacks = network.ResourcePacks.Packs;

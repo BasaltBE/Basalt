@@ -111,7 +111,7 @@ public sealed class NetworkManager : IDisposable {
     }
 
     public void Start() {
-        using ProfilerZone zone = Profiler.BeginZone("Network.Start");
+        using ProfilerZone zone = Profiler.Zone("Network.Start");
         Login.Start();
 
         transport.Start(OnMessage);
@@ -205,6 +205,7 @@ public sealed class NetworkManager : IDisposable {
     }
 
     internal void FlushPackets(Player player) {
+        using ProfilerZone profile = Profiler.Zone("Network.FlushPackets");
         ArgumentNullException.ThrowIfNull(player);
         using Lock.Scope sync = player.Sync.EnterScope();
         if (player.Disposed || !outgoingPackets.TryGetValue(player.Peer, out OutgoingPacketQueue? queue)) return;
@@ -213,6 +214,7 @@ public sealed class NetworkManager : IDisposable {
     }
 
     private void FlushPackets(Player player, OutgoingPacketQueue queue) {
+        using ProfilerZone profile = Profiler.Zone("Network.FlushPackets");
         if (queue.Reliable.Length > 0) {
             SendBatch(player.Peer, queue.Reliable.WrittenMemory, true, true,
                 PacketCompressionAlgorithm.ZLib, null, DeliveryMode.Reliable);
@@ -274,7 +276,7 @@ public sealed class NetworkManager : IDisposable {
     ) => SendPacket(peer, null, packet, compress, method);
 
     internal void AddPlayer(Player player) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.AddPlayer");
+        using ProfilerZone zone = Profiler.Zone("Network.AddPlayer");
         long rosterLength = player.Skin.Length + Encoding.UTF8.GetByteCount(player.Username) +
             Encoding.UTF8.GetByteCount(player.Xuid) + 64L;
         foreach (Player existing in players.Values)
@@ -293,7 +295,7 @@ public sealed class NetworkManager : IDisposable {
     }
 
     internal void RemovePlayer(NetworkPeer peer) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.RemovePlayer");
+        using ProfilerZone zone = Profiler.Zone("Network.RemovePlayer");
         if (!players.TryGetValue(peer, out Player? player)) return;
 
         using Lock.Scope tickSync = player.TickSync.EnterScope();
@@ -320,6 +322,7 @@ public sealed class NetworkManager : IDisposable {
     }
 
     internal void Tick(Dimension? dimension = null) {
+        using ProfilerZone profile = Profiler.Zone("Network.Tick");
         ReadOnlySpan<Player> currentPlayers = dimension is null ? players.Values.ToArray() : dimension.GetPlayers();
         ConcurrentQueue<Player> removals = dimension?.RemovedPlayers ?? removedPlayers;
         while (removals.TryDequeue(out Player? removed)) {
@@ -379,7 +382,7 @@ public sealed class NetworkManager : IDisposable {
     public void Dispose() {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
 
-        using ProfilerZone zone = Profiler.BeginZone("Network.Dispose");
+        using ProfilerZone zone = Profiler.Zone("Network.Dispose");
         transport.Dispose();
         Login.Dispose();
         foreach (NetworkPeer peer in players.Keys) RemovePlayer(peer);
@@ -431,7 +434,7 @@ public sealed class NetworkManager : IDisposable {
     }
 
     internal void ProcessMessage(NetworkEvent message, World? owner = null) {
-        using ProfilerZone messageZone = Profiler.BeginZone("Network.OnMessage");
+        using ProfilerZone messageZone = Profiler.Zone("Network.OnMessage");
         if (message.Type == NetworkEventType.Connected) return;
 
         if (owner is not null && players.TryGetValue(message.Peer, out Player? currentPlayer) &&
@@ -466,7 +469,7 @@ public sealed class NetworkManager : IDisposable {
                 else if (marker == (byte)PacketCompressionAlgorithm.Snappy)
                     throw new NotSupportedException("Bedrock Snappy compression is not supported.");
                 else if (marker == (byte)PacketCompressionAlgorithm.ZLib) {
-                    using ProfilerZone decompressZone = Profiler.BeginZone("Network.Decompress");
+                    using ProfilerZone decompressZone = Profiler.Zone("Network.Decompress");
                     batch = Decompress(payload[1..], ref decompressed);
                 } else {
                     throw new InvalidDataException($"Unsupported Bedrock compression marker 0x{marker:X2}.");
@@ -478,7 +481,7 @@ public sealed class NetworkManager : IDisposable {
 
             int offset = 0;
             while (offset < batch.Length) {
-                using ProfilerZone packetZone = Profiler.BeginZone("Network.ReadPacket");
+                using ProfilerZone packetZone = Profiler.Zone("Network.ReadPacket");
                 BinaryReader reader = new(batch.Span, ref offset);
                 uint packetLength = reader.ReadVarUInt();
                 if (packetLength == 0 || packetLength > reader.Remaining)
@@ -496,7 +499,7 @@ public sealed class NetworkManager : IDisposable {
                 if (player is null && packetId != PacketEvents.Login.PacketId && packetId != PacketEvents.RequestNetworkSettings.PacketId)
                     throw new InvalidDataException("Bedrock packet arrived before Login.");
                 bool handled;
-                using (Profiler.BeginZone("Network.DispatchPacket"))
+                using (Profiler.Zone("Network.DispatchPacket"))
                     handled = Events.Emit(packetId, message.Peer, player, packetPayload);
                 if (!handled) {
                     Logger.Scoped("Network").Debug($"Ignoring unhandled Bedrock packet 0x{packetId:X} ({packetLength} bytes).");
@@ -548,7 +551,7 @@ public sealed class NetworkManager : IDisposable {
         bool immediate = false,
         ReadOnlySpan<DataPacket> packets = default
     ) {
-        using ProfilerZone sendZone = Profiler.BeginZone("Network.SendPacket");
+        using ProfilerZone sendZone = Profiler.Zone("Network.SendPacket");
         if (packet is null && packets.IsEmpty) throw new ArgumentException("At least one packet is required.", nameof(packet));
         if (packet is not null && !packets.IsEmpty)
             throw new ArgumentException("Send either one packet or a packet span.", nameof(packets));
@@ -575,7 +578,7 @@ public sealed class NetworkManager : IDisposable {
                     throw new InvalidDataException("Bedrock packet batch exceeds the configured limit.");
                 int bodyOffset = batchLength + 5;
                 packetStream.Offset = bodyOffset;
-                using (Profiler.BeginZone("Network.SerializePacket")) {
+                using (Profiler.Zone("Network.SerializePacket")) {
                     BinaryWriter packetWriter = packetStream.GetWriter();
                     packetWriter.WriteVarUInt(GetPacketId(currentPacket));
                     if (serializedPayload is ReadOnlyMemory<byte> cachedPayload) packetWriter.WriteBytes(cachedPayload.Span);
@@ -649,7 +652,7 @@ public sealed class NetworkManager : IDisposable {
         bool compressed = false;
         try {
             if (compressionNegotiated && compress) {
-                using ProfilerZone compressionZone = Profiler.BeginZone("Network.CompressPacket");
+                using ProfilerZone compressionZone = Profiler.Zone("Network.CompressPacket");
                 if (method == PacketCompressionAlgorithm.Snappy)
                     throw new NotSupportedException("Bedrock Snappy compression is not supported.");
                 if (method == PacketCompressionAlgorithm.ZLib && payload.Length >= CompressionThreshold) {
@@ -673,7 +676,7 @@ public sealed class NetworkManager : IDisposable {
                 }
             }
 
-            using ProfilerZone transportZone = Profiler.BeginZone("Network.TransportSend");
+            using ProfilerZone transportZone = Profiler.Zone("Network.TransportSend");
             if (recipients is null) {
                 transport.Send(peer, payload, reliability);
             } else {
@@ -705,7 +708,7 @@ public sealed class NetworkManager : IDisposable {
     }
 
     private static ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> compressed, ref byte[]? decompressed) {
-        using ProfilerZone decompressZone = Profiler.BeginZone("Network.DecompressData");
+        using ProfilerZone decompressZone = Profiler.Zone("Network.DecompressData");
         MemoryStream compressedStream = MemoryMarshal.TryGetArray(compressed, out ArraySegment<byte> segment)
             ? new MemoryStream(segment.Array!, segment.Offset, segment.Count, false)
             : new MemoryStream(compressed.ToArray(), false);

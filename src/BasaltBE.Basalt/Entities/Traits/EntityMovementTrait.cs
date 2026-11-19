@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using System.Numerics;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Basalt.Blocks;
@@ -110,6 +111,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     }
 
     public override void Tick() {
+        using ProfilerZone profile = Profiler.Zone("EntityMovement.Tick");
         if (Entity is Player || ProjectileControlled || Entity.Dead ||
             Entity.SpawnedDimension is not Dimension dimension)
             return;
@@ -214,6 +216,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     }
 
     static Vector3 ClipMotion(Dimension dimension, Vector3 position, Vector3 motion, float width, float height) {
+        using ProfilerZone profile = Profiler.Zone("EntityMovement.ClipMotion");
         Vector3 minimum = new(position.X - width * 0.5f, position.Y, position.Z - width * 0.5f);
         Vector3 maximum = new(position.X + width * 0.5f, position.Y + height, position.Z + width * 0.5f);
         Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
@@ -269,6 +272,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     }
 
     internal bool CalculateKnockback(Entity source, Vec3 velocity) {
+        using ProfilerZone profile = Profiler.Zone("EntityMovement.CalculateKnockback");
         float resistance = Math.Clamp(Entity.Attributes.Get("minecraft:knockback_resistance")?.Current ?? 0, 0, 1);
         float strength = 1 - resistance;
         if (AiMotionX * AiMotionX + AiMotionZ * AiMotionZ > 0.0001f) strength *= 0.8f;

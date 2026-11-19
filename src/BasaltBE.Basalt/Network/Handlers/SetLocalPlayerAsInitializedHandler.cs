@@ -9,7 +9,7 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class SetLocalPlayerAsInitializedHandler {
     public void Handle(NetworkPeer peer, Player? player, SetLocalPlayerAsInitializedPacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.SetLocalPlayerAsInitialized");
+        using ProfilerZone zone = Profiler.Zone("Network.SetLocalPlayerAsInitialized");
         if (player is null) throw new InvalidDataException("Player initialization arrived before player login.");
         if (packet.RuntimeId != player.RuntimeId)
             throw new InvalidDataException("Player initialization runtime ID does not match the logged in player.");

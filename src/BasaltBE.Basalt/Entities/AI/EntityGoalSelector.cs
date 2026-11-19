@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Dimensions;
 
@@ -20,6 +21,7 @@ internal sealed class EntityGoalSelector {
     }
 
     public void Tick(Entity entity, Dimension dimension, ulong tick, EntityMovementTrait movement) {
+        using ProfilerZone profile = Profiler.Zone("EntityAI.Tick");
         for (int index = 0; index < goals.Length; index++) {
             ref EntityGoalState state = ref states[index];
             if (state.JumpTicks > 0) state.JumpTicks--;

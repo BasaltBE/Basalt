@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Dimensions;
 
@@ -28,6 +29,7 @@ internal sealed class LookAtPlayerGoal(
         tick < state.NextDecisionTick && FindPlayer(entity, dimension) is { } player && InView(entity, player);
 
     public override void Tick(Entity entity, EntityMovementTrait movement, ref EntityGoalState state, ulong tick) {
+        using ProfilerZone profile = Profiler.Zone("LookAtPlayer.Tick");
         if (entity.SpawnedDimension is not { } dimension || FindPlayer(entity, dimension) is not { } player) return;
         float dx = player.Position.X - entity.Position.X;
         float dz = player.Position.Z - entity.Position.Z;

@@ -26,4 +26,6 @@
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
   </PropertyGroup>
 
+  <Import Project="../BasaltBE.Tracy/Build/TracyClient.targets" />
+
 </Project>

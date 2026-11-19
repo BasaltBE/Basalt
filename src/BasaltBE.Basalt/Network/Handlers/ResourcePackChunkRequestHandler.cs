@@ -9,7 +9,7 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class ResourcePackChunkRequestHandler(NetworkManager network) {
     public void Handle(NetworkPeer peer, Player? player, ResourcePackChunkRequestPacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.ResourcePackChunkRequest");
+        using ProfilerZone zone = Profiler.Zone("Network.ResourcePackChunkRequest");
         if (player is null || packet.Chunk < 0 ||
             !network.ResourcePacks.TryGet(packet.ResourceName, out ResourcePack? pack) || pack is null ||
             !player.RequestedResourcePacks.Contains(pack.Id))

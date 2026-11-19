@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Dimensions;
 
@@ -57,6 +58,7 @@ internal sealed class PanicGoal(int priority, int order, float speed, string[]? 
     }
 
     public override void Tick(Entity entity, EntityMovementTrait movement, ref EntityGoalState state, ulong tick) {
+        using ProfilerZone profile = Profiler.Zone("Panic.Tick");
         float dx = state.DestinationX - entity.Position.X;
         float dz = state.DestinationZ - entity.Position.Z;
         float distanceSquared = dx * dx + dz * dz;

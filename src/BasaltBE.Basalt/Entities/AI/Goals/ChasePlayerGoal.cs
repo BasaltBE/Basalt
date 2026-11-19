@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Types.Components;
@@ -71,6 +72,7 @@ internal sealed class ChasePlayerGoal(
     }
 
     public override void Tick(Entity entity, EntityMovementTrait movement, ref EntityGoalState state, ulong tick) {
+        using ProfilerZone profile = Profiler.Zone("ChasePlayer.Tick");
         Entity? target = entity.SpawnedDimension is { } currentDimension
             ? FindTarget(entity, currentDimension, ref state, tick)
             : null;
@@ -141,6 +143,7 @@ internal sealed class ChasePlayerGoal(
     }
 
     Entity? FindTarget(Entity entity, Dimension dimension, ref EntityGoalState state, ulong tick) {
+        using ProfilerZone profile = Profiler.Zone("ChasePlayer.FindTarget");
         if (state.Target is { } cached) {
             if (cached.Dead || cached.SpawnedDimension != dimension) {
                 state.Target = null;

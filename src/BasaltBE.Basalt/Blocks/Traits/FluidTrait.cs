@@ -202,7 +202,7 @@ public sealed class FluidTrait : BlockTrait {
     }
 
     internal override void OnScheduledUpdate(Dimension dimension, int x, int y, int z, BlockPermutation current) {
-        using ProfilerZone zone = Profiler.BeginZone("Fluid.ScheduledUpdate");
+        using ProfilerZone zone = Profiler.Zone("Fluid.ScheduledUpdate");
         if (!Fluid(current.Identifier)) return;
 
         bool lava = current.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
@@ -274,7 +274,7 @@ public sealed class FluidTrait : BlockTrait {
     }
 
     static void SpreadSides(Dimension dimension, int x, int y, int z, int level, bool lava) {
-        using ProfilerZone zone = Profiler.BeginZone("Fluid.SpreadSides");
+        using ProfilerZone zone = Profiler.Zone("Fluid.SpreadSides");
         int nextLevel = level == 0 || level >= 8 ? (lava ? 2 : 1) : level + (lava ? 2 : 1);
         if (nextLevel > 7) return;
 
@@ -441,7 +441,7 @@ public sealed class FluidTrait : BlockTrait {
     }
 
     static void SetFluid(Dimension dimension, int x, int y, int z, string identifier, int level, BlockPermutation? permutation = null) {
-        using ProfilerZone zone = Profiler.BeginZone("Fluid.SetFluid");
+        using ProfilerZone zone = Profiler.Zone("Fluid.SetFluid");
         if (permutation is null) {
             if (identifier == "minecraft:water") permutation = WaterSource;
             else if (identifier == "minecraft:lava") permutation = LavaSource;

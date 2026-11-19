@@ -304,7 +304,7 @@ public sealed class Server : IDisposable {
         if (Started && Environment.CurrentManagedThreadId != coordinatorThread)
             throw new InvalidOperationException("Server.Tick must run on the server thread.");
         long start = Stopwatch.GetTimestamp();
-        using ProfilerZone zone = Profiler.BeginZone("Server.Tick");
+        using ProfilerZone zone = Profiler.Zone("Server.Tick");
         TickValue++;
         if (Properties.AutosaveIntervalSeconds > 0 && TickValue >= nextAutosaveTick && autosaveWorlds.Count == 0) {
             nextAutosaveTick = TickValue + (ulong)Properties.AutosaveIntervalSeconds * 20;

@@ -14,7 +14,7 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class ResourcePackClientResponseHandler(NetworkManager network) {
     public void Handle(NetworkPeer peer, Player? player, ResourcePackClientResponsePacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.ResourcePackResponse");
+        using ProfilerZone zone = Profiler.Zone("Network.ResourcePackResponse");
         if (player is null) throw new InvalidDataException("Resource pack response arrived before player login.");
 
         switch (packet.Response) {

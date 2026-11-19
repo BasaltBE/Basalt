@@ -8,7 +8,7 @@ namespace BasaltBE.Basalt.Network.Login;
 
 internal static class LoginTokenParser {
     internal static LoginTokenData Parse(ReadOnlyMemory<byte> connectionRequest) {
-        using ProfilerZone zone = Profiler.BeginZone("Login.ParseTokens");
+        using ProfilerZone zone = Profiler.Zone("Login.ParseTokens");
         int offset = 0;
         ReadOnlyMemory<byte> identityBytes = ReadToken(connectionRequest, ref offset);
         ReadOnlyMemory<byte> clientToken = ReadToken(connectionRequest, ref offset);
@@ -18,7 +18,7 @@ internal static class LoginTokenParser {
     }
 
     internal static ClientTokenData ParseClientToken(ReadOnlyMemory<byte> clientToken) {
-        using ProfilerZone zone = Profiler.BeginZone("Login.ValidateClientToken");
+        using ProfilerZone zone = Profiler.Zone("Login.ValidateClientToken");
         ReadOnlySpan<byte> token = clientToken.Span;
         int firstDot = token.IndexOf((byte)'.');
         int secondDotOffset = firstDot < 0 ? -1 : token[(firstDot + 1)..].IndexOf((byte)'.');

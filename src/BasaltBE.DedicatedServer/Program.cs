@@ -37,7 +37,13 @@ internal static class Program {
         #region Startup
 
         Profiler.Enabled = args.Contains("--tracy", StringComparer.OrdinalIgnoreCase);
-        Profiler.SetThreadName("DedicatedServer");
+        try {
+            Profiler.SetThreadName("DedicatedServer");
+        } catch (DllNotFoundException error) {
+            Console.Error.WriteLine($"Could not load the Tracy client. Build Basalt with Tracy enabled for this platform. {error.Message}");
+            Environment.ExitCode = 1;
+            return;
+        }
         Logger.MinimumLevel = LogLevel.Info;
 
         using ManualResetEventSlim shutdown = new(false);

@@ -10,7 +10,7 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class RequestNetworkSettingsHandler(NetworkManager network) {
     public void Handle(NetworkPeer peer, Player? player, RequestNetworkSettingsPacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.RequestNetworkSettings");
+        using ProfilerZone zone = Profiler.Zone("Network.RequestNetworkSettings");
         if (player is not null || network.CompressionNegotiated(peer))
             throw new InvalidDataException("RequestNetworkSettingsHandler: Player already exists.");
 

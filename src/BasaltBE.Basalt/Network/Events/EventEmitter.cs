@@ -27,7 +27,7 @@ public sealed class EventEmitter {
     }
 
     internal bool Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.Dispatch");
+        using ProfilerZone zone = Profiler.Zone("Network.Dispatch");
         if (!dispatchers.TryGetValue(packetId, out IPacketDispatcher? dispatcher)) return false;
         dispatcher.Emit(packetId, peer, player, payload);
         return true;
@@ -50,7 +50,7 @@ public sealed class EventEmitter {
             TPacket packet = new();
             int offset = 0;
             try {
-                using (Profiler.BeginZone("Network.DeserializePacket")) {
+                using (Profiler.Zone("Network.DeserializePacket")) {
                     BinaryReader reader = new(payload.Span, ref offset);
                     packet.Deserialize(ref reader);
                     if (offset != payload.Length) {
@@ -78,7 +78,7 @@ public sealed class EventEmitter {
             }
 
             try {
-                using (Profiler.BeginZone("Network.HandlePacket")) {
+                using (Profiler.Zone("Network.HandlePacket")) {
                     foreach (Action<NetworkPeer, Player?, TPacket> subscriber in Volatile.Read(ref subscribers))
                         subscriber(peer, player, packet);
                 }

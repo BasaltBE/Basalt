@@ -23,7 +23,7 @@ internal sealed class ResourcePackManager {
     public readonly bool Required;
 
     public static ResourcePackManager Load(string directory = "resource_packs") {
-        using ProfilerZone zone = Profiler.BeginZone("ResourcePacks.Load");
+        using ProfilerZone zone = Profiler.Zone("ResourcePacks.Load");
         Directory.CreateDirectory(directory);
         List<ResourcePack> packs = [];
         HashSet<Guid> ids = [];

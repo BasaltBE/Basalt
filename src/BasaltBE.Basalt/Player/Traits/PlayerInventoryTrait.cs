@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Items;
@@ -52,6 +53,7 @@ public sealed class PlayerInventoryTrait : EntityTrait {
     }
 
     public override void Tick() {
+        using ProfilerZone profile = Profiler.Zone("PlayerInventory.Tick");
         Player player = (Player)Entity;
         for (int i = 0; i < 64; i++) {
             (

@@ -30,7 +30,7 @@ internal sealed class LoginHandler(NetworkManager network) {
     internal void Start() => authenticator.Start();
 
     public void Handle(NetworkPeer peer, Player? player, LoginPacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.Login");
+        using ProfilerZone zone = Profiler.Zone("Network.Login");
         if (player is not null || !network.CompressionNegotiated(peer) ||
             packet.ClientNetworkVersion < BedrockProtocol.MinimumProtocolVersion ||
             packet.ClientNetworkVersion > BedrockProtocol.ProtocolVersion)
@@ -84,6 +84,7 @@ internal sealed class LoginHandler(NetworkManager network) {
     }
 
     internal void ProcessCompletions(World world) {
+        using ProfilerZone profile = Profiler.Zone("Login.ProcessCompletions");
         if (!ReferenceEquals(world, network.Server.GetWorld())) return;
 
         for (int processed = 0;

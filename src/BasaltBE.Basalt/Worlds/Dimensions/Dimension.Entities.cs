@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using System.Diagnostics;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Worlds.Providers.Types;
@@ -33,6 +34,7 @@ public sealed partial class Dimension {
     }
 
     internal void QueueEntitySaves() {
+        using ProfilerZone profile = Profiler.Zone("Dimension.QueueEntitySaves");
         if (World?.Storage is not { SupportsEntities: true }) return;
         foreach ((long id, EntitySave state) in entitySaves) {
             state.Pending = true;
@@ -44,6 +46,7 @@ public sealed partial class Dimension {
     }
 
     void LoadEntities(bool flush = false) {
+        using ProfilerZone profile = Profiler.Zone("Dimension.LoadEntities");
         long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
         int remaining = flush ? int.MaxValue : 64;
         while (remaining-- > 0 && Stopwatch.GetTimestamp() < deadline && entityLoads.TryPeek(out EntityLoad? batch)) {
@@ -80,6 +83,7 @@ public sealed partial class Dimension {
     }
 
     void SaveEntities(bool flush = false) {
+        using ProfilerZone profile = Profiler.Zone("Dimension.SaveEntities");
         if (entitySaveQueue.Count == 0 || World?.Storage is not { SupportsEntities: true } storage) return;
         long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
         int remaining = flush ? entitySaveQueue.Count : Math.Min(64, entitySaveQueue.Count);

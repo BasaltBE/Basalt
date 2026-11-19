@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Basalt.Binary;
@@ -113,6 +114,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     public override void Tick() {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.Tick");
         if (Volatile.Read(ref spawnReady) == 0 || player.Disposed) return;
 
         int nextChunkX = (int)MathF.Floor(player.Position.X) >> 4;
@@ -146,6 +148,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     internal void UpdateEntities(ReadOnlySpan<Entity> entities, Action<DataPacket> send) {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.UpdateEntities");
         renderPass++;
         bool membershipChanged = false;
         foreach (Entity entity in entities) {
@@ -350,6 +353,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     void FlushMovementPackets() {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.FlushMovementPackets");
         if (movementPackets.Count == 0) return;
 
         try {
@@ -364,6 +368,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     void RetryDeferredChunks() {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.RetryDeferredChunks");
         int retries = Math.Min(deferredChunks.Count, ChunksPerTick);
         for (int i = 0; i < deferredChunks.Count && retries > 0;) {
             long hash = deferredChunks[i];
@@ -387,6 +392,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     void RequestChunks() {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.RequestChunks");
         int requests = 0;
         while (requests < ChunksPerTick && NextPosition(out int x, out int z)) {
             long hash = HashChunk(x, z);
@@ -402,6 +408,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     internal bool SendReadyChunk() {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.SendReadyChunk");
         if (Volatile.Read(ref spawnReady) == 0 || player.Disposed || pendingChunks.Count == 0 ||
             chunkSendBlockedTick == player.Dimension.TickValue)
             return false;
@@ -469,6 +476,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     void RemoveOutOfRangeChunks() {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.RemoveOutOfRangeChunks");
         removedChunks.Clear();
         foreach (long hash in loadedChunks) {
             GetPosition(hash, out int x, out int z);
@@ -515,6 +523,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     void SendChunk(Chunk chunk) {
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.SendChunk");
         ChunkSendResources resources = chunkSendResources ??= new();
         int minimumSubChunkY = player.Dimension.MinimumY >> 4;
         int dimensionSubChunkCount = player.Dimension.HeightRange >> 4;

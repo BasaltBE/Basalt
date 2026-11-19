@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Blocks.Traits.Types;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Worlds.Dimensions;
@@ -33,6 +34,7 @@ public sealed class RedstoneDeviceTrait : BlockSupportTrait {
     }
 
     public override bool OnInteract(Player player, BlockPos position) {
+        using ProfilerZone profile = Profiler.Zone("RedstoneDevice.OnInteract");
         Dimension dimension = player.Dimension;
         BlockPermutation current = dimension.GetPermutation(position.X, position.Y, position.Z);
         BlockPermutation? updated = null;
@@ -67,6 +69,7 @@ public sealed class RedstoneDeviceTrait : BlockSupportTrait {
         BlockPermutation current,
         BlockPermutation scheduled
     ) {
+        using ProfilerZone profile = Profiler.Zone("RedstoneDevice.OnScheduledUpdate");
         if ((current.Identifier is "minecraft:powered_repeater" or "minecraft:unpowered_repeater") &&
             (scheduled.Identifier is "minecraft:powered_repeater" or "minecraft:unpowered_repeater")) {
             if (current.Identifier == scheduled.Identifier) return;
@@ -83,6 +86,7 @@ public sealed class RedstoneDeviceTrait : BlockSupportTrait {
     }
 
     internal override void OnScheduledUpdate(Dimension dimension, int x, int y, int z, BlockPermutation current) {
+        using ProfilerZone profile = Profiler.Zone("RedstoneDevice.OnScheduledUpdate");
         if (current.Identifier is "minecraft:unpowered_repeater" or "minecraft:powered_repeater") {
             if (current.State.Values.GetValueOrDefault("minecraft:cardinal_direction") is not string inputDirection ||
                 !BlockDirections.OffsetByCardinalDirection.TryGetValue(inputDirection, out var inputOffset))

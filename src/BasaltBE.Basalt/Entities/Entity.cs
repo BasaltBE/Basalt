@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities.Attributes;
 using BasaltBE.Basalt.Entities.Enums;
@@ -285,6 +286,7 @@ public class Entity {
     }
 
     public virtual void Tick() {
+        using ProfilerZone profile = Profiler.Zone("Entity.Tick");
         SimulationAge++;
         Dispatch(static trait => trait.Tick());
         if (this is ItemEntity item) item.TickItem();

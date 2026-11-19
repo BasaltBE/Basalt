@@ -253,59 +253,64 @@ public sealed class World : IDisposable {
         CheckOwnership();
 
         long start = Stopwatch.GetTimestamp();
-        using ProfilerZone zone = Profiler.BeginZone("World.Tick");
+        using ProfilerZone zone = Profiler.Zone("World.Tick");
         TickValue++;
         if (GameTime < long.MaxValue) GameTime++;
         Server?.Network.Login.ProcessCompletions(this);
 
-        long ingressDeadline = start + Stopwatch.Frequency / 250;
-        for (int count = 0;
-             count < 256 && Stopwatch.GetTimestamp() < ingressDeadline && inbound.TryDequeue(out var entry);
-             count++) {
-            try {
-                Server!.Network.ProcessMessage(entry.Message, this);
-            } finally {
-                if (entry.Buffer is not null) {
-                    Server!.Network.ReleaseInbound(entry.Message);
-                    Interlocked.Add(ref queuedBytes, -entry.Message.Payload.Length);
-                    Interlocked.Decrement(ref queuedMessages);
-                    ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: true);
+        using (Profiler.Zone("World.ProcessInbound")) {
+            long ingressDeadline = start + Stopwatch.Frequency / 250;
+            for (int count = 0;
+                 count < 256 && Stopwatch.GetTimestamp() < ingressDeadline && inbound.TryDequeue(out var entry);
+                 count++) {
+                try {
+                    Server!.Network.ProcessMessage(entry.Message, this);
+                } finally {
+                    if (entry.Buffer is not null) {
+                        Server!.Network.ReleaseInbound(entry.Message);
+                        Interlocked.Add(ref queuedBytes, -entry.Message.Payload.Length);
+                        Interlocked.Decrement(ref queuedMessages);
+                        ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: true);
+                    }
                 }
             }
         }
+
         ChunkSendBudgetRemaining = Stopwatch.Frequency * Dimension.ChunkSendBudgetMilliseconds / 1000;
         foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.Tick();
 
-        if (Server is { } server) {
-            int requested = Volatile.Read(ref AutosaveRequested);
-            if (requested != autosaveRequest) {
-                autosaveRequest = requested;
-                foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.QueueEntitySaves();
-                if (storage is { SupportsWorldData: true } && !GameRules.Save())
-                    Logger.Scoped("Storage").Warn($"Could not queue world data save for {Identifier}; provider queue is full.");
-                if (storage is not null && !storage.Flush(Identifier))
-                    Logger.Scoped("Storage").Warn($"Could not queue autosave flush for world {Identifier}; provider queue is full.");
+        using (Profiler.Zone("World.Autosave")) {
+            if (Server is { } server) {
+                int requested = Volatile.Read(ref AutosaveRequested);
+                if (requested != autosaveRequest) {
+                    autosaveRequest = requested;
+                    foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.QueueEntitySaves();
+                    if (storage is { SupportsWorldData: true } && !GameRules.Save())
+                        Logger.Scoped("Storage").Warn($"Could not queue world data save for {Identifier}; provider queue is full.");
+                    if (storage is not null && !storage.Flush(Identifier))
+                        Logger.Scoped("Storage").Warn($"Could not queue autosave flush for world {Identifier}; provider queue is full.");
 
-                List<Player> snapshot = [];
-                foreach (Dimension dimension in Volatile.Read(ref dimensionList))
-                    foreach (Player player in dimension.GetPlayers()) snapshot.Add(player);
-                autosavePlayers = snapshot.ToArray();
-                autosavePlayerIndex = 0;
-            }
+                    List<Player> snapshot = [];
+                    foreach (Dimension dimension in Volatile.Read(ref dimensionList))
+                        foreach (Player player in dimension.GetPlayers()) snapshot.Add(player);
+                    autosavePlayers = snapshot.ToArray();
+                    autosavePlayerIndex = 0;
+                }
 
-            if (autosavePlayerIndex < autosavePlayers.Length) {
-                long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
-                do {
-                    Player player = autosavePlayers[autosavePlayerIndex++];
-                    if (!player.Disposed) server.PlayerData.Save(player, autosave: true);
-                } while (autosavePlayerIndex < autosavePlayers.Length && Stopwatch.GetTimestamp() < deadline);
-            }
+                if (autosavePlayerIndex < autosavePlayers.Length) {
+                    long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
+                    do {
+                        Player player = autosavePlayers[autosavePlayerIndex++];
+                        if (!player.Disposed) server.PlayerData.Save(player, autosave: true);
+                    } while (autosavePlayerIndex < autosavePlayers.Length && Stopwatch.GetTimestamp() < deadline);
+                }
 
-            if (autosaveRequest != Volatile.Read(ref AutosaveCompleted) && autosavePlayerIndex == autosavePlayers.Length) {
-                autosavePlayers = [];
-                autosavePlayerIndex = 0;
-                AutosaveFinished = Stopwatch.GetTimestamp();
-                Volatile.Write(ref AutosaveCompleted, autosaveRequest);
+                if (autosaveRequest != Volatile.Read(ref AutosaveCompleted) && autosavePlayerIndex == autosavePlayers.Length) {
+                    autosavePlayers = [];
+                    autosavePlayerIndex = 0;
+                    AutosaveFinished = Stopwatch.GetTimestamp();
+                    Volatile.Write(ref AutosaveCompleted, autosaveRequest);
+                }
             }
         }
 

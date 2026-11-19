@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Types;
@@ -92,6 +93,7 @@ public sealed class StructureFeature : Feature {
     }
 
     public override bool Generate(FeatureContext context, int x, int y, int z) {
+        using ProfilerZone profile = Profiler.Zone("StructureFeature.Generate");
         foreach ((int offsetX, int offsetY, int offsetZ, BlockPermutation block) in blocks) {
             long targetX = (long)x + offsetX;
             long targetY = (long)y + offsetY;

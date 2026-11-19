@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
@@ -66,6 +67,7 @@ public sealed partial class Dimension {
     }
 
     void TickStorageCompletions() {
+        using ProfilerZone profile = Profiler.Zone("Dimension.TickStorageCompletions");
         int processed = 0;
         while (processed < MaximumStorageCompletionsPerTick &&
             CompletedStorage.TryDequeue(out WorldStorageCompletion completion)) {
@@ -243,6 +245,7 @@ public sealed partial class Dimension {
     }
 
     void TickStorageSaves() {
+        using ProfilerZone profile = Profiler.Zone("Dimension.TickStorageSaves");
         if (World?.Storage is not { } storage) return;
 
         long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ChunkStorageSaveBudgetMilliseconds / 1000;
@@ -296,6 +299,7 @@ public sealed partial class Dimension {
     }
 
     internal bool FlushStorage() {
+        using ProfilerZone profile = Profiler.Zone("Dimension.FlushStorage");
         if (World?.Storage is not { } storage) return true;
 
         foreach ((long key, ScheduledChunk state) in scheduledChunks) {

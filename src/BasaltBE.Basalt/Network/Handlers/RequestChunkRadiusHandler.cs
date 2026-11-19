@@ -7,7 +7,7 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class RequestChunkRadiusHandler(NetworkManager network) {
     public void Handle(NetworkPeer peer, Player? player, RequestChunkRadiusPacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.RequestChunkRadius");
+        using ProfilerZone zone = Profiler.Zone("Network.RequestChunkRadius");
         if (player is null) throw new InvalidDataException("Chunk radius request arrived before player login.");
 
         int clientMaxCircle = packet.MaxChunkRadius > 0

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Worlds.Providers.Types;
 using LevelDB.Core.Api;
 using LevelDB.Core.Db;
@@ -49,12 +50,17 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         levelDatPath = Path.Combine(Directory.GetParent(DatabasePath)!.FullName, "level.dat");
 
         Options options = McpeOptions.Create(new Options { CreateIfMissing = true });
-        DB.Open(options, DatabasePath, out IDB? opened).ThrowIfNotOk();
+        IDB? opened;
+        using (Profiler.Zone("LevelDB.Open"))
+            DB.Open(options, DatabasePath, out opened).ThrowIfNotOk();
         database = opened ?? throw new InvalidOperationException($"Could not open LevelDB database at '{DatabasePath}'.");
     }
 
     public ChunkStorageEntry[]? ReadChunk(ChunkStorageKey key) {
-        Status status = database.Get(readOptions, CreateKey(key, ChunkStorageType.Version), out Slice versionData);
+        Slice versionData;
+        Status status;
+        using (Profiler.Zone("LevelDB.Get"))
+            status = database.Get(readOptions, CreateKey(key, ChunkStorageType.Version), out versionData);
         if (status.IsNotFound) return null;
         status.ThrowIfNotOk();
         byte[] versionBytes = versionData.ToArray();
@@ -144,7 +150,8 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
             }
         }
 
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
     }
 
     public bool DeleteChunk(ChunkStorageKey key) {
@@ -166,7 +173,8 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         batch.Delete(CreateKey(key, ChunkStorageType.PendingTicks));
         for (int subChunkY = MinimumSubChunkY; subChunkY < MinimumSubChunkY + SubChunkCount; subChunkY++)
             batch.Delete(CreateKey(key, ChunkStorageType.SubChunk, checked((sbyte)subChunkY)));
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
         return true;
     }
 
@@ -176,12 +184,16 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         long lastId = ReadEntityIdCounter();
         byte[] counter = new byte[sizeof(long)];
         BinaryPrimitives.WriteInt64LittleEndian(counter, checked(lastId + count));
-        database.Put(writeOptions, new Slice(ActorCounterKey), new Slice(counter)).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Put"))
+            database.Put(writeOptions, new Slice(ActorCounterKey), new Slice(counter)).ThrowIfNotOk();
         return checked(lastId + 1);
     }
 
     private long ReadEntityIdCounter() {
-        Status status = database.Get(readOptions, new Slice(ActorCounterKey), out Slice counter);
+        Slice counter;
+        Status status;
+        using (Profiler.Zone("LevelDB.Get"))
+            status = database.Get(readOptions, new Slice(ActorCounterKey), out counter);
         if (!status.IsNotFound) {
             status.ThrowIfNotOk();
             byte[] bytes = counter.ToArray();
@@ -218,7 +230,10 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         int totalBytes = 0;
         for (int offset = 0; offset < ids.Length; offset += sizeof(long)) {
             long id = BinaryPrimitives.ReadInt64LittleEndian(ids.AsSpan(offset));
-            Status status = database.Get(readOptions, CreateActorKey(id), out Slice data);
+            Slice data;
+            Status status;
+            using (Profiler.Zone("LevelDB.Get"))
+                status = database.Get(readOptions, CreateActorKey(id), out data);
             if (status.IsNotFound) continue;
             status.ThrowIfNotOk();
 
@@ -245,7 +260,10 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
 
             Slice actorKey = CreateActorKey(change.Id);
             if (change.Previous is null && change.Data is { } created) {
-                Status status = database.Get(readOptions, actorKey, out Slice existing);
+                Slice existing;
+                Status status;
+                using (Profiler.Zone("LevelDB.Get"))
+                    status = database.Get(readOptions, actorKey, out existing);
                 if (!status.IsNotFound) {
                     status.ThrowIfNotOk();
                     if (!existing.Span.SequenceEqual(created))
@@ -279,7 +297,8 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
             batch.Put(digestKey, new Slice(bytes));
         }
 
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
 
         HashSet<long> Digest(ChunkStorageKey key) {
             if (digests.TryGetValue(key, out HashSet<long>? ids)) return ids;
@@ -294,7 +313,10 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
     }
 
     private byte[] ReadActorDigest(ChunkStorageKey key, int maximumBytes = int.MaxValue) {
-        Status status = database.Get(readOptions, CreateDigestKey(key), out Slice digest);
+        Slice digest;
+        Status status;
+        using (Profiler.Zone("LevelDB.Get"))
+            status = database.Get(readOptions, CreateDigestKey(key), out digest);
         if (status.IsNotFound) return [];
 
         status.ThrowIfNotOk();
@@ -325,7 +347,10 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
     public byte[]? ReadWorldData() {
         string path = File.Exists(levelDatPath) ? levelDatPath : levelDatPath + "_old";
         if (!File.Exists(path)) {
-            Status status = database.Get(readOptions, new Slice(LegacyWorldDataKey), out Slice legacyData);
+            Slice legacyData;
+            Status status;
+            using (Profiler.Zone("LevelDB.Get"))
+                status = database.Get(readOptions, new Slice(LegacyWorldDataKey), out legacyData);
             if (status.IsNotFound) return null;
 
             status.ThrowIfNotOk();
@@ -358,12 +383,16 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
 
         WriteBatch batch = new();
         batch.Delete(new Slice(LegacyWorldDataKey));
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
     }
 
     public void Flush() { }
 
-    public void Dispose() => database.Dispose();
+    public void Dispose() {
+        using ProfilerZone zone = Profiler.Zone("LevelDB.Dispose");
+        database.Dispose();
+    }
 
     private Slice CreateKey(ChunkStorageKey key, ChunkStorageType? type = null, sbyte subChunkY = 0) {
         int dimension = (int)key.DimensionType;
