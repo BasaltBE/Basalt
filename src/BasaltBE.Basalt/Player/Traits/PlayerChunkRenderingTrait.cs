@@ -22,8 +22,6 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     const ulong MaximumOutgoingBufferedBytes = 16 * 1024;
     const int ChunkDataCapacity = 64 * 1024;
     const int MaximumChunkDataCapacity = 4 * 1024 * 1024 - 128;
-    const float TntPositionChangeSquared = 0.0001f;
-    const float TntRotationChangeSquared = 1f;
     const float TntMotionStopSquared = 0.0001f;
     [ThreadStatic]
     static ChunkSendResources? chunkSendResources;
@@ -114,8 +112,9 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     public override void Tick() {
-        using ProfilerZone profile = Profiler.Zone("PlayerRendering.Tick");
         if (Volatile.Read(ref spawnReady) == 0 || player.Disposed) return;
+
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.Tick");
 
         int nextChunkX = (int)MathF.Floor(player.Position.X) >> 4;
         int nextChunkZ = (int)MathF.Floor(player.Position.Z) >> 4;
@@ -148,12 +147,14 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     internal void UpdateEntities(ReadOnlySpan<Entity> entities, Action<DataPacket> send) {
+        if (entities.IsEmpty && renderedEntities.Count == 0 && movementPackets.Count == 0) return;
+
         using ProfilerZone profile = Profiler.Zone("PlayerRendering.UpdateEntities");
         renderPass++;
         bool membershipChanged = false;
         foreach (Entity entity in entities) {
             if (ReferenceEquals(entity, player) || entity.Type is null ||
-                entity is Player { Spawned: false } or Player { Disposed: true } or Player { Dead: true } or Player { Listed: false } ||
+                entity is Player otherPlayer && (!otherPlayer.Spawned || otherPlayer.Disposed || otherPlayer.Dead || !otherPlayer.Listed) ||
                 !float.IsFinite(entity.Position.X) || !float.IsFinite(entity.Position.Y) || !float.IsFinite(entity.Position.Z) ||
                 !Viewing((int)MathF.Floor(entity.Position.X) >> 4, (int)MathF.Floor(entity.Position.Z) >> 4))
                 continue;
@@ -244,28 +245,24 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                 renderedEntities.Add(entity.RuntimeId, state);
                 membershipChanged = true;
             } else if (entity is not Player) {
-                bool isTnt = entity.Type?.Identifier == "minecraft:tnt";
+                bool isTnt = entity.Type.Identifier == "minecraft:tnt";
                 int movementUpdateInterval = Math.Max(entity.MovementUpdateInterval, 1);
                 if (state.TicksSinceMovementUpdate < movementUpdateInterval) state.TicksSinceMovementUpdate++;
 
-                EntityMovementTrait? movement = entity.GetTrait<EntityMovementTrait>();
-                float positionDeltaX = entity.Position.X - state.X;
-                float positionDeltaY = entity.Position.Y - state.Y;
-                float positionDeltaZ = entity.Position.Z - state.Z;
-                float rotationDeltaX = entity.Rotation.X - state.Pitch;
-                float rotationDeltaY = entity.Rotation.Y - state.Yaw;
-                float headRotationDelta = entity.HeadRotation - state.HeadYaw;
-                float positionDifference = positionDeltaX * positionDeltaX + positionDeltaY * positionDeltaY + positionDeltaZ * positionDeltaZ;
-                float rotationDifference = rotationDeltaX * rotationDeltaX + rotationDeltaY * rotationDeltaY + headRotationDelta * headRotationDelta;
-                bool positionChanged = isTnt
-                    ? positionDifference > TntPositionChangeSquared
-                    : positionDifference > 0;
-                bool rotationChanged = isTnt
-                    ? rotationDifference > TntRotationChangeSquared
-                    : rotationDifference > 0;
+                bool elapsed = state.TicksSinceMovementUpdate >= movementUpdateInterval;
+                EntityMovementTrait? movement = elapsed || isTnt ? entity.GetTrait<EntityMovementTrait>() : null;
                 bool grounded = movement?.Grounded ?? false;
-                bool movementChanged = positionChanged || rotationChanged || state.Grounded != grounded;
-                bool movementUpdate = state.TicksSinceMovementUpdate >= movementUpdateInterval && (movementChanged || isTnt);
+                bool movementUpdate = elapsed && (isTnt || state.Grounded != grounded);
+                if (elapsed && !movementUpdate) {
+                    float dx = entity.Position.X - state.X;
+                    float dy = entity.Position.Y - state.Y;
+                    float dz = entity.Position.Z - state.Z;
+                    float pitch = entity.Rotation.X - state.Pitch;
+                    float yaw = entity.Rotation.Y - state.Yaw;
+                    float headYaw = entity.HeadRotation - state.HeadYaw;
+                    movementUpdate = dx * dx + dy * dy + dz * dz > 0 ||
+                        pitch * pitch + yaw * yaw + headYaw * headYaw > 0;
+                }
 
                 if (movementUpdate) {
                     MoveActorDeltaPacket movementPacket = movementPacketPool.TryPop(out MoveActorDeltaPacket? pooledMovement)
@@ -286,7 +283,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                     movementPacket.MoveData.RotationYHead = state.HeadYaw != entity.HeadRotation
                         ? unchecked((sbyte)(entity.HeadRotation * 256 / 360))
                         : null;
-                    movementPacket.MoveData.IsOnGround = movement?.Grounded == true;
+                    movementPacket.MoveData.IsOnGround = grounded;
                     movementPacket.MoveData.ForceMove = false;
                     movementPacket.MoveData.ForceMoveLocalEntity = false;
                     movementPacket.MoveData.ForceCompletion = false;
@@ -298,7 +295,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                     state.Pitch = entity.Rotation.X;
                     state.Yaw = entity.Rotation.Y;
                     state.HeadYaw = entity.HeadRotation;
-                    state.Grounded = movement?.Grounded ?? false;
+                    state.Grounded = grounded;
                     state.TicksSinceMovementUpdate = 0;
                 }
 
@@ -310,11 +307,11 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                     float motionDeltaY = motionY - state.MotionY;
                     float motionDeltaZ = motionZ - state.MotionZ;
                     float motionDifference = motionDeltaX * motionDeltaX + motionDeltaY * motionDeltaY + motionDeltaZ * motionDeltaZ;
-                    float currentMotion = motionX * motionX + motionY * motionY + motionZ * motionZ;
-                    bool motionStopped = isTnt && motionDifference > TntMotionStopSquared && currentMotion <= TntMotionStopSquared;
-                    bool motionChanged = motionDifference > 1e-7f ||
-                        (motionDifference > 0 && motionX == 0 && motionY == 0 && motionZ == 0);
-                    if (isTnt ? movementUpdate || motionStopped : movementUpdate && motionChanged) {
+                    bool sendMotion = isTnt
+                        ? movementUpdate || (motionDifference > TntMotionStopSquared &&
+                            motionX * motionX + motionY * motionY + motionZ * motionZ <= TntMotionStopSquared)
+                        : motionDifference > 1e-7f || (motionDifference > 0 && motionX == 0 && motionY == 0 && motionZ == 0);
+                    if (sendMotion) {
                         SetActorMotionPacket motionPacket = motionPacketPool.TryPop(out SetActorMotionPacket? pooledMotion)
                             ? pooledMotion
                             : new();
@@ -353,8 +350,9 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     void FlushMovementPackets() {
-        using ProfilerZone profile = Profiler.Zone("PlayerRendering.FlushMovementPackets");
         if (movementPackets.Count == 0) return;
+
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.FlushMovementPackets");
 
         try {
             player.SendPacket(CollectionsMarshal.AsSpan(movementPackets), reliable: false);
@@ -368,6 +366,8 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     void RetryDeferredChunks() {
+        if (deferredChunks.Count == 0) return;
+
         using ProfilerZone profile = Profiler.Zone("PlayerRendering.RetryDeferredChunks");
         int retries = Math.Min(deferredChunks.Count, ChunksPerTick);
         for (int i = 0; i < deferredChunks.Count && retries > 0;) {
@@ -408,11 +408,11 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     }
 
     internal bool SendReadyChunk() {
-        using ProfilerZone profile = Profiler.Zone("PlayerRendering.SendReadyChunk");
         if (Volatile.Read(ref spawnReady) == 0 || player.Disposed || pendingChunks.Count == 0 ||
             chunkSendBlockedTick == player.Dimension.TickValue)
             return false;
 
+        using ProfilerZone profile = Profiler.Zone("PlayerRendering.SendReadyChunk");
         ulong queuedSendBytes = player.Network.GetQueuedSendBytes(player);
         if (queuedSendBytes >= MaximumOutgoingBufferedBytes) {
             chunkSendBlockedTick = player.Dimension.TickValue;
@@ -435,7 +435,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
 
             Chunk? chunk = player.Dimension.GetChunk(x, z);
             if (chunk is null) {
-                pendingIndex = (pendingIndex + 1) % pendingChunks.Count;
+                pendingIndex++;
                 continue;
             }
 
@@ -491,18 +491,20 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         }
 
         for (int i = pendingChunks.Count - 1; i >= 0; i--) {
-            GetPosition(pendingChunks[i], out int x, out int z);
+            long hash = pendingChunks[i];
+            GetPosition(hash, out int x, out int z);
             if (ChunkInRange(x, z)) continue;
 
-            requestedChunks.Remove(pendingChunks[i]);
-            RemovePending(i, pendingChunks[i]);
+            requestedChunks.Remove(hash);
+            RemovePending(i, hash);
         }
 
         for (int i = deferredChunks.Count - 1; i >= 0; i--) {
-            GetPosition(deferredChunks[i], out int x, out int z);
+            long hash = deferredChunks[i];
+            GetPosition(hash, out int x, out int z);
             if (ChunkInRange(x, z)) continue;
 
-            requestedChunks.Remove(deferredChunks[i]);
+            requestedChunks.Remove(hash);
             deferredChunks.RemoveAt(i);
         }
     }
@@ -514,19 +516,17 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         resources.Packet.Position = resources.Position;
         resources.Packet.DimensionId = player.Dimension.RuntimeId;
         resources.Packet.SubChunkCount = 0;
-        resources.Packet.ClientRequestSubChunkLimit = null;
-        resources.Packet.CacheEnabled = false;
-        resources.Packet.CacheMetadata = [];
         resources.Packet.SerializedChunkData = ReadOnlyMemory<byte>.Empty;
-        resources.Packet.IsClientBiomeUpdate = false;
         player.SendPacket(resources.Packet);
     }
 
     void SendChunk(Chunk chunk) {
         using ProfilerZone profile = Profiler.Zone("PlayerRendering.SendChunk");
         ChunkSendResources resources = chunkSendResources ??= new();
-        int minimumSubChunkY = player.Dimension.MinimumY >> 4;
-        int dimensionSubChunkCount = player.Dimension.HeightRange >> 4;
+        var dimension = player.Dimension;
+        int minimumSubChunkY = dimension.MinimumY >> 4;
+        int dimensionSubChunkCount = dimension.HeightRange >> 4;
+        int defaultBiome = dimension.CustomDefinition?.DefaultBiomeId ?? 0;
         int subChunkCount = chunk.GetSubChunkSendCount(minimumSubChunkY, dimensionSubChunkCount);
         while (true) {
             resources.Stream.Offset = 0;
@@ -537,7 +537,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                     minimumSubChunkY,
                     subChunkCount,
                     dimensionSubChunkCount,
-                    player.Dimension.CustomDefinition?.DefaultBiomeId ?? 0
+                    defaultBiome
                 );
                 break;
             } catch (ArgumentOutOfRangeException) {
@@ -556,11 +556,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         resources.Packet.Position = resources.Position;
         resources.Packet.DimensionId = player.Dimension.RuntimeId;
         resources.Packet.SubChunkCount = (uint)subChunkCount;
-        resources.Packet.ClientRequestSubChunkLimit = null;
-        resources.Packet.CacheEnabled = false;
-        resources.Packet.CacheMetadata = [];
         resources.Packet.SerializedChunkData = resources.Stream.Buffer[..resources.Stream.Offset];
-        resources.Packet.IsClientBiomeUpdate = false;
         try {
             player.SendPacket(resources.Packet);
         } finally {

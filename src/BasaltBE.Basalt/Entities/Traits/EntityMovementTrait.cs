@@ -220,11 +220,15 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         Vector3 minimum = new(position.X - width * 0.5f, position.Y, position.Z - width * 0.5f);
         Vector3 maximum = new(position.X + width * 0.5f, position.Y + height, position.Z + width * 0.5f);
         Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
+        BlockPermutation? previous = null;
+        int previousCount = 0;
         for (int pass = 0; pass < 3; pass++) {
             int axis = pass == 0 ? 1 : pass == 1 ? 0 : 2;
             float delta = motion[axis];
             if (delta == 0) continue;
 
+            int first = (axis + 1) % 3;
+            int second = (axis + 2) % 3;
             Vector3 sweptMinimum = minimum;
             Vector3 sweptMaximum = maximum;
             sweptMinimum[axis] += Math.Min(0, delta);
@@ -237,12 +241,20 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             int maxZ = (int)MathF.Floor(sweptMaximum.Z - CollisionEpsilon);
             for (int x = minX; x <= maxX && delta != 0; x++) {
                 for (int z = minZ; z <= maxZ && delta != 0; z++) {
-                    bool loaded = dimension.GetChunk(x >> 4, z >> 4) is not null;
+                    var chunk = dimension.GetChunk(x >> 4, z >> 4);
+                    int localX = x & 15;
+                    int localZ = z & 15;
                     for (int y = minY; y <= maxY && delta != 0; y++) {
                         int count;
-                        if (loaded) {
-                            count = dimension.GetPermutation(x, y, z).GetCollisionBoxes(boxes);
+                        if (chunk is not null) {
+                            BlockPermutation permutation = chunk.GetPermutation(localX, y, localZ);
+                            if (permutation != previous) {
+                                previous = permutation;
+                                previousCount = permutation.GetCollisionBoxes(boxes);
+                            }
+                            count = previousCount;
                         } else {
+                            previous = null;
                             boxes[0] = new(0, 0, 0, 1, 1, 1);
                             count = 1;
                         }
@@ -250,8 +262,6 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
                             BlockCollisionBox box = boxes[boxIndex];
                             Vector3 blockMin = new(x + box.MinX, y + box.MinY, z + box.MinZ);
                             Vector3 blockMax = new(x + box.MaxX, y + box.MaxY, z + box.MaxZ);
-                            int first = (axis + 1) % 3;
-                            int second = (axis + 2) % 3;
                             if (maximum[first] <= blockMin[first] + CollisionEpsilon || minimum[first] >= blockMax[first] - CollisionEpsilon ||
                                 maximum[second] <= blockMin[second] + CollisionEpsilon || minimum[second] >= blockMax[second] - CollisionEpsilon)
                                 continue;

@@ -53,13 +53,10 @@ public static class Base64Url {
         byte[] characters = ArrayPool<byte>.Shared.Rent(paddedLength);
         try {
             Span<byte> encoded = characters.AsSpan(0, paddedLength);
-            for (int index = 0; index < value.Length; index++)
-                encoded[index] = value[index] switch {
-                    (byte)'-' => (byte)'+',
-                    (byte)'_' => (byte)'/',
-                    byte character when character <= 127 => character,
-                    _ => throw new InvalidDataException("Base64Url data is invalid.")
-                };
+            Span<byte> unpadded = encoded[..value.Length];
+            value.CopyTo(unpadded);
+            unpadded.Replace((byte)'-', (byte)'+');
+            unpadded.Replace((byte)'_', (byte)'/');
             encoded[value.Length..].Fill((byte)'=');
 
             OperationStatus status = Base64.DecodeFromUtf8(encoded, output[..outputLength], out int consumed, out int written);

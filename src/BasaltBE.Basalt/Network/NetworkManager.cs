@@ -5,7 +5,6 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Reflection;
-using System.Text;
 using System.Text.Json;
 using Basalt.Binary;
 using BasaltBE.Basalt.Entities;
@@ -65,8 +64,8 @@ public sealed class NetworkManager : IDisposable {
     }
 
     private sealed class OutgoingPacketQueue : IDisposable {
-        internal readonly PooledBufferStream Reliable = new(OutgoingBatchTargetBytes + MovementPacketCapacity);
-        internal readonly PooledBufferStream Unreliable = new(OutgoingBatchTargetBytes + MovementPacketCapacity);
+        internal readonly PooledBufferStream Reliable = new(OutgoingBatchTargetBytes + MovementPacketCapacity, reserveMarker: true);
+        internal readonly PooledBufferStream Unreliable = new(OutgoingBatchTargetBytes + MovementPacketCapacity, reserveMarker: true);
 
         public void Dispose() {
             Reliable.Dispose();
@@ -217,12 +216,12 @@ public sealed class NetworkManager : IDisposable {
         using ProfilerZone profile = Profiler.Zone("Network.FlushPackets");
         if (queue.Reliable.Length > 0) {
             SendBatch(player.Peer, queue.Reliable.WrittenMemory, true, true,
-                PacketCompressionAlgorithm.ZLib, null, DeliveryMode.Reliable);
+                PacketCompressionAlgorithm.ZLib, null, DeliveryMode.Reliable, queue.Reliable.MarkerFrame);
             queue.Reliable.Clear();
         }
         if (queue.Unreliable.Length > 0) {
             SendBatch(player.Peer, queue.Unreliable.WrittenMemory, true, true,
-                PacketCompressionAlgorithm.ZLib, null, DeliveryMode.Unreliable);
+                PacketCompressionAlgorithm.ZLib, null, DeliveryMode.Unreliable, queue.Unreliable.MarkerFrame);
             queue.Unreliable.Clear();
         }
     }
@@ -242,7 +241,7 @@ public sealed class NetworkManager : IDisposable {
         if (pending.Length + packets.Length > batchTargetBytes) {
             if (pending.Length > 0) {
                 SendBatch(player.Peer, pending.WrittenMemory, true, true,
-                    PacketCompressionAlgorithm.ZLib, null, reliability);
+                    PacketCompressionAlgorithm.ZLib, null, reliability, pending.MarkerFrame);
                 pending.Clear();
             }
 
@@ -256,7 +255,7 @@ public sealed class NetworkManager : IDisposable {
         pending.Write(packets.Span);
         if (pending.Length >= batchTargetBytes) {
             SendBatch(player.Peer, pending.WrittenMemory, true, true,
-                PacketCompressionAlgorithm.ZLib, null, reliability);
+                PacketCompressionAlgorithm.ZLib, null, reliability, pending.MarkerFrame);
             pending.Clear();
         }
     }
@@ -277,11 +276,8 @@ public sealed class NetworkManager : IDisposable {
 
     internal void AddPlayer(Player player) {
         using ProfilerZone zone = Profiler.Zone("Network.AddPlayer");
-        long rosterLength = player.Skin.Length + Encoding.UTF8.GetByteCount(player.Username) +
-            Encoding.UTF8.GetByteCount(player.Xuid) + 64L;
-        foreach (Player existing in players.Values)
-            rosterLength += existing.Skin.Length + Encoding.UTF8.GetByteCount(existing.Username) +
-                Encoding.UTF8.GetByteCount(existing.Xuid) + 64L;
+        long rosterLength = player.RosterEntrySize;
+        foreach (Player existing in players.Values) rosterLength += existing.RosterEntrySize;
         if (players.Count >= 1000 || rosterLength > MaximumBatchLength - 16)
             throw new InvalidDataException("The player list exceeds the supported network payload size.");
         if (!players.TryAdd(player.Peer, player)) throw new InvalidDataException("Peer already has a Bedrock player.");
@@ -322,10 +318,14 @@ public sealed class NetworkManager : IDisposable {
     }
 
     internal void Tick(Dimension? dimension = null) {
-        using ProfilerZone profile = Profiler.Zone("Network.Tick");
         ReadOnlySpan<Player> currentPlayers = dimension is null ? players.Values.ToArray() : dimension.GetPlayers();
         ConcurrentQueue<Player> removals = dimension?.RemovedPlayers ?? removedPlayers;
+        if (currentPlayers.IsEmpty && removals.IsEmpty) return;
+
+        using ProfilerZone profile = Profiler.Zone("Network.Tick");
         while (removals.TryDequeue(out Player? removed)) {
+            if (currentPlayers.IsEmpty) continue;
+
             PlayerListPacket removal = new() {
                 Entries = [new PlayerListEntry {
                     Action = PlayerListAction.Remove,
@@ -367,16 +367,15 @@ public sealed class NetworkManager : IDisposable {
 
         player.SendPacket(roster);
         player.Listed = true;
+        if (existing.Length == 0) return;
 
         PlayerListPacket addition = new() { Entries = [player.ListEntry] };
-        using BinaryStream stream = BinaryStream.Rent(player.Skin.Length + Encoding.UTF8.GetByteCount(player.Username) +
-            Encoding.UTF8.GetByteCount(player.Xuid) + 64);
+        using BinaryStream stream = BinaryStream.Rent(checked((int)player.RosterEntrySize));
         BinaryWriter writer = stream.GetWriter();
         addition.Serialize(ref writer);
 
-        if (existing.Length != 0)
-            SendPacket(existing[0].Peer, existing[0], addition, true, PacketCompressionAlgorithm.ZLib,
-                stream.Buffer[..stream.Offset], existing);
+        SendPacket(existing[0].Peer, existing[0], addition, true, PacketCompressionAlgorithm.ZLib,
+            stream.Buffer[..stream.Offset], existing);
     }
 
     public void Dispose() {
@@ -570,8 +569,14 @@ public sealed class NetworkManager : IDisposable {
         packetStream.Offset = 0;
         int writtenLength = 0;
         try {
+            int batchStart = 0;
             int batchLength = 0;
             int packetCount = packet is null ? packets.Length : 1;
+            bool queueForPlayer = player is not null && compress &&
+                method == PacketCompressionAlgorithm.ZLib && !immediate;
+            Span<int> frameEnds = queueForPlayer && recipients is null && packetCount is > 1 and <= 64
+                ? stackalloc int[packetCount]
+                : [];
             for (int index = 0; index < packetCount; index++) {
                 DataPacket currentPacket = packet ?? packets[index];
                 if (batchLength > MaximumBatchLength - 5)
@@ -592,17 +597,32 @@ public sealed class NetworkManager : IDisposable {
                     $"Sending Bedrock packet ({currentPacket.GetType().Name}, {packetLength} bytes)."
                 );
 
-                int prefixOffset = batchLength;
-                BinaryWriter batchWriter = new(packetStream.Buffer.Span, ref prefixOffset);
-                batchWriter.WriteVarUInt((uint)packetLength);
-                packetStream.Buffer.Span.Slice(bodyOffset, packetLength).CopyTo(packetStream.Buffer.Span[prefixOffset..]);
-                batchLength = prefixOffset + packetLength;
-                packetStream.Offset = batchLength;
+                if (packetCount == 1) {
+                    int prefixLength = (System.Numerics.BitOperations.Log2((uint)packetLength) / 7) + 1;
+                    batchStart = bodyOffset - prefixLength;
+                    int prefixOffset = batchStart;
+                    BinaryWriter batchWriter = new(packetStream.Buffer.Span, ref prefixOffset);
+                    batchWriter.WriteVarUInt((uint)packetLength);
+                    batchLength = packetStream.Offset;
+                } else {
+                    int prefixOffset = batchLength;
+                    BinaryWriter batchWriter = new(packetStream.Buffer.Span, ref prefixOffset);
+                    batchWriter.WriteVarUInt((uint)packetLength);
+                    packetStream.Buffer.Span.Slice(bodyOffset, packetLength).CopyTo(packetStream.Buffer.Span[prefixOffset..]);
+                    batchLength = prefixOffset + packetLength;
+                    packetStream.Offset = batchLength;
+                    if (!frameEnds.IsEmpty) frameEnds[index] = batchLength;
+                }
             }
-            ReadOnlyMemory<byte> payload = packetStream.Buffer[..batchLength];
-            bool compressionNegotiated = player is not null || CompressionNegotiated(peer);
-            if (player is not null && compressionNegotiated && compress && method == PacketCompressionAlgorithm.ZLib && !immediate) {
-                if (recipients is null && !packets.IsEmpty) {
+            ReadOnlyMemory<byte> payload = packetStream.Buffer[batchStart..batchLength];
+            if (player is not null && queueForPlayer) {
+                if (!frameEnds.IsEmpty) {
+                    int frameStart = 0;
+                    foreach (int frameEnd in frameEnds) {
+                        QueuePackets(player, payload[frameStart..frameEnd], reliability);
+                        frameStart = frameEnd;
+                    }
+                } else if (recipients is null && packetCount > 1) {
                     int offset = 0;
                     BinaryReader reader = new(payload.Span, ref offset);
                     while (reader.Remaining > 0) {
@@ -627,7 +647,9 @@ public sealed class NetworkManager : IDisposable {
             } else {
                 if (player is not null && outgoingPackets.TryGetValue(peer, out OutgoingPacketQueue? queue))
                     FlushPackets(player, queue);
-                SendBatch(peer, payload, compressionNegotiated, compress, method, recipients, reliability);
+                Memory<byte> markerFrame = batchStart > 0 ? packetStream.Buffer[(batchStart - 1)..batchLength] : default;
+                SendBatch(peer, payload, player is not null || CompressionNegotiated(peer), compress, method, recipients,
+                    reliability, markerFrame);
             }
         } finally {
             CryptographicOperations.ZeroMemory(packetStream.Buffer.Span[..Math.Max(packetStream.Offset, writtenLength)]);
@@ -644,7 +666,8 @@ public sealed class NetworkManager : IDisposable {
         bool compress,
         PacketCompressionAlgorithm method,
         Player[]? recipients,
-        DeliveryMode reliability
+        DeliveryMode reliability,
+        Memory<byte> markerFrame = default
     ) {
         byte[]? markedBatch = null;
         PooledBufferStream? compressedBatch = null;
@@ -656,7 +679,7 @@ public sealed class NetworkManager : IDisposable {
                 if (method == PacketCompressionAlgorithm.Snappy)
                     throw new NotSupportedException("Bedrock Snappy compression is not supported.");
                 if (method == PacketCompressionAlgorithm.ZLib && payload.Length >= CompressionThreshold) {
-                    compressedBatch = compressionBuffer ?? new PooledBufferStream(payload.Length + 1);
+                    compressedBatch = compressionBuffer ?? new PooledBufferStream(Math.Min(payload.Length + 1, OutgoingBatchTargetBytes));
                     compressionBuffer = null;
                     compressedBatch.WriteByte((byte)method);
                     using (DeflateStream deflater = new(compressedBatch, CompressionLevel.Fastest, true))
@@ -668,11 +691,14 @@ public sealed class NetworkManager : IDisposable {
                 }
 
                 if (!compressed) {
-                    markedBatchLength = payload.Length + 1;
-                    markedBatch = ArrayPool<byte>.Shared.Rent(markedBatchLength);
-                    markedBatch[0] = unchecked((byte)PacketCompressionAlgorithm.None);
-                    payload.Span.CopyTo(markedBatch.AsSpan(1));
-                    payload = markedBatch.AsMemory(0, markedBatchLength);
+                    if (markerFrame.IsEmpty) {
+                        markedBatchLength = payload.Length + 1;
+                        markedBatch = ArrayPool<byte>.Shared.Rent(markedBatchLength);
+                        markerFrame = markedBatch.AsMemory(0, markedBatchLength);
+                        payload.Span.CopyTo(markerFrame.Span[1..]);
+                    }
+                    markerFrame.Span[0] = unchecked((byte)PacketCompressionAlgorithm.None);
+                    payload = markerFrame;
                 }
             }
 

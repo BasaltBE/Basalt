@@ -664,7 +664,7 @@ internal sealed class ItemStackRequestHandler {
             state.FailureReason = "craft result count is zero";
             return false;
         }
-        if (state.CraftConsumed is null || state.CraftConsumed.Any(static consumed => consumed != 0)) {
+        if (state.CraftConsumed is null || state.CraftConsumed.AsSpan().ContainsAnyExcept(0)) {
             state.FailureReason = "craft results arrived after ingredient consumption";
             return false;
         }

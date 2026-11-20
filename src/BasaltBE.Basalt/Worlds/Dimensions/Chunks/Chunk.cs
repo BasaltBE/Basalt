@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.BlockActors.Types;
 using BasaltBE.Basalt.Blocks.Types;
@@ -15,12 +16,19 @@ namespace BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 public sealed class Chunk(int x, int z) {
     static readonly Options NetworkNbtOptions = new() { VarInt = true, StringLengthVarInt = true };
     static readonly NbtReadLimits PendingTickReadLimits = new(32, 4_194_304, 262_144, 1_048_576);
+    static readonly byte[] DefaultNetworkBiomes = new byte[512];
+
+    static Chunk() {
+        for (int index = 0; index < DefaultNetworkBiomes.Length; index += 2) DefaultNetworkBiomes[index] = 1;
+    }
+
     Dictionary<int, SubChunk>? subChunks;
     byte[]? upperBiomeData;
     internal Dictionary<(int X, int Y, int Z), CompoundTag>? blockActors;
     Dictionary<(int X, int Y, int Z), BlockActor>? actors;
     internal Dimension? Dimension;
     internal long Revision;
+    internal int RandomTickingSubChunks;
     internal CompoundTag? PendingTicks;
     internal bool PendingTicksInvalid;
     internal bool PendingTicksRecovered;
@@ -30,13 +38,37 @@ public sealed class Chunk(int x, int z) {
     public int SubChunkCount => subChunks?.Count ?? 0;
 
     internal int GetSubChunkSendCount(int minimumSubChunkY, int maximumSubChunkCount) {
-        for (int i = maximumSubChunkCount - 1; i >= 0; i--) {
-            if (GetSubChunk(checked(minimumSubChunkY + i)) is { Empty: false }) {
-                return i + 1;
+        if (subChunks is null || maximumSubChunkCount <= 0) return 0;
+
+        if (subChunks.Count > maximumSubChunkCount / 2) {
+            for (int index = maximumSubChunkCount - 1; index >= 0; index--) {
+                if (GetSubChunk(checked(minimumSubChunkY + index)) is { Empty: false }) return index + 1;
             }
+
+            return 0;
         }
 
-        return 0;
+        int count = 0;
+        foreach ((int y, SubChunk subChunk) in subChunks) {
+            int index = y - minimumSubChunkY;
+            if ((uint)index >= (uint)maximumSubChunkCount || index < count || subChunk.Empty) continue;
+
+            count = index + 1;
+            if (count == maximumSubChunkCount) break;
+        }
+
+        return count;
+    }
+
+    internal bool HasRedstone {
+        get {
+            if (subChunks is null) return false;
+            foreach (SubChunk section in subChunks.Values) {
+                if (section.HasRedstone) return true;
+            }
+
+            return false;
+        }
     }
 
     public bool Empty {
@@ -185,7 +217,19 @@ public sealed class Chunk(int x, int z) {
             }
         }
 
-        for (int i = 0; i < biomeCount; i++) {
+        int explicitBiomeCount = biomeCount;
+        if (defaultBiome == 0 && biomeCount > 0) {
+            int lastBiomeY = checked(minimumSubChunkY + (biomeCount - 1));
+            explicitBiomeCount = 0;
+            if (subChunks is not null) {
+                foreach ((int y, SubChunk subChunk) in subChunks) {
+                    if (y < minimumSubChunkY || y > lastBiomeY || !subChunk.Biomes.Initialized) continue;
+                    explicitBiomeCount = Math.Max(explicitBiomeCount, y - minimumSubChunkY + 1);
+                }
+            }
+        }
+
+        for (int i = 0; i < explicitBiomeCount; i++) {
             int subChunkY = checked(minimumSubChunkY + i);
             if (GetSubChunk(subChunkY) is { Biomes.Initialized: true } subChunk) {
                 subChunk.Biomes.Serialize(ref writer);
@@ -193,6 +237,7 @@ public sealed class Chunk(int x, int z) {
                 BiomeStorage.SerializeDefault(ref writer, defaultBiome);
             }
         }
+        if (explicitBiomeCount < biomeCount) writer.WriteBytes(DefaultNetworkBiomes.AsSpan(0, (biomeCount - explicitBiomeCount) * 2));
 
         writer.WriteUInt8(0);
         if (blockActors is null) {
@@ -243,6 +288,7 @@ public sealed class Chunk(int x, int z) {
             if (!subChunk.Empty) {
                 subChunk.Chunk = chunk;
                 (chunk.subChunks ??= []).Add(expectedIndex, subChunk);
+                if (subChunk.RandomTicking) chunk.RandomTickingSubChunks++;
             }
         }
 
@@ -281,9 +327,11 @@ public sealed class Chunk(int x, int z) {
         int maximumY = Dimension?.MaximumY ?? 319;
         int minimumSubChunkY = minimumY >> 4;
         int subChunkCount = (Dimension?.HeightRange ?? 384) >> 4;
+        int endSubChunkY = minimumSubChunkY + subChunkCount;
+        int defaultBiome = Dimension?.CustomDefinition?.DefaultBiomeId ?? 0;
 
         int entryCount = 1;
-        for (int subChunkY = minimumSubChunkY; subChunkY < minimumSubChunkY + subChunkCount; subChunkY++) {
+        for (int subChunkY = minimumSubChunkY; subChunkY < endSubChunkY; subChunkY++) {
             if (GetSubChunk(subChunkY) is { Empty: false }) entryCount++;
         }
         if (blockActors is { Count: > 0 }) entryCount++;
@@ -294,29 +342,76 @@ public sealed class Chunk(int x, int z) {
 
         using (BinaryStream stream = BinaryStream.Rent(64 * 1024)) {
             BinaryWriter writer = stream.GetWriter();
-            for (int z = 0; z < 16; z++) {
-                for (int x = 0; x < 16; x++) {
-                    int height = 0;
-                    for (int y = maximumY; y >= minimumY; y--) {
-                        BlockPermutation permutation = GetPermutation(x, y, z);
-                        BlockType? type = BlockPalette.FindType(permutation.Identifier);
-                        if (type is { Opacity: > 0 } or { Solid: true } or { Liquid: true }) {
-                            height = y - minimumY + 1;
-                            break;
+            string airIdentifier = BlockStorage.Air.Identifier;
+            bool airBlocksHeight = BlockPalette.FindType(airIdentifier) is { Opacity: > 0 } or { Solid: true } or { Liquid: true };
+            Span<byte> paletteHeights = subChunks is null ? [] : stackalloc byte[BlockStorage.CellCount + 1];
+            Span<ushort> heights = stackalloc ushort[256];
+            heights.Clear();
+            int remainingColumns = heights.Length;
+            if (subChunks is null && !airBlocksHeight) remainingColumns = 0;
+            for (int subChunkY = maximumY >> 4; subChunkY >= minimumSubChunkY && remainingColumns != 0; subChunkY--) {
+                int baseY = subChunkY << 4;
+                int top = Math.Min(15, maximumY - baseY);
+                BlockStorage? layer = GetSubChunk(subChunkY)?.BaseLayer;
+                BlockPermutation? uniform = layer is null ? BlockStorage.Air : layer.UniformPermutation;
+                if (uniform is not null) {
+                    string identifier = uniform.Identifier;
+                    bool solid = identifier == airIdentifier
+                        ? airBlocksHeight
+                        : BlockPalette.FindType(identifier) is { Opacity: > 0 } or { Solid: true } or { Liquid: true };
+                    if (!solid) continue;
+
+                    ushort height = checked((ushort)(baseY + top - minimumY + 1));
+                    if (remainingColumns == heights.Length) heights.Fill(height);
+                    else {
+                        for (int index = 0; index < heights.Length; index++) {
+                            if (heights[index] == 0) heights[index] = height;
                         }
                     }
-                    writer.WriteUInt16(checked((ushort)height), true);
+                    break;
+                }
+
+                ReadOnlySpan<ushort> indices = layer!.Indices;
+                ReadOnlySpan<BlockPermutation> palette = layer.Palette;
+                Span<byte> classified = paletteHeights[..palette.Length];
+                classified.Clear();
+                int bottom = Math.Max(0, minimumY - baseY);
+                for (int index = 0; index < heights.Length; index++) {
+                    if (heights[index] != 0) continue;
+
+                    int column = ((index & 15) << 8) | (index & 240);
+                    for (int localY = top; localY >= bottom; localY--) {
+                        int paletteIndex = indices[column + localY];
+                        ref byte heightType = ref classified[paletteIndex];
+                        if (heightType == 0) {
+                            string identifier = palette[paletteIndex].Identifier;
+                            heightType = BlockPalette.FindType(identifier) is { Opacity: > 0 } or { Solid: true } or { Liquid: true }
+                                ? (byte)2 : (byte)1;
+                        }
+                        if (heightType == 1) continue;
+
+                        heights[index] = checked((ushort)(baseY + localY - minimumY + 1));
+                        remainingColumns--;
+                        break;
+                    }
                 }
             }
 
-            for (int subChunkY = minimumSubChunkY; subChunkY < minimumSubChunkY + subChunkCount; subChunkY++) {
+            if (BitConverter.IsLittleEndian) {
+                MemoryMarshal.AsBytes(heights).CopyTo(stream.Buffer.Span);
+                stream.Offset = heights.Length * sizeof(ushort);
+            } else {
+                foreach (ushort height in heights) writer.WriteUInt16(height, true);
+            }
+
+            for (int subChunkY = minimumSubChunkY; subChunkY < endSubChunkY; subChunkY++) {
                 SubChunk? subChunk = GetSubChunk(subChunkY);
                 if (subChunk is null) {
                     writer.WriteUInt8(0xFF);
                 } else if (!subChunk.Biomes.Initialized) {
                     BiomeStorage.SerializeDefault(
                         ref writer,
-                        Dimension?.CustomDefinition?.DefaultBiomeId ?? 0,
+                        defaultBiome,
                         ChunkSerializationMode.LevelDb
                     );
                 } else {
@@ -327,7 +422,7 @@ public sealed class Chunk(int x, int z) {
             entries[entryIndex++] = new ChunkStorageEntry(ChunkStorageType.Data3D, 0, stream.Buffer[..stream.Offset].ToArray());
         }
 
-        for (int subChunkY = minimumSubChunkY; subChunkY < minimumSubChunkY + subChunkCount; subChunkY++) {
+        for (int subChunkY = minimumSubChunkY; subChunkY < endSubChunkY; subChunkY++) {
             if (GetSubChunk(subChunkY) is not { Empty: false } subChunk) continue;
 
             using BinaryStream stream = BinaryStream.Rent(64 * 1024);
@@ -390,6 +485,7 @@ public sealed class Chunk(int x, int z) {
                         if (chunk.subChunks is null) chunk.subChunks = [];
                         if (!chunk.subChunks.TryAdd(entry.SubChunkY, subChunk))
                             throw new InvalidDataException("The stored chunk contains a duplicate subchunk.");
+                        if (subChunk.RandomTicking) chunk.RandomTickingSubChunks++;
                         break;
                     }
                 case ChunkStorageType.BlockActor:
@@ -413,10 +509,11 @@ public sealed class Chunk(int x, int z) {
             byte header = dataReader.ReadUInt8();
             if ((header >> 1) == 127) continue;
             dataReader.Offset--;
-            BiomeStorage biomes = BiomeStorage.Deserialize(ref dataReader, ChunkSerializationMode.LevelDb, true)!;
-            if (chunk.GetSubChunk(subChunkY) is { } subChunk) {
-                subChunk.Biomes = biomes;
-            } else if (!biomes.Empty) {
+            SubChunk? subChunk = chunk.GetSubChunk(subChunkY);
+            BiomeStorage? biomes = BiomeStorage.Deserialize(ref dataReader, ChunkSerializationMode.LevelDb, subChunk is not null);
+            if (subChunk is not null) {
+                subChunk.Biomes = biomes!;
+            } else if (biomes is { Empty: false }) {
                 chunk.GetOrCreateSubChunk(subChunkY).Biomes = biomes;
             }
         }
@@ -426,7 +523,7 @@ public sealed class Chunk(int x, int z) {
             byte header = dataReader.ReadUInt8();
             if ((header >> 1) != 127) {
                 dataReader.Offset--;
-                BiomeStorage.Deserialize(ref dataReader, ChunkSerializationMode.LevelDb, true);
+                BiomeStorage.Deserialize(ref dataReader, ChunkSerializationMode.LevelDb, false);
             }
             if (dataReader.Remaining != 0) throw new InvalidDataException("The LevelDB biome record has trailing data.");
             chunk.upperBiomeData = data3D.Value.Data.AsSpan(upperOffset).ToArray();

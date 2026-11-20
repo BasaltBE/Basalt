@@ -1,10 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using Basalt.Binary;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Logging;
 using BasaltBE.Nbt.Types;
-using BinaryWriter = Basalt.Binary.BinaryWriter;
 
 namespace BasaltBE.Basalt.PlayerData;
 
@@ -57,11 +55,10 @@ internal sealed class PlayerDataStore : IDisposable {
         CompoundTag data = player.SaveData();
         data.Add("DataVersion", new IntTag { Value = DataVersion });
         data.Add("Xuid", new StringTag { Value = player.Xuid });
-        using BinaryStream stream = BinaryStream.Rent(data.GetSize());
-        BinaryWriter writer = stream.GetWriter();
-        BasaltBE.Nbt.Nbt.Write(data, ref writer);
-
-        byte[] bytes = stream.Buffer.Span[..stream.Offset].ToArray();
+        byte[] bytes = GC.AllocateUninitializedArray<byte>(data.GetSize());
+        int offset = 0;
+        BasaltBE.Nbt.Nbt.Write(data, bytes, ref offset);
+        if (offset != bytes.Length) Array.Resize(ref bytes, offset);
         PlayerDataWrite save = new(player.Xuid, player.Username, GetPath(player.Xuid), bytes, autosave);
         lock (sync) {
             if (disposed || pendingBytes + bytes.Length > MaximumPendingBytes || !writes.TryAdd(save)) {

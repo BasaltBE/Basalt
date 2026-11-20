@@ -13,7 +13,7 @@ internal static class LoginTokenParser {
         ReadOnlyMemory<byte> identityBytes = ReadToken(connectionRequest, ref offset);
         ReadOnlyMemory<byte> clientToken = ReadToken(connectionRequest, ref offset);
         if (offset != connectionRequest.Length) throw new InvalidDataException("Login connection request has trailing token data.");
-        LoginIdentity identity = JsonSerializer.Deserialize<LoginIdentity>(identityBytes.Span, LoginJson.Options);
+        LoginIdentity identity = JsonSerializer.Deserialize(identityBytes.Span, LoginJsonContext.Default.LoginIdentity);
         return new LoginTokenData(identity, ParseClientToken(clientToken));
     }
 
@@ -26,8 +26,8 @@ internal static class LoginTokenParser {
         if (firstDot <= 0 || secondDot <= firstDot + 1 || secondDot >= token.Length - 1)
             throw new InvalidDataException("Bedrock client token is invalid.");
 
-        ClientTokenHeader header = JsonSerializer.Deserialize<ClientTokenHeader>(
-            Base64Url.Decode(token[..firstDot]), LoginJson.Options);
+        ClientTokenHeader header = JsonSerializer.Deserialize(
+            Base64Url.Decode(token[..firstDot]), LoginJsonContext.Default.ClientTokenHeader);
         if (header.Algorithm != "ES384" || string.IsNullOrEmpty(header.PublicKey))
             throw new CryptographicException("Bedrock client token uses an unsupported key.");
 
@@ -46,8 +46,8 @@ internal static class LoginTokenParser {
         byte[] clientDataJson = ArrayPool<byte>.Shared.Rent(encodedClientData.Length);
         try {
             int clientDataLength = Base64Url.Decode(encodedClientData, clientDataJson);
-            ClientData client = JsonSerializer.Deserialize<ClientData>(
-                clientDataJson.AsSpan(0, clientDataLength), LoginJson.Options)
+            ClientData client = JsonSerializer.Deserialize(
+                clientDataJson.AsSpan(0, clientDataLength), LoginJsonContext.Default.ClientData)
                 ?? throw new InvalidDataException("Client data is missing.");
             return new ClientTokenData(client, clientKey.ExportParameters(false));
         } finally {

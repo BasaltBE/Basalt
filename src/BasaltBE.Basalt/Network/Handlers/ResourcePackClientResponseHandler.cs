@@ -13,6 +13,17 @@ using BasaltBE.Protocol.Types;
 namespace BasaltBE.Basalt.Network.Handlers;
 
 internal sealed class ResourcePackClientResponseHandler(NetworkManager network) {
+    static readonly DataPacket[] EmptyStructurePackets = [
+        new JigsawStructureDataPacket {
+            StructureData = new CompoundTag()
+                .Add("processors", new ListTag())
+                .Add("template_pools", new ListTag())
+                .Add("jigsaws", new ListTag())
+                .Add("structure_sets", new ListTag())
+        },
+        new VoxelShapesPacket()
+    ];
+
     public void Handle(NetworkPeer peer, Player? player, ResourcePackClientResponsePacket packet) {
         using ProfilerZone zone = Profiler.Zone("Network.ResourcePackResponse");
         if (player is null) throw new InvalidDataException("Resource pack response arrived before player login.");
@@ -26,16 +37,7 @@ internal sealed class ResourcePackClientResponseHandler(NetworkManager network) 
                 break;
             case ResourcePackClientResponseStackFinished:
                 Logger.Scoped("Network").Debug("Resource packs applied by client.");
-                CompoundTag structureData = new();
-                structureData.Add("processors", new ListTag());
-                structureData.Add("template_pools", new ListTag());
-                structureData.Add("jigsaws", new ListTag());
-                structureData.Add("structure_sets", new ListTag());
-
-                player.SendPacket(new JigsawStructureDataPacket {
-                    StructureData = structureData
-                });
-                player.SendPacket(new VoxelShapesPacket());
+                player.SendPacket(EmptyStructurePackets);
                 if (network.Server.CustomDimensions.Count > 0) {
                     network.SendPreparedPacket(player, network.SerializedPackets.Get<DimensionDataPacket>());
                     network.SendPreparedPacket(player, network.SerializedPackets.Get<BiomeDefinitionListPacket>());

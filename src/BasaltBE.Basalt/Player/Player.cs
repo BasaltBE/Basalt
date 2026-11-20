@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Entities.Types;
@@ -49,6 +50,7 @@ public sealed class Player : Entity, IDisposable {
     public readonly byte[] Skin;
     internal InputMode InputMode;
     internal readonly PlayerListEntry ListEntry;
+    internal readonly long RosterEntrySize;
     internal bool Listed;
 
     public int ChunkRadius = 16;
@@ -94,6 +96,7 @@ public sealed class Player : Entity, IDisposable {
         DeviceOS = deviceOS;
         DeviceName = deviceName;
         Skin = skin;
+        RosterEntrySize = skin.Length + (long)Encoding.UTF8.GetByteCount(username) + Encoding.UTF8.GetByteCount(xuid) + 64;
         Span<byte> uuidBytes = stackalloc byte[16];
         uuid.TryWriteBytes(uuidBytes, bigEndian: true, out _);
         ListEntry = new PlayerListEntry {

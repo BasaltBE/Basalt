@@ -42,10 +42,10 @@ internal sealed class EntityGoalSelector {
         for (int index = 0; index < goals.Length; index++) {
             EntityGoal goal = goals[index];
             ref EntityGoalState state = ref states[index];
-            if (state.Running || !CanClaim(goal, index)) continue;
+            if (state.Running || !CanClaim(goal)) continue;
             if (!goal.CanStart(entity, dimension, movement, ref state, tick)) continue;
 
-            StopConflicts(goal, entity, tick, movement);
+            if (goal.Controls != 0) StopConflicts(goal, entity, tick, movement);
             goal.Start(entity, ref state, tick);
             if (goal.Instant) continue;
             state.Running = true;
@@ -78,9 +78,11 @@ internal sealed class EntityGoalSelector {
         }
     }
 
-    bool CanClaim(EntityGoal candidate, int candidateIndex) {
+    bool CanClaim(EntityGoal candidate) {
+        if (candidate.Controls == 0) return true;
+
         for (int index = 0; index < goals.Length; index++) {
-            if (!states[index].Running || index == candidateIndex) continue;
+            if (!states[index].Running) continue;
             EntityGoal active = goals[index];
             if ((active.Controls & candidate.Controls) != 0 &&
                 active.Priority <= candidate.Priority)

@@ -46,6 +46,8 @@ public sealed partial class Dimension {
     }
 
     void LoadEntities(bool flush = false) {
+        if (entityLoads.Count == 0) return;
+
         using ProfilerZone profile = Profiler.Zone("Dimension.LoadEntities");
         long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
         int remaining = flush ? int.MaxValue : 64;
@@ -83,8 +85,9 @@ public sealed partial class Dimension {
     }
 
     void SaveEntities(bool flush = false) {
-        using ProfilerZone profile = Profiler.Zone("Dimension.SaveEntities");
         if (entitySaveQueue.Count == 0 || World?.Storage is not { SupportsEntities: true } storage) return;
+
+        using ProfilerZone profile = Profiler.Zone("Dimension.SaveEntities");
         long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
         int remaining = flush ? entitySaveQueue.Count : Math.Min(64, entitySaveQueue.Count);
         List<EntityStorageChange> changes = new(Math.Min(64, remaining));

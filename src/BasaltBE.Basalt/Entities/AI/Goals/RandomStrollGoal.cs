@@ -4,6 +4,7 @@ using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Basalt.Entities.AI;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Dimensions;
+using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 
 namespace BasaltBE.Basalt.Entities.AI.Goals;
 
@@ -143,12 +144,15 @@ internal sealed class RandomStrollGoal(
     }
 
     internal static bool SafePosition(Dimension dimension, int x, int y, int z, float width, float height) {
+        int chunkX = x >> 4;
+        int chunkZ = z >> 4;
         if (y <= dimension.MinimumY || y + height > dimension.MaximumY + 1 ||
-            dimension.GetChunk(x >> 4, z >> 4) is null)
+            dimension.GetChunk(chunkX, chunkZ) is not { } chunk)
             return false;
 
-        int floorY = y - 1;
-        BlockPermutation floor = dimension.GetPermutation(x, floorY, z);
+        BlockPermutation floor = chunk.GetPermutation(x & 15, y - 1, z & 15);
+        if (floor.Identifier is "minecraft:magma" or "minecraft:fire" or "minecraft:soul_fire" or "minecraft:cactus")
+            return false;
         Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
         int floorCount = floor.GetCollisionBoxes(boxes);
         bool supported = false;
@@ -163,9 +167,6 @@ internal sealed class RandomStrollGoal(
         }
         if (!supported) return false;
 
-        if (floor.Identifier is "minecraft:magma" or "minecraft:fire" or "minecraft:soul_fire" or "minecraft:cactus")
-            return false;
-
         float halfWidth = width * 0.5f;
         int minX = (int)MathF.Floor(x + 0.5f - halfWidth + CollisionEpsilon);
         int maxX = (int)MathF.Floor(x + 0.5f + halfWidth - CollisionEpsilon);
@@ -174,9 +175,17 @@ internal sealed class RandomStrollGoal(
         int maxY = (int)MathF.Ceiling(y + height - CollisionEpsilon);
         for (int blockX = minX; blockX <= maxX; blockX++) {
             for (int blockZ = minZ; blockZ <= maxZ; blockZ++) {
-                if (dimension.GetChunk(blockX >> 4, blockZ >> 4) is null) return false;
+                int columnChunkX = blockX >> 4;
+                int columnChunkZ = blockZ >> 4;
+                Chunk? columnChunk = columnChunkX == chunkX && columnChunkZ == chunkZ
+                    ? chunk
+                    : dimension.GetChunk(columnChunkX, columnChunkZ);
+                if (columnChunk is null) return false;
+
+                int localX = blockX & 15;
+                int localZ = blockZ & 15;
                 for (int blockY = y; blockY <= maxY; blockY++) {
-                    BlockPermutation block = dimension.GetPermutation(blockX, blockY, blockZ);
+                    BlockPermutation block = columnChunk.GetPermutation(localX, blockY, localZ);
                     if (block.Identifier is "minecraft:water" or "minecraft:flowing_water" or
                         "minecraft:lava" or "minecraft:flowing_lava" or "minecraft:fire" or
                         "minecraft:soul_fire" or "minecraft:magma" or "minecraft:cactus")

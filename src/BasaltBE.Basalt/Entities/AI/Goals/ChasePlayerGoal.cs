@@ -233,7 +233,7 @@ internal sealed class ChasePlayerGoal(
         if (temptingItems is { Length: > 0 }) {
             if (candidate is not Player player || player.GetTrait<PlayerInventoryTrait>() is not { } inventory ||
                 inventory.Inventory.GetItem(inventory.SelectedSlot) is not { } held ||
-                !temptingItems.Contains(held.Type.Identifier, StringComparer.Ordinal)) return false;
+                Array.IndexOf(temptingItems, held.Type.Identifier) < 0) return false;
             if (targets is null || targets.Length == 0) return true;
         }
         if (targets is null || targets.Length == 0) return candidate is Player;
@@ -247,7 +247,7 @@ internal sealed class ChasePlayerGoal(
         if (mustSee) return true;
         if (targets is null) return false;
         foreach (EntityTypeFilter target in targets)
-            if ((target.Filters is null || MatchFilter(candidate, target.Filters)) && target.MustSee == true) return true;
+            if (target.MustSee == true && (target.Filters is null || MatchFilter(candidate, target.Filters))) return true;
         return false;
     }
 
@@ -266,14 +266,14 @@ internal sealed class ChasePlayerGoal(
     }
 
     static bool MatchFilter(Entity candidate, EntityFilter filter) {
-        if (filter.And is { } and && !and.All(item => MatchFilter(candidate, item))) return false;
-        if (filter.AllOf is { } all && !all.All(item => MatchFilter(candidate, item))) return false;
-        if (filter.Or is { } or && !or.Any(item => MatchFilter(candidate, item))) return false;
-        if (filter.AnyOf is { } any && !any.Any(item => MatchFilter(candidate, item))) return false;
+        if (filter.And is { } and && !MatchAll(candidate, and)) return false;
+        if (filter.AllOf is { } all && !MatchAll(candidate, all)) return false;
+        if (filter.Or is { } or && !MatchAny(candidate, or)) return false;
+        if (filter.AnyOf is { } any && !MatchAny(candidate, any)) return false;
         if (filter.Test is null) return filter.And is not null || filter.AllOf is not null || filter.Or is not null || filter.AnyOf is not null;
         string? value = filter.Value?.Text;
         bool result = filter.Test switch {
-            "is_family" => value is not null && candidate.Type?.Families.Contains(value, StringComparer.Ordinal) == true,
+            "is_family" => value is not null && candidate.Type is { } type && Array.IndexOf(type.Families, value) >= 0,
             "is_type" => value is not null && candidate.Type?.Identifier == value,
             "is_player" => candidate is Player,
             "has_component" => value is not null && HasComponent(candidate, value),
@@ -284,10 +284,24 @@ internal sealed class ChasePlayerGoal(
         return negate ? !result : result;
     }
 
+    static bool MatchAll(Entity candidate, EntityFilter[] filters) {
+        foreach (EntityFilter filter in filters)
+            if (!MatchFilter(candidate, filter)) return false;
+
+        return true;
+    }
+
+    static bool MatchAny(Entity candidate, EntityFilter[] filters) {
+        foreach (EntityFilter filter in filters)
+            if (MatchFilter(candidate, filter)) return true;
+
+        return false;
+    }
+
     static bool HasComponent(Entity entity, string component) => component switch {
         "minecraft:is_tamed" => entity.Flags.Get(ActorFlag.Tamed),
         "minecraft:is_baby" => entity.Flags.Get(ActorFlag.Baby),
-        _ => entity.Type?.Components.Contains(component, StringComparer.Ordinal) == true
+        _ => entity.Type is { } type && Array.IndexOf(type.Components, component) >= 0
     };
 
     static float DistanceSquared(float x, float z, float targetX, float targetZ) {

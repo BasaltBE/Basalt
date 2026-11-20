@@ -31,9 +31,21 @@ public sealed class FluidTrait : BlockTrait {
         for (int x = minX; x <= maxX; x++) {
             for (int z = minZ; z <= maxZ; z++) {
                 if (dimension.GetChunk(x >> 4, z >> 4) is not { } chunk) continue;
+                int localX = x & 15;
+                int localZ = z & 15;
+                int column = BlockStorage.GetIndex(localX, 0, localZ);
+                SubChunk? section = null;
+                int sectionY = int.MinValue;
                 for (int y = minY; y <= maxY; y++) {
-                    for (int layer = 0; layer < 2; layer++) {
-                        BlockPermutation block = chunk.GetPermutation(x & 15, y, z & 15, layer);
+                    if (sectionY != y >> 4) {
+                        sectionY = y >> 4;
+                        section = chunk.GetSubChunk(sectionY);
+                    }
+
+                    int cellY = y & 15;
+                    int layerCount = section?.LayerCount ?? 0;
+                    for (int layer = 0; layer < layerCount; layer++) {
+                        BlockPermutation block = section!.GetPermutationAt(column + cellY, layer);
                         bool water = block.Identifier is "minecraft:water" or "minecraft:flowing_water";
                         bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
                         if (!water && !lava) {
@@ -42,7 +54,9 @@ public sealed class FluidTrait : BlockTrait {
                             continue;
                         }
                         float surface = y + SurfaceHeight(block);
-                        BlockPermutation above = chunk.GetPermutation(x & 15, y + 1, z & 15, layer);
+                        BlockPermutation above = cellY == 15
+                            ? chunk.GetPermutation(localX, y + 1, localZ, layer)
+                            : section.GetPermutationAt(column + cellY + 1, layer);
                         if (water ? above.Identifier is "minecraft:water" or "minecraft:flowing_water"
                             : above.Identifier is "minecraft:lava" or "minecraft:flowing_lava")
                             surface = y + 1;
@@ -286,7 +300,8 @@ public sealed class FluidTrait : BlockTrait {
         distances.Fill(byte.MaxValue);
         Span<byte> directions = stackalloc byte[cellCount];
         Span<byte> cells = stackalloc byte[cellCount];
-        Span<int> queue = stackalloc int[cellCount * 4];
+        cells.Clear();
+        Span<int> queue = stackalloc int[cellCount];
         int origin = radius * width + radius;
         bool hasUsefulSide = false;
         int tail = 0;
@@ -358,13 +373,12 @@ public sealed class FluidTrait : BlockTrait {
                     if ((cells[nextIndex] & 2) == 0) continue;
 
                     if (distances[nextIndex] == nextDistance) {
-                        byte addedDirections = (byte)(directions[index] & ~directions[nextIndex]);
-                        if (addedDirections == 0) continue;
-                        directions[nextIndex] |= addedDirections;
-                    } else {
-                        distances[nextIndex] = nextDistance;
-                        directions[nextIndex] = directions[index];
+                        directions[nextIndex] |= directions[index];
+                        continue;
                     }
+
+                    distances[nextIndex] = nextDistance;
+                    directions[nextIndex] = directions[index];
                     queue[tail++] = nextIndex;
                 }
             }
@@ -375,9 +389,11 @@ public sealed class FluidTrait : BlockTrait {
             int nextX = x + offsetX;
             int nextY = y + offsetY;
             int nextZ = z + offsetZ;
-            BlockPermutation? target = dimension.GetLoadedPermutation(nextX, nextY, nextZ);
             int direction = 1 << (face - 2);
-            if (!CanReceive(target, lava) || bestDistance != int.MaxValue && (bestDirections & direction) == 0) continue;
+            if (bestDistance != int.MaxValue && (bestDirections & direction) == 0) continue;
+
+            BlockPermutation? target = dimension.GetLoadedPermutation(nextX, nextY, nextZ);
+            if (!CanReceive(target, lava)) continue;
 
             if (target is not null && Fluid(target.Identifier)) {
                 if (OtherFluid(target.Identifier, lava)) {

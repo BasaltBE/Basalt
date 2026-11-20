@@ -18,8 +18,8 @@ internal sealed class SetLocalPlayerAsInitializedHandler {
         if (player.Spawned || player.Disposed) return;
         player.Spawned = true;
         player.OnSpawn();
-        PlayerSpawnEvent spawned = new(player);
-        player.Network.Server.Events.Emit(spawned);
+        var events = player.Network.Server.Events;
+        if (events.HasSubscribers<PlayerSpawnEvent>()) events.Emit(new PlayerSpawnEvent(player));
         Logger.Scoped("Network").Info($"Player {player.Username} Spawned in.");
     }
 }

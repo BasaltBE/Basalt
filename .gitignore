@@ -39,6 +39,7 @@ jspm_packages/
 web_modules/
 dist/
 build/
+!/src/BasaltBE.Tracy/Build/
 .next/
 .nuxt/
 .output/

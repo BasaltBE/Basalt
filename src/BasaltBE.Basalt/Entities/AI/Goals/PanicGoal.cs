@@ -10,8 +10,8 @@ internal sealed class PanicGoal(int priority, int order, float speed, string[]? 
 
     public override bool CanStart(Entity entity, Dimension dimension, EntityMovementTrait movement, ref EntityGoalState state, ulong tick) {
         if (tick >= entity.PanicUntil || !movement.Grounded ||
-            damageSources is { Length: > 0 } && !damageSources.Contains("all", StringComparer.Ordinal) &&
-            !damageSources.Contains(entity.PanicCause ?? string.Empty, StringComparer.Ordinal)) return false;
+            damageSources is { Length: > 0 } && Array.IndexOf(damageSources, "all") < 0 &&
+            Array.IndexOf(damageSources, entity.PanicCause ?? string.Empty) < 0) return false;
         state.Speed = Math.Clamp(movement.MovementSpeed * speed, 0, 0.3f);
         return state.Speed > 0 && SelectDestination(entity, dimension, ref state);
     }

@@ -3,6 +3,7 @@ using BasaltBE.Basalt.Entities.AI.Goals;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace BasaltBE.Basalt.Entities.AI;
 
@@ -50,25 +51,26 @@ internal static class EntityPathfinder {
             float currentDistance = DistanceSquared(current.X + 0.5f, current.Y, current.Z + 0.5f, targetX, targetY, targetZ);
             if (currentDistance < closestDistance) { closest = current; closestDistance = currentDistance; }
             if (currentDistance <= stopDistanceSquared && current != start) { closest = current; break; }
+            float currentCost = search.Costs[current];
+            bool hasParent = search.Previous.TryGetValue(current, out var parent);
             foreach ((int stepX, int stepZ) in Steps) {
+                bool diagonal = stepX != 0 && stepZ != 0;
+                float turn = hasParent && (current.X - parent.X != stepX || current.Z - parent.Z != stepZ) ? TurnCost : 0;
                 int nextX = current.X + stepX;
                 int nextZ = current.Z + stepZ;
                 if (Math.Abs(nextX - start.X) > SearchRadius || Math.Abs(nextZ - start.Z) > SearchRadius) continue;
                 for (int nextY = current.Y + 1; nextY >= current.Y - 1; nextY--) {
                     var next = (nextX, nextY, nextZ);
                     if (search.Visited.Contains(next) || !SafePosition(search, dimension, entity, nextX, nextY, nextZ)) continue;
-                    if (stepX != 0 && stepZ != 0 &&
+                    if (diagonal &&
                         (!SafePosition(search, dimension, entity, current.X + stepX, nextY, current.Z) ||
                          !SafePosition(search, dimension, entity, current.X, nextY, current.Z + stepZ)))
                         continue;
-                    float turn = search.Previous.TryGetValue(current, out var parent) &&
-                        (current.X - parent.X != stepX || current.Z - parent.Z != stepZ)
-                            ? TurnCost
-                            : 0;
-                    float cost = search.Costs[current] + (stepX != 0 && stepZ != 0 ? 1.4142f : 1) +
+                    float cost = currentCost + (diagonal ? 1.4142f : 1) +
                         Math.Abs(nextY - current.Y) * 0.5f + turn;
-                    if (search.Costs.TryGetValue(next, out float oldCost) && oldCost <= cost) break;
-                    search.Costs[next] = cost;
+                    ref float oldCost = ref CollectionsMarshal.GetValueRefOrAddDefault(search.Costs, next, out bool known);
+                    if (known && oldCost <= cost) break;
+                    oldCost = cost;
                     search.Previous[next] = current;
                     search.Open.Enqueue(next, cost + MathF.Sqrt(DistanceSquared(nextX + 0.5f, nextY, nextZ + 0.5f, targetX, targetY, targetZ)));
                     break;
@@ -99,7 +101,7 @@ internal static class EntityPathfinder {
 
         if (state.Path is null || state.Path.Length < route.Count)
             Array.Resize(ref state.Path, Math.Max(route.Count, state.Path?.Length * 2 ?? 16));
-        for (int index = 0; index < route.Count; index++) state.Path[index] = route[index];
+        route.CopyTo(state.Path);
         state.PathLength = route.Count;
     }
 
@@ -132,6 +134,7 @@ internal static class EntityPathfinder {
             float progress = (float)sample / samples;
             int x = (int)MathF.Floor(from.X + (to.X - from.X) * progress + 0.5f);
             int z = (int)MathF.Floor(from.Z + (to.Z - from.Z) * progress + 0.5f);
+            if (sample > 1 && x == previousX && z == previousZ) continue;
             if (!SafePosition(search, dimension, entity, x, from.Y, z)) return false;
             if (x != previousX && z != previousZ &&
                 (!SafePosition(search, dimension, entity, x, from.Y, previousZ) ||

@@ -80,10 +80,10 @@ internal sealed class LoginAuthenticator : IDisposable {
         MultiplayerTokenPayload claims;
         using (Profiler.Zone("Login.ParseMultiplayerToken")) {
             identityParts = ParseToken(Encoding.UTF8.GetBytes(identity.Token));
-            identityHeader = JsonSerializer.Deserialize<MultiplayerTokenHeader>(
-                identityParts.Header, LoginJson.Options);
-            claims = JsonSerializer.Deserialize<MultiplayerTokenPayload>(
-                identityParts.Payload, LoginJson.Options);
+            identityHeader = JsonSerializer.Deserialize(
+                identityParts.Header, LoginJsonContext.Default.MultiplayerTokenHeader);
+            claims = JsonSerializer.Deserialize(
+                identityParts.Payload, LoginJsonContext.Default.MultiplayerTokenPayload);
         }
         ValidateMultiplayerToken(identityParts, identityHeader, claims);
 
@@ -204,7 +204,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         using HttpResponseMessage metadataResponse = httpClient.Send(metadataRequest, cancellationToken);
         metadataResponse.EnsureSuccessStatusCode();
         using Stream metadataStream = metadataResponse.Content.ReadAsStream(cancellationToken);
-        OpenIdMetadata metadata = JsonSerializer.Deserialize<OpenIdMetadata>(metadataStream, LoginJson.Options);
+        OpenIdMetadata metadata = JsonSerializer.Deserialize(metadataStream, LoginJsonContext.Default.OpenIdMetadata);
         if (metadata.Issuer?.TrimEnd('/') != Issuer.TrimEnd('/') ||
             !Uri.TryCreate(metadata.KeysUrl, UriKind.Absolute, out Uri? keysUri) ||
             keysUri.Scheme != Uri.UriSchemeHttps || keysUri.Host != "authorization.franchise.minecraft-services.net")
@@ -214,7 +214,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         using HttpResponseMessage keysResponse = httpClient.Send(keysRequest, cancellationToken);
         keysResponse.EnsureSuccessStatusCode();
         using Stream keysStream = keysResponse.Content.ReadAsStream(cancellationToken);
-        OpenIdKeySet keySet = JsonSerializer.Deserialize<OpenIdKeySet>(keysStream, LoginJson.Options);
+        OpenIdKeySet keySet = JsonSerializer.Deserialize(keysStream, LoginJsonContext.Default.OpenIdKeySet);
         return keySet.Keys ?? [];
     }
 
@@ -231,7 +231,7 @@ internal sealed class LoginAuthenticator : IDisposable {
             Exponent = Base64Url.Decode(key.Exponent.AsSpan())
         });
         using ProfilerZone verifyZone = Profiler.Zone("Crypto.RSA.VerifyData");
-        return rsa.VerifyData(token.SigningInput, token.Signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        return rsa.VerifyData(token.SigningInput.Span, token.Signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     }
 
     private static bool VerifyEc(TokenParts token, OpenIdSigningKey key) {
@@ -243,7 +243,7 @@ internal sealed class LoginAuthenticator : IDisposable {
             Q = new ECPoint { X = x, Y = y }
         });
         using ProfilerZone verifyZone = Profiler.Zone("Crypto.ECDsa.VerifyData");
-        return ecdsa.VerifyData(token.SigningInput, token.Signature,
+        return ecdsa.VerifyData(token.SigningInput.Span, token.Signature,
             HashAlgorithmName.SHA384, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
     }
 
@@ -269,7 +269,8 @@ internal sealed class LoginAuthenticator : IDisposable {
         return key.ExportParameters(false);
     }
 
-    private static TokenParts ParseToken(ReadOnlySpan<byte> token) {
+    private static TokenParts ParseToken(ReadOnlyMemory<byte> tokenBytes) {
+        ReadOnlySpan<byte> token = tokenBytes.Span;
         int firstDot = token.IndexOf((byte)'.');
         int secondDotOffset = firstDot < 0 ? -1 : token[(firstDot + 1)..].IndexOf((byte)'.');
         int secondDot = secondDotOffset < 0 ? -1 : firstDot + secondDotOffset + 1;
@@ -279,10 +280,9 @@ internal sealed class LoginAuthenticator : IDisposable {
         byte[] header = Base64Url.Decode(token[..firstDot]);
         byte[] payload = Base64Url.Decode(token[(firstDot + 1)..secondDot]);
         byte[] signature = Base64Url.Decode(token[(secondDot + 1)..]);
-        byte[] signingInput = token[..secondDot].ToArray();
-        return new TokenParts(header, payload, signature, signingInput);
+        return new TokenParts(header, payload, signature, tokenBytes[..secondDot]);
     }
 
-    private readonly record struct TokenParts(byte[] Header, byte[] Payload, byte[] Signature, byte[] SigningInput);
+    private readonly record struct TokenParts(byte[] Header, byte[] Payload, byte[] Signature, ReadOnlyMemory<byte> SigningInput);
     private sealed record SigningKeyCache(OpenIdSigningKey[] Keys, DateTimeOffset Expires);
 }

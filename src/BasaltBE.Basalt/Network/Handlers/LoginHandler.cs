@@ -54,8 +54,7 @@ internal sealed class LoginHandler(NetworkManager network) {
 
         byte[] request = connectionRequest.ToArray();
         AuthenticationRequest work = new(this, peer, request);
-        if (ThreadPool.QueueUserWorkItem(static state => {
-            AuthenticationRequest request = (AuthenticationRequest)state!;
+        if (ThreadPool.QueueUserWorkItem(static request => {
             LoginHandler handler = request.Handler;
             AuthenticatedLogin? login = null;
             Exception? error = null;
@@ -74,7 +73,7 @@ internal sealed class LoginHandler(NetworkManager network) {
             }
 
             handler.completed.Enqueue(new LoginCompletion(request.Peer, login, error));
-        }, work))
+        }, work, preferLocal: false))
             return;
 
         pending.TryRemove(peer, out _);
@@ -84,8 +83,9 @@ internal sealed class LoginHandler(NetworkManager network) {
     }
 
     internal void ProcessCompletions(World world) {
+        if (completed.IsEmpty || !ReferenceEquals(world, network.Server.GetWorld())) return;
+
         using ProfilerZone profile = Profiler.Zone("Login.ProcessCompletions");
-        if (!ReferenceEquals(world, network.Server.GetWorld())) return;
 
         for (int processed = 0;
              processed < MaximumConcurrentAuthentications && completed.TryDequeue(out LoginCompletion completion);
@@ -153,7 +153,7 @@ internal sealed class LoginHandler(NetworkManager network) {
         try {
             network.AddPlayer(player);
             player.SendPacket(new PlayStatusPacket { Status = PlayStatus.LoginSuccess });
-            network.Server.Events.Emit(new PlayerJoinEvent(player));
+            if (network.Server.Events.HasSubscribers<PlayerJoinEvent>()) network.Server.Events.Emit(new PlayerJoinEvent(player));
             Logger.Scoped("Network").Info($"Player {player.Username} Logged in.");
         } catch {
             network.RemovePlayer(peer);

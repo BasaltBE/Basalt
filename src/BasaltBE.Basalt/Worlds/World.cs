@@ -258,7 +258,8 @@ public sealed class World : IDisposable {
         if (GameTime < long.MaxValue) GameTime++;
         Server?.Network.Login.ProcessCompletions(this);
 
-        using (Profiler.Zone("World.ProcessInbound")) {
+        if (!inbound.IsEmpty) {
+            using ProfilerZone inboundProfile = Profiler.Zone("World.ProcessInbound");
             long ingressDeadline = start + Stopwatch.Frequency / 250;
             for (int count = 0;
                  count < 256 && Stopwatch.GetTimestamp() < ingressDeadline && inbound.TryDequeue(out var entry);
@@ -279,9 +280,10 @@ public sealed class World : IDisposable {
         ChunkSendBudgetRemaining = Stopwatch.Frequency * Dimension.ChunkSendBudgetMilliseconds / 1000;
         foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.Tick();
 
-        using (Profiler.Zone("World.Autosave")) {
-            if (Server is { } server) {
-                int requested = Volatile.Read(ref AutosaveRequested);
+        if (Server is { } server) {
+            int requested = Volatile.Read(ref AutosaveRequested);
+            if (requested != autosaveRequest || autosaveRequest != Volatile.Read(ref AutosaveCompleted)) {
+                using ProfilerZone autosaveProfile = Profiler.Zone("World.Autosave");
                 if (requested != autosaveRequest) {
                     autosaveRequest = requested;
                     foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.QueueEntitySaves();

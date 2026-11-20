@@ -75,22 +75,7 @@ public sealed class BiomeStorage {
             return;
         }
 
-        int valuesPerWord = 32 / bitsPerBiome;
-        int wordCount = (CellCount + valuesPerWord - 1) / valuesPerWord;
-        uint mask = (1u << bitsPerBiome) - 1;
-        for (int wordIndex = 0; wordIndex < wordCount; wordIndex++) {
-            uint word = 0;
-            for (int valueIndex = 0; valueIndex < valuesPerWord; valueIndex++) {
-                int cellIndex = wordIndex * valuesPerWord + valueIndex;
-                if (cellIndex >= CellCount) {
-                    break;
-                }
-
-                word |= ((uint)indices![cellIndex] & mask) << (valueIndex * bitsPerBiome);
-            }
-
-            writer.WriteUInt32(word, true);
-        }
+        PaletteEncoding.WriteIndices(ref writer, indices!, bitsPerBiome);
 
         if (mode == ChunkSerializationMode.Network) {
             writer.WriteZigZag(paletteCount);
@@ -153,20 +138,6 @@ public sealed class BiomeStorage {
             return biome == 0 && !retainEmpty ? null : new BiomeStorage(biome) { Initialized = true };
         }
 
-        int paletteOffset = reader.Offset;
-        reader.Offset = wordsOffset;
-        ushort[] indices = new ushort[CellCount];
-        uint mask = (1u << bitsPerBiome) - 1;
-        int cellIndex = 0;
-        for (int i = 0; i < wordCount; i++) {
-            uint word = reader.ReadUInt32(true);
-            int count = Math.Min(valuesPerWord, CellCount - cellIndex);
-            for (int valueIndex = 0; valueIndex < count; valueIndex++, cellIndex++) {
-                indices[cellIndex] = (ushort)((word >> (valueIndex * bitsPerBiome)) & mask);
-            }
-        }
-
-        reader.Offset = paletteOffset;
         BiomeStorage storage = new();
         storage.palette = new List<int>(paletteCount);
         storage.paletteIndices = new Dictionary<int, ushort>(paletteCount);
@@ -176,18 +147,34 @@ public sealed class BiomeStorage {
             storage.paletteIndices.Add(biome, checked((ushort)i));
         }
 
+        int paletteEnd = reader.Offset;
+        reader.Offset = wordsOffset;
+        ushort[] indices = new ushort[CellCount];
         storage.indices = indices;
         storage.Initialized = true;
-        for (int i = 0; i < CellCount; i++) {
-            ushort paletteIndex = indices[i];
-            if (paletteIndex >= paletteCount) {
-                throw new InvalidDataException("Biome palette index is out of range.");
-            }
+        if (bitsPerBiome == 1) {
+            int ones = PaletteEncoding.ReadOneBitIndices(ref reader, indices);
+            storage.nonDefaultCount = (storage.palette[0] != 0 ? CellCount - ones : 0) +
+                (storage.palette[1] != 0 ? ones : 0);
+        } else {
+            int defaultIndex = storage.palette.IndexOf(0);
+            uint mask = (1u << bitsPerBiome) - 1;
+            int cellIndex = 0;
+            int defaultCount = 0;
+            for (int i = 0; i < wordCount; i++) {
+                uint word = reader.ReadUInt32(true);
+                int count = Math.Min(valuesPerWord, CellCount - cellIndex);
+                for (int valueIndex = 0; valueIndex < count; valueIndex++, cellIndex++, word >>= bitsPerBiome) {
+                    ushort paletteIndex = (ushort)(word & mask);
+                    if (paletteIndex >= paletteCount) throw new InvalidDataException("Biome palette index is out of range.");
 
-            if (storage.palette[paletteIndex] != 0) {
-                storage.nonDefaultCount++;
+                    indices[cellIndex] = paletteIndex;
+                    if (paletteIndex == defaultIndex) defaultCount++;
+                }
             }
+            storage.nonDefaultCount = CellCount - defaultCount;
         }
+        reader.Offset = paletteEnd;
 
         return storage;
     }

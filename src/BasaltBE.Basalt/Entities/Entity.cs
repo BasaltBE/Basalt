@@ -255,11 +255,20 @@ public class Entity {
     public void OnDespawn() => Dispatch(static trait => trait.OnDespawn());
     public void OnDeath() => Dispatch(static trait => trait.OnDeath());
     public void OnHurt() => Dispatch(static trait => trait.OnHurt());
-    public void OnDeath(EntityDeathEvent death) => Dispatch(trait => trait.OnDeath(death));
-    public void OnHurt(EntityHurtEvent hurt) => Dispatch(trait => trait.OnHurt(hurt));
+    public void OnDeath(EntityDeathEvent death) {
+        if (traits is null) return;
+        foreach (EntityTrait trait in traits) trait.OnDeath(death);
+    }
+
+    public void OnHurt(EntityHurtEvent hurt) {
+        if (traits is null) return;
+        foreach (EntityTrait trait in traits) trait.OnHurt(hurt);
+    }
     public void OnMove() {
-        SpawnedDimension?.World?.CheckOwnership();
-        SpawnedDimension?.EntityIndex.Update(this);
+        if (SpawnedDimension is { } dimension) {
+            dimension.World?.CheckOwnership();
+            dimension.EntityIndex.Update(this);
+        }
         Dispatch(static trait => trait.OnMove());
     }
 
@@ -288,7 +297,9 @@ public class Entity {
     public virtual void Tick() {
         using ProfilerZone profile = Profiler.Zone("Entity.Tick");
         SimulationAge++;
-        Dispatch(static trait => trait.Tick());
+        if (traits is { } currentTraits) {
+            foreach (EntityTrait trait in currentTraits) trait.Tick();
+        }
         if (this is ItemEntity item) item.TickItem();
 
         if (this is Player player) {

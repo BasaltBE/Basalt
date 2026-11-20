@@ -42,6 +42,14 @@ public sealed partial class Dimension {
         internal int Failures;
         internal bool InFlight;
         internal bool Failed;
+
+        internal bool ContainsChunkIn(Dictionary<long, long> chunks) {
+            foreach (long key in Keys) {
+                if (chunks.ContainsKey(key)) return true;
+            }
+
+            return false;
+        }
     }
 
     bool QueueChunk(int chunkX, int chunkZ, long key) {
@@ -67,11 +75,11 @@ public sealed partial class Dimension {
     }
 
     void TickStorageCompletions() {
+        if (!CompletedStorage.TryDequeue(out WorldStorageCompletion completion)) return;
+
         using ProfilerZone profile = Profiler.Zone("Dimension.TickStorageCompletions");
         int processed = 0;
-        while (processed < MaximumStorageCompletionsPerTick &&
-            CompletedStorage.TryDequeue(out WorldStorageCompletion completion)) {
-            processed++;
+        do {
             long key = GetKey(completion.Key.X, completion.Key.Z);
             switch (completion.Operation) {
                 case WorldStorageOperation.WriteEntities:
@@ -88,7 +96,7 @@ public sealed partial class Dimension {
                     World?.Storage?.ReleaseRead(completion.DataBytes - retainedBytes);
                     break;
             }
-        }
+        } while (++processed < MaximumStorageCompletionsPerTick && CompletedStorage.TryDequeue(out completion));
     }
 
     void CompleteChunkWrite(long key, WorldStorageCompletion completion) {
@@ -101,8 +109,9 @@ public sealed partial class Dimension {
         }
 
         saveRetryTicks.Remove(key);
-        if (dirtyChunks.TryGetValue(key, out long dirtyRevision) && dirtyRevision == revision) dirtyChunks.Remove(key);
-        else if (dirtyChunks.ContainsKey(key) && queuedDirtyChunks.Add(key)) dirtyQueue.Enqueue(key);
+        if (!dirtyChunks.TryGetValue(key, out long dirtyRevision)) return;
+        if (dirtyRevision == revision) dirtyChunks.Remove(key);
+        else if (queuedDirtyChunks.Add(key)) dirtyQueue.Enqueue(key);
     }
 
     void CompleteSaveGroup(WorldStorageCompletion completion) {
@@ -144,8 +153,8 @@ public sealed partial class Dimension {
         group.SnapshotKeys = null;
         group.SnapshotRevisions = null;
 
-        foreach (ChunkSaveGroup pending in saveGroups.Values.ToArray()) {
-            if (pending.InFlight || pending.Keys.Any(dirtyChunks.ContainsKey)) continue;
+        foreach (ChunkSaveGroup pending in saveGroups.Values) {
+            if (pending.InFlight || pending.ContainsChunkIn(dirtyChunks)) continue;
             RemoveSaveGroup(pending);
         }
     }
@@ -245,8 +254,9 @@ public sealed partial class Dimension {
     }
 
     void TickStorageSaves() {
+        if ((dirtyQueue.Count == 0 && saveGroups.Count == 0) || World?.Storage is not { } storage) return;
+
         using ProfilerZone profile = Profiler.Zone("Dimension.TickStorageSaves");
-        if (World?.Storage is not { } storage) return;
 
         long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ChunkStorageSaveBudgetMilliseconds / 1000;
         if (snapshotGroupId != 0 && saveGroups.TryGetValue(snapshotGroupId, out ChunkSaveGroup? activeGroup)) {
@@ -256,7 +266,7 @@ public sealed partial class Dimension {
         foreach (ChunkSaveGroup group in saveGroups.Values) {
             if (eligibleGroups >= MaximumChunkSavesPerTick || Stopwatch.GetTimestamp() >= deadline) break;
             if (group.Id == snapshotGroupId || group.InFlight || group.Failed ||
-                TickValue < group.RetryTick || group.Keys.Any(savingChunks.ContainsKey))
+                TickValue < group.RetryTick || group.ContainsChunkIn(savingChunks))
                 continue;
 
             QueueSaveGroup(storage, group, deadline);
@@ -360,7 +370,7 @@ public sealed partial class Dimension {
         bool force = false
     ) {
         if (group.InFlight || group.Failed || !force && TickValue < group.RetryTick ||
-            group.Keys.Any(savingChunks.ContainsKey) ||
+            group.ContainsChunkIn(savingChunks) ||
             snapshotGroupId != 0 && snapshotGroupId != group.Id)
             return;
 

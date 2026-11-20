@@ -171,8 +171,10 @@ public sealed class CommandRegistry(Server server) {
     }
 
     internal void Tick() {
-        using ProfilerZone profile = Profiler.Zone("Commands.Tick");
         int count = Math.Min(16, Volatile.Read(ref pendingCount));
+        if (count == 0) return;
+
+        using ProfilerZone profile = Profiler.Zone("Commands.Tick");
 
         for (int index = 0; index < count && !server.Stopping && pending.TryDequeue(out QueuedCommand request); index++) {
             ReadOnlySpan<char> text = request.Command.AsSpan().Trim();

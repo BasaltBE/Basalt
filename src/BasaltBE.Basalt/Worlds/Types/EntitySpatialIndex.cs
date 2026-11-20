@@ -58,25 +58,17 @@ internal sealed class EntitySpatialIndex {
             Remove(entity);
             return;
         }
-        int x = (int)MathF.Floor(entity.Position.X) >> 4;
-        int z = (int)MathF.Floor(entity.Position.Z) >> 4;
-        long key = ((long)x << 32) | (uint)z;
-        int cellX = (int)MathF.Floor(entity.Position.X) >> 3;
-        int cellZ = (int)MathF.Floor(entity.Position.Z) >> 3;
-        long cellKey = GetCellKey(cellX, cellZ);
+        int x = (int)MathF.Floor(entity.Position.X);
+        int z = (int)MathF.Floor(entity.Position.Z);
+        long key = GetCellKey(x >> 4, z >> 4);
+        long cellKey = GetCellKey(x >> 3, z >> 3);
         if (entity.SpatialSlot >= 0 && entity.SpatialChunk == key && entity.SpatialCell == cellKey) return;
         Remove(entity);
-        if (!chunks.TryGetValue(key, out List<Entity>? bucket)) {
-            bucket = [];
-            chunks.Add(key, bucket);
-        }
+        List<Entity> bucket = CollectionsMarshal.GetValueRefOrAddDefault(chunks, key, out _) ??= [];
         entity.SpatialChunk = key;
         entity.SpatialSlot = bucket.Count;
         bucket.Add(entity);
-        if (!cells.TryGetValue(cellKey, out List<Entity>? cell)) {
-            cell = [];
-            cells.Add(cellKey, cell);
-        }
+        List<Entity> cell = CollectionsMarshal.GetValueRefOrAddDefault(cells, cellKey, out _) ??= [];
         entity.SpatialCell = cellKey;
         entity.SpatialCellSlot = cell.Count;
         cell.Add(entity);
@@ -88,6 +80,8 @@ internal sealed class EntitySpatialIndex {
 
     internal void Collect(HashSet<long> loadedChunks, List<Entity> destination) {
         destination.Clear();
+        if (chunks.Count == 0) return;
+
         foreach (long key in loadedChunks) {
             if (chunks.TryGetValue(key, out List<Entity>? bucket)) destination.AddRange(bucket);
         }

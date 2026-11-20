@@ -323,6 +323,7 @@ public sealed partial class Dimension : IDisposable {
         chunk.Dimension = this;
         chunks[key] = chunk;
         chunkCount++;
+        Redstone.ChunkAdded(chunkX, chunkZ);
         return chunk;
     }
 
@@ -444,11 +445,13 @@ public sealed partial class Dimension : IDisposable {
     }
 
     public int DrainGeneratedChunks() {
-        using ProfilerZone profile = Profiler.Zone("Dimension.DrainGeneratedChunks");
         World?.CheckOwnership();
+        if (!completed.TryDequeue(out ChunkGenerationResult result)) return 0;
+
+        using ProfilerZone profile = Profiler.Zone("Dimension.DrainGeneratedChunks");
         int committed = 0;
         Exception? error = null;
-        while (completed.TryDequeue(out ChunkGenerationResult result)) {
+        do {
             pendingRequestCount--;
             generationService.ReleaseRequest();
             if (result.Error is not null) {
@@ -472,7 +475,7 @@ public sealed partial class Dimension : IDisposable {
                     chunks.Remove(result.Key);
                 }
             }
-        }
+        } while (completed.TryDequeue(out result));
 
         if (error is not null) {
             throw new InvalidOperationException("Chunk generation failed.", error);
@@ -536,6 +539,8 @@ public sealed partial class Dimension : IDisposable {
         }
 
         BlockPermutation previous = chunk.GetPermutation(x & 15, y, z & 15, layer);
+        if (previous == permutation) return true;
+
         BlockActor? removedActor = null;
         if (layer == 0 && previous.Identifier != permutation.Identifier) {
             bool sameDevice =
@@ -549,7 +554,7 @@ public sealed partial class Dimension : IDisposable {
         }
         chunk.SetPermutation(x & 15, y, z & 15, permutation, layer);
         if (removedActor is not null) RemoveBlockActor(x, y, z);
-        if (layer == 0 && previous != permutation) Redstone.BlockChanged(this, x, y, z, previous, permutation);
+        if (layer == 0) Redstone.BlockChanged(this, x, y, z, previous, permutation);
         return true;
     }
 
@@ -713,7 +718,7 @@ public sealed partial class Dimension : IDisposable {
 
     void ChangeSimulation(long key, int change) {
         int previous = simulationReferences.GetValueOrDefault(key);
-        int count = simulationReferences.GetValueOrDefault(key) + change;
+        int count = previous + change;
 
         if (count == 0) {
             simulationReferences.Remove(key);
@@ -766,7 +771,9 @@ public sealed partial class Dimension : IDisposable {
         LoadEntities();
         DrainGeneratedChunks();
 
-        using (Profiler.Zone("Dimension.UpdateSimulationAreas")) {
+        ReadOnlySpan<Player> areaPlayers = GetPlayers();
+        if (playerAreas.Count != 0 || !areaPlayers.IsEmpty) {
+            using ProfilerZone zone = Profiler.Zone("Dimension.UpdateSimulationAreas");
             foreach ((Player player, var area) in playerAreas) {
                 if (!player.Spawned || player.Disposed || player.SpawnedDimension != this) expiredAreas.Add(player);
             }
@@ -777,7 +784,7 @@ public sealed partial class Dimension : IDisposable {
             }
             expiredAreas.Clear();
 
-            foreach (Player player in GetPlayers()) {
+            foreach (Player player in areaPlayers) {
                 if (!player.Spawned || player.Disposed) continue;
 
                 var current = (
@@ -790,7 +797,10 @@ public sealed partial class Dimension : IDisposable {
             }
         }
 
-        using (Profiler.Zone("Dimension.ScheduledBlockUpdates")) {
+        if (scheduledChunkHeads.Count != 0 || queuedFluidChunks.Count != 0 ||
+            overdueScheduledChunks != 0 || oldestScheduledTickOverdue != 0 ||
+            scheduledChunks.Count != 0 && TickValue % 20 == 0) {
+            using ProfilerZone zone = Profiler.Zone("Dimension.ScheduledBlockUpdates");
             int updatesProcessed = 0;
             dispatchedScheduledChunks.Clear();
             while (updatesProcessed < ScheduledUpdateLimit &&
@@ -830,16 +840,31 @@ public sealed partial class Dimension : IDisposable {
                 if (state.Ticks.Count > 0) QueueScheduledChunk(head.Key, state);
             }
 
-            FlushFluidBlockUpdates();
+            if (queuedFluidChunks.Count != 0) FlushFluidBlockUpdates();
 
             foreach ((long key, ScheduledChunk state) in dispatchedScheduledChunks) {
                 if (chunks.TryGetValue(key, out Chunk? chunk) && chunk is not null) {
                     if (chunk.PendingTicks is { } pending && state.CanceledRecords is { Count: > 0 } consumedRecords &&
                         pending.Get<ListTag>("tickList") is { } pendingTicks) {
-                        for (int index = pendingTicks.Value.Count - 1; index >= 0; index--)
-                            if (pendingTicks.Value[index] is CompoundTag compound && consumedRecords.Contains(compound))
-                                pendingTicks.Value.RemoveAt(index);
-                        if (pending.Tags.Count == 2 && pendingTicks.Value.Count == 0) chunk.PendingTicks = null;
+                        List<Tag> records = pendingTicks.Value;
+                        if (consumedRecords.Count == 1) {
+                            for (int index = records.Count - 1; index >= 0; index--)
+                                if (records[index] is CompoundTag compound && consumedRecords.Contains(compound))
+                                    records.RemoveAt(index);
+                        } else {
+                            Span<Tag> entries = CollectionsMarshal.AsSpan(records);
+                            int remaining = 0;
+                            for (int index = 0; index < entries.Length; index++) {
+                                Tag record = entries[index];
+                                if (record is CompoundTag compound && consumedRecords.Contains(compound)) continue;
+                                if (remaining != index) entries[remaining] = record;
+                                remaining++;
+                            }
+
+                            if (remaining != records.Count) records.RemoveRange(remaining, records.Count - remaining);
+                        }
+
+                        if (pending.Tags.Count == 2 && records.Count == 0) chunk.PendingTicks = null;
                     }
 
                     chunk.MarkDirty();
@@ -868,9 +893,12 @@ public sealed partial class Dimension : IDisposable {
             }
         }
 
-        using (Profiler.Zone("Dimension.SimulateChunks")) {
+        if (simulatedChunks.Count != 0) {
+            using ProfilerZone zone = Profiler.Zone("Dimension.SimulateChunks");
             EntityIndex.Collect(simulatedChunks, simulation);
             var server = World?.Server;
+            int minimumSubChunkY = MinimumY >> 4;
+            int maximumSubChunkY = MaximumY >> 4;
             foreach (long key in simulatedChunks) {
                 if (!chunks.TryGetValue(key, out Chunk? chunk) || chunk is null) {
                     Request((int)(key >> 32), (int)key);
@@ -885,9 +913,11 @@ public sealed partial class Dimension : IDisposable {
                     }
                 }
 
+                if (chunk.RandomTickingSubChunks == 0) continue;
+
                 int chunkX = (int)(key >> 32);
                 int chunkZ = (int)key;
-                for (int subChunkY = MinimumY >> 4; subChunkY <= MaximumY >> 4; subChunkY++) {
+                for (int subChunkY = minimumSubChunkY; subChunkY <= maximumSubChunkY; subChunkY++) {
                     if (chunk.GetSubChunk(subChunkY) is not { RandomTicking: true }) continue;
 
                     for (int tick = 0; tick < 3; tick++) {
@@ -929,52 +959,51 @@ public sealed partial class Dimension : IDisposable {
 
         ReadOnlySpan<Player> currentPlayers = GetPlayers();
         int startPlayer = currentPlayers.IsEmpty ? 0 : nextPlayerTick % currentPlayers.Length;
-        using (Profiler.Zone("Dimension.TickPlayers")) {
-            if (!currentPlayers.IsEmpty) {
-                for (int offset = 0; offset < currentPlayers.Length; offset++) {
-                    Player player = currentPlayers[(startPlayer + offset) % currentPlayers.Length];
-                    if (player.Disposed) continue;
+        if (!currentPlayers.IsEmpty) {
+            using ProfilerZone zone = Profiler.Zone("Dimension.TickPlayers");
+            for (int offset = 0; offset < currentPlayers.Length; offset++) {
+                Player player = currentPlayers[(startPlayer + offset) % currentPlayers.Length];
+                if (player.Disposed) continue;
 
-                    try {
-                        player.Tick();
-                        EntityIndex.Update(player);
-                    } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
-                        player.Network.RemovePlayer(player.Peer);
-                    }
+                try {
+                    player.Tick();
+                    EntityIndex.Update(player);
+                } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
+                    player.Network.RemovePlayer(player.Peer);
                 }
-
-                nextPlayerTick = (startPlayer + 1) % currentPlayers.Length;
             }
+
+            nextPlayerTick = (startPlayer + 1) % currentPlayers.Length;
         }
 
         Redstone.Update(this);
 
-        using (Profiler.Zone("Dimension.SendChunks")) {
-            if (!currentPlayers.IsEmpty) {
-                bool sentChunk;
-                do {
-                    sentChunk = false;
-                    for (int offset = 0; offset < currentPlayers.Length; offset++) {
-                        long budgetRemaining = World?.ChunkSendBudgetRemaining ?? ChunkSendBudgetRemaining;
-                        if (budgetRemaining <= 0) break;
+        if (!currentPlayers.IsEmpty) {
+            using ProfilerZone zone = Profiler.Zone("Dimension.SendChunks");
+            bool sentChunk;
+            do {
+                sentChunk = false;
+                for (int offset = 0; offset < currentPlayers.Length; offset++) {
+                    long budgetRemaining = World?.ChunkSendBudgetRemaining ?? ChunkSendBudgetRemaining;
+                    if (budgetRemaining <= 0) break;
 
-                        Player player = currentPlayers[(startPlayer + offset) % currentPlayers.Length];
-                        if (player.Disposed) continue;
+                    Player player = currentPlayers[(startPlayer + offset) % currentPlayers.Length];
+                    if (player.Disposed) continue;
 
-                        try {
-                            if (player.GetTrait<PlayerChunkRenderingTrait>()?.SendReadyChunk() == true) sentChunk = true;
-                        } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
-                            player.Network.RemovePlayer(player.Peer);
-                        }
+                    try {
+                        if (player.GetTrait<PlayerChunkRenderingTrait>()?.SendReadyChunk() == true) sentChunk = true;
+                    } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
+                        player.Network.RemovePlayer(player.Peer);
                     }
-                } while (sentChunk && (World?.ChunkSendBudgetRemaining ?? ChunkSendBudgetRemaining) > 0);
-            }
+                }
+            } while (sentChunk && (World?.ChunkSendBudgetRemaining ?? ChunkSendBudgetRemaining) > 0);
         }
 
         TickStorageSaves();
         SaveEntities();
 
-        using (Profiler.Zone("Dimension.FlushPlayerPackets")) {
+        if (!currentPlayers.IsEmpty) {
+            using ProfilerZone zone = Profiler.Zone("Dimension.FlushPlayerPackets");
             foreach (Player player in currentPlayers) {
                 if (player.Disposed) continue;
 

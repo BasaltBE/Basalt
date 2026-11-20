@@ -305,8 +305,9 @@ public static class BlockPalette {
     }
 
     internal static void OnScheduledUpdate(Dimension dimension, int x, int y, int z, BlockPermutation scheduled) {
-        BlockPermutation current = dimension.GetPermutation(x, y, z);
         if (!TraitsByIdentifier.TryGetValue(scheduled.Identifier, out BlockTrait[]? traits)) return;
+
+        BlockPermutation current = dimension.GetPermutation(x, y, z);
 
         for (int index = 0; index < traits.Length; index++) {
             traits[index].OnScheduledUpdate(dimension, x, y, z, current, scheduled);
@@ -362,30 +363,30 @@ public static class BlockPalette {
     }
 
     public static BlockPermutation? Find(string identifier, BlockState state, string name, object value) {
-        if (!ByState.TryGetValue((identifier, StateHash(state, name, value)), out BlockPermutation[]? permutations)) return null;
+        if (!ByState.TryGetValue((identifier, StateHash(state, name, value, out int count)), out BlockPermutation[]? permutations)) return null;
 
         foreach (BlockPermutation permutation in permutations) {
-            if (StateMatches(permutation.State, state, name, value)) return permutation;
+            if (StateMatches(permutation.State, state, name, value, count)) return permutation;
         }
 
         return null;
     }
 
     public static BlockPermutation? Find(string identifier, BlockState state, string name, int value) {
-        if (!ByState.TryGetValue((identifier, StateHash(state, name, value)), out BlockPermutation[]? permutations)) return null;
+        if (!ByState.TryGetValue((identifier, StateHash(state, name, value, out int count)), out BlockPermutation[]? permutations)) return null;
 
         foreach (BlockPermutation permutation in permutations) {
-            if (StateMatches(permutation.State, state, name, value)) return permutation;
+            if (StateMatches(permutation.State, state, name, value, count)) return permutation;
         }
 
         return null;
     }
 
     public static BlockPermutation? Find(string identifier, BlockState state, BlockState changes) {
-        if (!ByState.TryGetValue((identifier, StateHash(state, changes)), out BlockPermutation[]? permutations)) return null;
+        if (!ByState.TryGetValue((identifier, StateHash(state, changes, out int count)), out BlockPermutation[]? permutations)) return null;
 
         foreach (BlockPermutation permutation in permutations) {
-            if (StateMatches(permutation.State, state, changes)) return permutation;
+            if (StateMatches(permutation.State, state, changes, count)) return permutation;
         }
 
         return null;
@@ -547,9 +548,10 @@ public static class BlockPalette {
         return hash;
     }
 
-    static int StateHash(BlockState state, string name, object value) {
+    static int StateHash(BlockState state, string name, object value, out int count) {
         bool containsName = state.Values.ContainsKey(name);
-        int hash = containsName ? state.Values.Count : state.Values.Count + 1;
+        count = containsName ? state.Values.Count : state.Values.Count + 1;
+        int hash = count;
         foreach ((string stateName, object stateValue) in state.Values) {
             object valueToHash = stateName == name ? value : stateValue;
             hash = unchecked(hash + HashCode.Combine(StringComparer.Ordinal.GetHashCode(stateName), valueToHash?.GetHashCode() ?? 0));
@@ -560,9 +562,10 @@ public static class BlockPalette {
         return hash;
     }
 
-    static int StateHash(BlockState state, string name, int value) {
+    static int StateHash(BlockState state, string name, int value, out int count) {
         bool containsName = state.Values.ContainsKey(name);
-        int hash = containsName ? state.Values.Count : state.Values.Count + 1;
+        count = containsName ? state.Values.Count : state.Values.Count + 1;
+        int hash = count;
         foreach ((string stateName, object stateValue) in state.Values) {
             int valueHash = stateName == name ? value : stateValue?.GetHashCode() ?? 0;
             hash = unchecked(hash + HashCode.Combine(StringComparer.Ordinal.GetHashCode(stateName), valueHash));
@@ -571,23 +574,20 @@ public static class BlockPalette {
         return hash;
     }
 
-    static int StateHash(BlockState state, BlockState changes) {
-        int count = state.Values.Count;
-        foreach (string name in changes.Values.Keys) {
-            if (!state.Values.ContainsKey(name)) count++;
-        }
-
-        int hash = count;
+    static int StateHash(BlockState state, BlockState changes, out int count) {
+        count = state.Values.Count;
+        int hash = 0;
         foreach ((string name, object value) in state.Values) {
             object valueToHash = changes.Values.TryGetValue(name, out object? changedValue) ? changedValue : value;
             hash = unchecked(hash + HashCode.Combine(StringComparer.Ordinal.GetHashCode(name), valueToHash?.GetHashCode() ?? 0));
         }
         foreach ((string name, object value) in changes.Values) {
-            if (!state.Values.ContainsKey(name))
-                hash = unchecked(hash + HashCode.Combine(StringComparer.Ordinal.GetHashCode(name), value?.GetHashCode() ?? 0));
+            if (state.Values.ContainsKey(name)) continue;
+            count++;
+            hash = unchecked(hash + HashCode.Combine(StringComparer.Ordinal.GetHashCode(name), value?.GetHashCode() ?? 0));
         }
 
-        return hash;
+        return unchecked(hash + count);
     }
 
     static bool StateMatches(BlockState candidate, BlockState expected) {
@@ -600,8 +600,7 @@ public static class BlockPalette {
         return true;
     }
 
-    static bool StateMatches(BlockState candidate, BlockState state, string name, object value) {
-        int expectedCount = state.Values.Count + (state.Values.ContainsKey(name) ? 0 : 1);
+    static bool StateMatches(BlockState candidate, BlockState state, string name, object value, int expectedCount) {
         if (candidate.Values.Count != expectedCount) return false;
 
         foreach ((string candidateName, object candidateValue) in candidate.Values) {
@@ -615,8 +614,7 @@ public static class BlockPalette {
         return true;
     }
 
-    static bool StateMatches(BlockState candidate, BlockState state, string name, int value) {
-        int expectedCount = state.Values.Count + (state.Values.ContainsKey(name) ? 0 : 1);
+    static bool StateMatches(BlockState candidate, BlockState state, string name, int value, int expectedCount) {
         if (candidate.Values.Count != expectedCount) return false;
 
         foreach ((string candidateName, object candidateValue) in candidate.Values) {
@@ -630,11 +628,7 @@ public static class BlockPalette {
         return true;
     }
 
-    static bool StateMatches(BlockState candidate, BlockState state, BlockState changes) {
-        int expectedCount = state.Values.Count;
-        foreach (string name in changes.Values.Keys) {
-            if (!state.Values.ContainsKey(name)) expectedCount++;
-        }
+    static bool StateMatches(BlockState candidate, BlockState state, BlockState changes, int expectedCount) {
         if (candidate.Values.Count != expectedCount) return false;
 
         foreach ((string candidateName, object candidateValue) in candidate.Values) {
