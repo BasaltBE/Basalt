@@ -9,7 +9,7 @@ public sealed class FeatureContext {
     public readonly Dimension Dimension;
     public readonly Random Random;
     readonly int capacity;
-    internal readonly Dictionary<(int X, int Y, int Z), BlockPermutation> Blocks = [];
+    internal readonly Dictionary<(int X, int Y, int Z, int Layer), BlockPermutation> Blocks = [];
     internal bool Invalid;
     internal Dictionary<(int X, int Y, int Z), CompoundTag>? BlockActors;
     internal List<Entity>? Entities;
@@ -33,23 +33,24 @@ public sealed class FeatureContext {
         this.capacity = capacity;
     }
 
-    public BlockPermutation GetBlock(int x, int y, int z) => Blocks.GetValueOrDefault((x, y, z)) ?? Dimension.GetPermutation(x, y, z);
+    public BlockPermutation GetBlock(int x, int y, int z) =>
+        Blocks.GetValueOrDefault((x, y, z, 0)) ?? Dimension.GetPermutation(x, y, z);
 
     public void SetBlockNbt(int x, int y, int z, CompoundTag data) {
         ArgumentNullException.ThrowIfNull(data);
-        if (!Blocks.ContainsKey((x, y, z))) throw new InvalidOperationException("Add the block before its block actor data.");
+        if (!Blocks.ContainsKey((x, y, z, 0))) throw new InvalidOperationException("Add the block before its block actor data.");
         BlockActors ??= [];
         BlockActors[(x, y, z)] = data;
     }
 
-    public bool SetBlock(int x, int y, int z, BlockPermutation permutation) {
+    public bool SetBlock(int x, int y, int z, BlockPermutation permutation, int layer = 0) {
         ArgumentNullException.ThrowIfNull(permutation);
-        if (y < Dimension.MinimumY || y > Dimension.MaximumY ||
-            Blocks.Count >= capacity && !Blocks.ContainsKey((x, y, z))) {
+        if ((uint)layer > 1 || y < Dimension.MinimumY || y > Dimension.MaximumY ||
+            Blocks.Count >= capacity && !Blocks.ContainsKey((x, y, z, layer))) {
             Invalid = true;
             return false;
         }
-        Blocks[(x, y, z)] = permutation;
+        Blocks[(x, y, z, layer)] = permutation;
         return true;
     }
 }

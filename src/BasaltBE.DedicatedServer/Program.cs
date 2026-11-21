@@ -19,6 +19,7 @@ using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Providers;
 using BasaltBE.Basalt.Worlds.Types;
 using BasaltBE.Basalt.Worlds.Ticking;
+using BasaltBE.Basalt.Worlds.Structures;
 using BasaltBE.Logging;
 using BasaltBE.Plugins;
 using BasaltBE.Logging.Enums;
@@ -179,7 +180,6 @@ internal static class Program {
             server.Commands.Register(new SetWorldSpawnCommand());
             server.Commands.Register(new FillCommand());
             server.Commands.Register(new FeatureCommand(server.Features));
-            server.Commands.Register(new StructureCommand(server.Structures.Values));
 
             string[] operators = args.Where(argument => argument.StartsWith("--operator=", StringComparison.Ordinal))
                 .Select(argument => argument[11..]).ToArray();
@@ -209,6 +209,11 @@ internal static class Program {
 
             PluginManager plugins = new(server) { CompileSource = args.Contains("--roslyn", StringComparer.OrdinalIgnoreCase) };
             plugins.LoadAll(startup.Token);
+
+            string structuresDirectory = Path.Combine(Environment.CurrentDirectory, "structures");
+            int loadedStructures = StructureFileLoader.LoadDirectory(server.Structures, structuresDirectory);
+            if (loadedStructures > 0) Log.Info($"Loaded {loadedStructures} structures.");
+            server.Commands.Register(new StructureCommand(server.Structures.Values));
 
             World? world = server.Worlds.FirstOrDefault(world =>
                 string.Equals(world.Identifier, properties.DefaultWorldName, StringComparison.OrdinalIgnoreCase)

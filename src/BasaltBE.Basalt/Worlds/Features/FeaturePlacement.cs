@@ -13,7 +13,7 @@ namespace BasaltBE.Basalt.Worlds.Features;
 
 internal sealed class FeaturePlacement(FeatureRegistry registry, Dimension dimension, Random random, int maximumBlocks = 4096) {
     const int MaximumDepth = 32;
-    readonly Dictionary<(int X, int Y, int Z), BlockPermutation> changed = [];
+    readonly Dictionary<(int X, int Y, int Z, int Layer), BlockPermutation> changed = [];
     int placed;
     public bool Completed;
     Dictionary<(int X, int Y, int Z), CompoundTag>? blockActors;
@@ -21,11 +21,28 @@ internal sealed class FeaturePlacement(FeatureRegistry registry, Dimension dimen
     public int Place(Feature feature, int x, int y, int z) {
         Completed = Place(feature, x, y, z, 0);
         if (changed.Count < 64) {
-            foreach (((int blockX, int blockY, int blockZ), BlockPermutation permutation) in changed)
-                dimension.BroadcastBlockUpdate(blockX, blockY, blockZ, permutation);
+            foreach (((int blockX, int blockY, int blockZ, int layer), BlockPermutation permutation) in changed) {
+                if (layer == 0) dimension.BroadcastBlockUpdate(blockX, blockY, blockZ, permutation);
+                else dimension.Broadcast(new UpdateBlockPacket {
+                    Position = new BlockPos { X = blockX, Y = blockY, Z = blockZ },
+                    BlockRuntimeId = unchecked((uint)permutation.Hash),
+                    Flags = UpdateBlockFlags.Neighbors | UpdateBlockFlags.Network,
+                    Layer = (uint)layer
+                }, blockX >> 4, blockZ >> 4);
+            }
         } else {
             Dictionary<(int X, int Y, int Z), List<UpdateSubChunkNetworkBlockInfo>> updates = [];
-            foreach (((int blockX, int blockY, int blockZ), BlockPermutation permutation) in changed) {
+            foreach (((int blockX, int blockY, int blockZ, int layer), BlockPermutation permutation) in changed) {
+                if (layer == 1) {
+                    dimension.Broadcast(new UpdateBlockPacket {
+                        Position = new BlockPos { X = blockX, Y = blockY, Z = blockZ },
+                        BlockRuntimeId = unchecked((uint)permutation.Hash),
+                        Flags = UpdateBlockFlags.Neighbors | UpdateBlockFlags.Network,
+                        Layer = 1
+                    }, blockX >> 4, blockZ >> 4);
+                    continue;
+                }
+
                 (int, int, int) key = (blockX >> 4, blockY >> 4, blockZ >> 4);
                 if (!updates.TryGetValue(key, out List<UpdateSubChunkNetworkBlockInfo>? entries)) {
                     entries = [];
@@ -53,7 +70,7 @@ internal sealed class FeaturePlacement(FeatureRegistry registry, Dimension dimen
             }
         }
         HashSet<(int X, int Y, int Z)> neighbors = [];
-        foreach ((int blockX, int blockY, int blockZ) in changed.Keys) {
+        foreach ((int blockX, int blockY, int blockZ, _) in changed.Keys) {
             neighbors.Add((blockX + 1, blockY, blockZ));
             neighbors.Add((blockX - 1, blockY, blockZ));
             neighbors.Add((blockX, blockY + 1, blockZ));
@@ -72,18 +89,18 @@ internal sealed class FeaturePlacement(FeatureRegistry registry, Dimension dimen
             FeatureContext context = new(dimension, random, maximumBlocks - placed);
             if (!feature.Generate(context, x, y, z) || context.Invalid) return false;
 
-            foreach ((int blockX, int blockY, int blockZ) in context.Blocks.Keys) {
+            foreach ((int blockX, int blockY, int blockZ, _) in context.Blocks.Keys) {
                 Chunk? chunk = dimension.GetChunk(blockX >> 4, blockZ >> 4);
                 if (chunk is not null && dimension.GetBlockActor(chunk, blockX & 15, blockY, blockZ & 15) is { } actor && !actor.CanRemove())
                     return false;
             }
 
             bool success = true;
-            foreach (((int blockX, int blockY, int blockZ), BlockPermutation permutation) in context.Blocks) {
-                if (dimension.GetPermutation(blockX, blockY, blockZ) == permutation ||
-                    !dimension.SetPermutation(blockX, blockY, blockZ, permutation))
+            foreach (((int blockX, int blockY, int blockZ, int layer), BlockPermutation permutation) in context.Blocks) {
+                if (dimension.GetPermutation(blockX, blockY, blockZ, layer) == permutation ||
+                    !dimension.SetPermutation(blockX, blockY, blockZ, permutation, layer))
                     continue;
-                changed[(blockX, blockY, blockZ)] = permutation;
+                changed[(blockX, blockY, blockZ, layer)] = permutation;
                 placed++;
                 success = true;
             }
@@ -95,8 +112,8 @@ internal sealed class FeaturePlacement(FeatureRegistry registry, Dimension dimen
                     chunk.SetBlockNbt(actorX & 15, actorY, actorZ & 15, data);
                     dimension.GetBlockActor(chunk, actorX & 15, actorY, actorZ & 15);
                     blockActors[(actorX, actorY, actorZ)] = data;
-                    if (!changed.ContainsKey((actorX, actorY, actorZ))) {
-                        changed[(actorX, actorY, actorZ)] = dimension.GetPermutation(actorX, actorY, actorZ);
+                    if (!changed.ContainsKey((actorX, actorY, actorZ, 0))) {
+                        changed[(actorX, actorY, actorZ, 0)] = dimension.GetPermutation(actorX, actorY, actorZ);
                         placed++;
                     }
                     success = true;
@@ -192,7 +209,7 @@ internal sealed class FeaturePlacement(FeatureRegistry registry, Dimension dimen
         foreach (((int blockX, int blockY, int blockZ), TreePlacement.BlockPlacement block) in blocks) {
             if (dimension.GetPermutation(blockX, blockY, blockZ) == block.Permutation) continue;
             dimension.SetPermutation(blockX, blockY, blockZ, block.Permutation);
-            changed[(blockX, blockY, blockZ)] = block.Permutation;
+            changed[(blockX, blockY, blockZ, 0)] = block.Permutation;
             placed++;
         }
 
@@ -209,7 +226,7 @@ internal sealed class FeaturePlacement(FeatureRegistry registry, Dimension dimen
         if (current == permutation || !BlockPalette.Replaceable(current)) return false;
         if (!dimension.SetPermutation(x, y, z, permutation)) return false;
 
-        changed[(x, y, z)] = permutation;
+        changed[(x, y, z, 0)] = permutation;
         placed++;
         return true;
     }
