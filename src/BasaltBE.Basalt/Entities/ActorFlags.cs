@@ -25,6 +25,7 @@ public sealed class ActorFlags {
     private UInt128 value;
     short? airSupply;
     short maximumAirSupply;
+    float? scale;
     internal float? CollisionWidth;
     internal float CollisionHeight;
     public bool Dirty;
@@ -44,6 +45,11 @@ public sealed class ActorFlags {
         Dirty |= airSupply != supply || maximumAirSupply != maximum;
         airSupply = supply;
         maximumAirSupply = maximum;
+    }
+
+    internal void SetScale(float value) {
+        Dirty |= scale != value;
+        scale = value;
     }
 
     public bool Get(ActorFlag flag) {
@@ -74,8 +80,8 @@ public sealed class ActorFlags {
     }
 
     internal ActorDataItem[] CreateSnapshot() {
-        int length = airSupply.HasValue ? 5 : 3;
-        ActorDataItem[] data = new ActorDataItem[length + (CollisionWidth.HasValue ? 2 : 0)];
+        int baseLength = (airSupply.HasValue ? 5 : 3) + (CollisionWidth.HasValue ? 2 : 0);
+        ActorDataItem[] data = new ActorDataItem[baseLength + (scale.HasValue ? 1 : 0)];
         data[0] = new() { Id = (uint)ActorDataId.Reserved0, Type = DataItemType.Int64, Value = unchecked((long)(ulong)value) };
         data[1] = new() { Id = (uint)ActorDataId.AlwaysShowNameTag, Type = DataItemType.Byte, Value = (sbyte)(Get(ActorFlag.AlwaysShowName) ? 1 : 0) };
         data[2] = new() { Id = (uint)ActorDataId.Reserved092, Type = DataItemType.Int64, Value = unchecked((long)(ulong)(value >> 64)) };
@@ -84,9 +90,12 @@ public sealed class ActorFlags {
             data[4] = new() { Id = (uint)ActorDataId.MaxAirSupply, Type = DataItemType.Short, Value = maximumAirSupply };
         }
         if (CollisionWidth is float width) {
-            data[length] = new() { Id = (uint)ActorDataId.BoundingBoxWidth, Type = DataItemType.Float, Value = width };
-            data[length + 1] = new() { Id = (uint)ActorDataId.BoundingBoxHeight, Type = DataItemType.Float, Value = CollisionHeight };
+            int collisionIndex = airSupply.HasValue ? 5 : 3;
+            data[collisionIndex] = new() { Id = (uint)ActorDataId.BoundingBoxWidth, Type = DataItemType.Float, Value = width };
+            data[collisionIndex + 1] = new() { Id = (uint)ActorDataId.BoundingBoxHeight, Type = DataItemType.Float, Value = CollisionHeight };
         }
+        if (scale is float entityScale)
+            data[^1] = new() { Id = (uint)ActorDataId.Scale, Type = DataItemType.Float, Value = entityScale };
 
         return data;
     }

@@ -112,7 +112,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
 
     public override void Tick() {
         using ProfilerZone profile = Profiler.Zone("EntityMovement.Tick");
-        if (Entity is Player || ProjectileControlled || Entity.Dead ||
+        if (Entity is Player || ProjectileControlled || Entity.Dead || Entity.Flags.Get(ActorFlag.Riding) ||
             Entity.SpawnedDimension is not Dimension dimension)
             return;
 

@@ -40,6 +40,7 @@ public class Entity {
     internal bool SpatialDirty;
     public bool Dead;
     public bool Invulnerable;
+    internal float Scale = 1;
     public float CollisionWidth = 0.6f;
     public float CollisionHeight = 1.8f;
     Vector3 fluidPosition;
@@ -50,6 +51,8 @@ public class Entity {
     FluidContact fluidContact;
     Chunk? fluidChunk;
     long fluidRevision;
+    float adultCollisionWidth;
+    float adultCollisionHeight;
 
     public Entity(EntityType? type = null, float headOffset = 0) {
         if (!float.IsFinite(headOffset) || headOffset < 0) throw new ArgumentOutOfRangeException(nameof(headOffset));
@@ -62,6 +65,8 @@ public class Entity {
                 CollisionHeight = (float)height;
         }
         if (this is ItemEntity || type?.Identifier == "minecraft:xp_orb") CollisionWidth = CollisionHeight = 0.25f;
+        adultCollisionWidth = CollisionWidth;
+        adultCollisionHeight = CollisionHeight;
         if (this is not Player) {
             Flags.CollisionWidth = CollisionWidth;
             Flags.CollisionHeight = CollisionHeight;
@@ -86,6 +91,7 @@ public class Entity {
     internal CompoundTag? StorageTag;
     internal Dimension? StorageOwner;
     internal long? StorageId;
+    internal long? RidingVehicleStorageId;
 
     public long UniqueId = Interlocked.Increment(ref nextUniqueId);
     public ulong RuntimeId = checked((ulong)Interlocked.Increment(ref nextRuntimeId));
@@ -290,8 +296,14 @@ public class Entity {
     }
 
     public void OnUseItemOnEntity(ItemStack? item, Entity target, Vec3 hitPosition) {
+        if (traits is { } currentTraits)
+            foreach (EntityTrait trait in currentTraits) trait.OnUseItemOnEntity(item, target, hitPosition);
+        target.OnItemUsedOnEntity(this, item, hitPosition);
+    }
+
+    void OnItemUsedOnEntity(Entity user, ItemStack? item, Vec3 hitPosition) {
         if (traits is null) return;
-        foreach (EntityTrait trait in traits) trait.OnUseItemOnEntity(item, target, hitPosition);
+        foreach (EntityTrait trait in traits) trait.OnItemUsedOnEntity(user, item, hitPosition);
     }
 
     public virtual void Tick() {
@@ -327,6 +339,19 @@ public class Entity {
 
     public void SetFlag(ActorFlag flag, bool enabled) {
         Flags.Set(flag, enabled);
+        if (flag == ActorFlag.Baby) SetScale(enabled ? 0.5f : 1);
+    }
+
+    internal void SetScale(float scale) {
+        if (!float.IsFinite(scale) || scale <= 0) throw new ArgumentOutOfRangeException(nameof(scale));
+        if (Scale == scale) return;
+
+        Scale = scale;
+        CollisionWidth = adultCollisionWidth * scale;
+        CollisionHeight = adultCollisionHeight * scale;
+        Flags.CollisionWidth = adultCollisionWidth;
+        Flags.CollisionHeight = adultCollisionHeight;
+        Flags.SetScale(scale);
     }
 
     public virtual void Read(CompoundTag entityTag) {

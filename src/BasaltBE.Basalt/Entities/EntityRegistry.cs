@@ -66,6 +66,8 @@ public sealed class EntityRegistry {
         }
 
         tag.Add("HeadOffset", new FloatTag { Value = entity.HeadOffset });
+        if (entity.GetTrait<EntityRidingTrait>() is { Vehicle.StorageId: long vehicleId })
+            tag.Add("RidingVehicle", new LongTag { Value = vehicleId });
         return tag;
     }
 
@@ -123,7 +125,9 @@ public sealed class EntityRegistry {
 
         if (!float.IsFinite(entity.HeadRotation)) throw new InvalidDataException("Entity head rotation is invalid.");
         entity.Invulnerable = tag.Get<ByteTag>("Invulnerable") is { Value: not 0 };
+        entity.RidingVehicleStorageId = tag.Get<LongTag>("RidingVehicle")?.Value;
         entity.Flags.Read(tag);
+        if (entity.Flags.Get(BasaltBE.Basalt.Entities.Enums.ActorFlag.Baby)) entity.SetScale(0.5f);
         entity.Read(tag);
 
         if (motion is not null && entity.GetTrait<EntityMovementTrait>() is { } movement) {

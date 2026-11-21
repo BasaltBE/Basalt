@@ -80,6 +80,8 @@ internal static class Program {
             EntityPalette.RegisterTrait<EntityArmorTrait>();
             EntityPalette.RegisterTrait<PlayerToolTrait>();
             EntityPalette.RegisterAiTraits();
+            EntityPalette.RegisterTrait<RideableTrait>();
+            EntityPalette.RegisterTrait<FarmAnimalTrait>();
             EntityPalette.RegisterTrait<EntityMovementTrait>();
             EntityPalette.RegisterTrait<ProjectileTrait>();
             EntityPalette.RegisterTrait<PrimedTntTrait>();

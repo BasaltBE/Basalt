@@ -1,6 +1,7 @@
 using BasaltBE.Basalt.Profiling;
 using System.Diagnostics;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Providers.Types;
 using BasaltBE.Logging;
 using BasaltBE.Nbt;
@@ -12,6 +13,7 @@ namespace BasaltBE.Basalt.Worlds.Dimensions;
 public sealed partial class Dimension {
     static readonly EntityRegistry EntityStorage = new();
     readonly Dictionary<long, EntitySave> entitySaves = [];
+    readonly Dictionary<long, Entity> pendingRiders = [];
     readonly Queue<long> entitySaveQueue = new();
     readonly Queue<EntityLoad> entityLoads = new();
     readonly HashSet<string> unavailableEntities = new(StringComparer.Ordinal);
@@ -74,6 +76,7 @@ public sealed partial class Dimension {
                 if (entity.GetTrait<BasaltBE.Basalt.Entities.Traits.EntityHealthTrait>() is { Current: <= 0 }) entity.Dead = true;
                 entitySaves.Add(record.Id, new EntitySave(entity) { StoredChunk = key });
                 AddEntity(entity);
+                RestoreRiding(entity);
             } catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or ArgumentException or OverflowException or IndexOutOfRangeException or FormatException) {
                 Logger.Scoped("Storage").Warn($"Could not load actor {record.Id} in {Identifier}: {error.Message}");
             } finally {
@@ -82,6 +85,20 @@ public sealed partial class Dimension {
                 if (batch.Index == batch.Records.Length) entityLoads.Dequeue();
             }
         }
+    }
+
+    void RestoreRiding(Entity entity) {
+        if (entity.RidingVehicleStorageId is long vehicleId) {
+            if (entitySaves.TryGetValue(vehicleId, out EntitySave? vehicle)) AttachRider(entity, vehicle.Entity);
+            else pendingRiders[vehicleId] = entity;
+        }
+
+        if (entity.StorageId is long storageId && pendingRiders.Remove(storageId, out Entity? rider))
+            AttachRider(rider, entity);
+    }
+
+    static void AttachRider(Entity rider, Entity vehicle) {
+        vehicle.GetTrait<RideableTrait>()?.AttachRider(rider);
     }
 
     void SaveEntities(bool flush = false) {

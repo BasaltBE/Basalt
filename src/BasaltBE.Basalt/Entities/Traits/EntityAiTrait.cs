@@ -1,4 +1,5 @@
 using BasaltBE.Basalt.Entities.AI;
+using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Worlds.Dimensions;
 
@@ -19,8 +20,8 @@ public sealed class EntityAiTrait : EntityTrait {
     public override void OnSpawn() => selector.Reset(Entity, Entity.RuntimeId, Entity.SimulationAge, movement);
 
     public override void Tick() {
-        if (Entity.Dead || Entity.SpawnedDimension is not Dimension dimension ||
-            movement is null)
+        if (Entity.Dead || Entity.Flags.Get(ActorFlag.NoAi) ||
+            Entity.SpawnedDimension is not Dimension dimension || movement is null)
             return;
 
         selector.Tick(Entity, dimension, Entity.SimulationAge, movement);

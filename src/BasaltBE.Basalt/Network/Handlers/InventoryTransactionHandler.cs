@@ -198,14 +198,8 @@ internal sealed class InventoryTransactionHandler {
                         return;
                     }
 
-                    float targetWidth = target.Type?.PropertiesPayload?.Components.CollisionBox?.Width is double width &&
-                        double.IsFinite(width) && width > 0 && width <= float.MaxValue
-                            ? (float)width
-                            : 0.6f;
-                    float targetHeight = target.Type?.PropertiesPayload?.Components.CollisionBox?.Height is double height &&
-                        double.IsFinite(height) && height > 0 && height <= float.MaxValue
-                            ? (float)height
-                            : 1.8f;
+                    float targetWidth = target.CollisionWidth;
+                    float targetHeight = target.GetCollisionHeight();
                     float eyeX = player.Position.X;
                     float eyeY = player.Position.Y + player.HeadOffset;
                     float eyeZ = player.Position.Z;

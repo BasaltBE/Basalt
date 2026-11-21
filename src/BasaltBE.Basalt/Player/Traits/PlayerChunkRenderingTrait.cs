@@ -220,8 +220,11 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                                 FallingBlockEntity fallingBlock => [.. entity.Flags.CreateSnapshot(), fallingBlock.CreateBlockVariant()],
                                 _ when entity.GetTrait<ExperienceOrbTrait>() is { } experienceOrb =>
                                     [.. entity.Flags.CreateSnapshot(), experienceOrb.CreateExperienceValue()],
+                                _ when entity.GetTrait<EntityRidingTrait>() is { } riding =>
+                                    [.. entity.Flags.CreateSnapshot(), riding.CreateSeatPositionData()],
                                 _ => entity.Flags.CreateSnapshot()
-                            }
+                            },
+                        Links = []
                     });
                     if (projectile is not null && entity.GetTrait<EntityMovementTrait>() is { } projectileMovement) {
                         if (spawnPosition is { } initialPosition) {
@@ -329,6 +332,24 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
             }
             state.Seen = renderPass;
             if (movementPackets.Count >= MovementPacketsPerBatch) FlushMovementPackets();
+        }
+
+        foreach (Entity entity in entities) {
+            if (entity.GetTrait<EntityRidingTrait>() is not { } riding ||
+                !renderedEntities.TryGetValue(entity.RuntimeId, out EntityRenderState? riderState) ||
+                riderState.RidingLinkSent || !renderedEntities.ContainsKey(riding.Vehicle.RuntimeId))
+                continue;
+
+            send(new SetActorLinkPacket {
+                Link = new ActorLink {
+                    TargetA = riding.Vehicle.UniqueId,
+                    TargetB = entity.UniqueId,
+                    Type = ActorLinkType.Riding,
+                    Immediate = true
+                }
+            });
+            send(riding.CreatePositionUpdate());
+            riderState.RidingLinkSent = true;
         }
 
         FlushMovementPackets();

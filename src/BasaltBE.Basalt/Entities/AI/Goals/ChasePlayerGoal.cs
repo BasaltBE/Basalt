@@ -229,13 +229,13 @@ internal sealed class ChasePlayerGoal(
     }
 
     bool MatchesTarget(Entity candidate) {
-        if (candidate is Player { GameType: GameType.Creative or GameType.Spectator }) return false;
         if (temptingItems is { Length: > 0 }) {
             if (candidate is not Player player || player.GetTrait<PlayerInventoryTrait>() is not { } inventory ||
                 inventory.Inventory.GetItem(inventory.SelectedSlot) is not { } held ||
                 Array.IndexOf(temptingItems, held.Type.Identifier) < 0) return false;
             if (targets is null || targets.Length == 0) return true;
         }
+        if (candidate is Player { GameType: GameType.Creative or GameType.Spectator }) return false;
         if (targets is null || targets.Length == 0) return candidate is Player;
         foreach (EntityTypeFilter target in targets) {
             if (target.Filters is null || MatchFilter(candidate, target.Filters)) return true;

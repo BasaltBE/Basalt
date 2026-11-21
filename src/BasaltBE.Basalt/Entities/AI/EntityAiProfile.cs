@@ -91,12 +91,21 @@ internal sealed class EntityAiProfile {
             float range = tempt.WithinRadius is double radius && double.IsFinite(radius) && radius > 0
                 ? (float)Math.Min(radius, 64)
                 : 10;
+            string[] items = new string[tempt.Items.Length];
+            for (int index = 0; index < items.Length; index++) {
+                string item = tempt.Items[index];
+                items[index] = item switch {
+                    "carrotOnAStick" => "minecraft:carrot_on_a_stick",
+                    _ when item.Contains(':') => item,
+                    _ => $"minecraft:{item}"
+                };
+            }
             goals.Add(new ChasePlayerGoal(
                 ValidPriority(tempt.Priority, 4),
                 order++,
                 null,
                 0,
-                tempt.Items,
+                items,
                 range,
                 speed
             ));

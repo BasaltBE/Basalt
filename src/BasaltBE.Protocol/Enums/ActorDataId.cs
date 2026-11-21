@@ -6,10 +6,12 @@ public enum ActorDataId : uint
     Variant = 2,
     AirSupply = 7,
     Value = 15,
+    Scale = 38,
     MaxAirSupply = 42,
     BoundingBoxWidth = 53,
     BoundingBoxHeight = 54,
     FuseTime = 55,
+    RiderSeatPosition = 56,
     AlwaysShowNameTag = 81,
     Reserved092 = 92
 }

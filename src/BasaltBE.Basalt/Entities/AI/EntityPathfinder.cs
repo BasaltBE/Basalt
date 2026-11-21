@@ -24,7 +24,8 @@ internal static class EntityPathfinder {
         float targetY,
         float targetZ,
         float stopDistanceSquared,
-        ref EntityGoalState state
+        ref EntityGoalState state,
+        bool allowDirect = true
     ) {
         using ProfilerZone profile = Profiler.Zone("EntityPathfinder.FindPath");
         SearchWorkspace search = currentSearch ??= new SearchWorkspace();
@@ -32,7 +33,7 @@ internal static class EntityPathfinder {
 
         (int X, int Y, int Z) start = ((int)MathF.Floor(entity.Position.X), (int)MathF.Floor(entity.Position.Y), (int)MathF.Floor(entity.Position.Z));
         state.DirectPath = false;
-        if (MathF.Abs(targetY - start.Y) < 0.5f) {
+        if (allowDirect && MathF.Abs(targetY - start.Y) < 0.5f) {
             (int X, int Y, int Z) target = ((int)MathF.Floor(targetX), start.Y, (int)MathF.Floor(targetZ));
             if (ClearSameLevelRoute(search, dimension, entity, start, target)) {
                 state.PathLength = 0;
