@@ -97,6 +97,7 @@ public sealed class NetworkManager : IDisposable {
         Events.Subscribe(PacketEvents.MobEquipment, new MobEquipmentHandler().Handle);
         Events.Subscribe(PacketEvents.Animate, new AnimateHandler().Handle);
         Events.Subscribe(PacketEvents.Text, new TextHandler().Handle);
+        Events.Subscribe(PacketEvents.ModalFormResponse, new ModalFormResponseHandler().Handle);
         Events.Subscribe(PacketEvents.CommandRequest, new CommandRequestHandler().Handle);
         Events.Subscribe(PacketEvents.ItemStackRequest, new ItemStackRequestHandler().Handle);
         Events.Subscribe(PacketEvents.PlayerAuthInput, new PlayerAuthInputHandler().Handle);

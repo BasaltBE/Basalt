@@ -5,6 +5,7 @@ using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Network;
+using BasaltBE.Basalt.UI.Forms;
 
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Dimensions;
@@ -66,12 +67,17 @@ public sealed class Player : Entity, IDisposable {
     internal readonly HashSet<Guid> RequestedResourcePacks = [];
 
     public bool Disposed;
+    readonly FormManager forms;
 
     public void SendPacket(DataPacket packet, bool reliable = true, bool immediate = false) =>
         Network.SendPacket(this, packet, reliable, immediate);
 
     public void SendPacket(ReadOnlySpan<DataPacket> packets, bool reliable = true, bool immediate = false) =>
         Network.SendPacket(this, packets, reliable, immediate);
+
+    public uint ShowForm(Form form) => forms.Show(form);
+
+    internal void HandleFormResponse(ModalFormResponsePacket packet) => forms.Handle(packet);
 
     public Player(
         NetworkManager network,
@@ -86,6 +92,7 @@ public sealed class Player : Entity, IDisposable {
         byte[] skin
     ) : base(EntityPalette.Find("minecraft:player"), 1.62f) {
         Network = network;
+        forms = new FormManager(this);
         World = world;
         Dimension = dimension;
         Peer = peer;
@@ -329,6 +336,7 @@ public sealed class Player : Entity, IDisposable {
         lock (Sync) {
             if (Disposed) return;
             Disposed = true;
+            forms.Clear();
         }
     }
 }
