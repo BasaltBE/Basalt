@@ -230,6 +230,7 @@ public sealed class CommandRegistry(Server server) {
             completed(result);
             return;
         }
+        if (result.SuppressOutput) return;
 
         Player player = request.Executor.Player!;
 
