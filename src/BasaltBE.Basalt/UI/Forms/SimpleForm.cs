@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using BasaltBE.Basalt.Entities;
 
 namespace BasaltBE.Basalt.UI.Forms;
@@ -26,11 +25,11 @@ public sealed class SimpleForm(string title, string content = "") : Form(title) 
         return this;
     }
 
-    public override string Serialize() => JsonSerializer.Serialize(new SimpleFormData {
-        Type = "form",
-        Title = Title,
-        Content = Content,
-        Buttons = [.. buttons.Select(button => new SimpleFormButton { Text = button.Text })]
+    public override string Serialize() => JsonSerializer.Serialize(new {
+        type = "form",
+        title = Title,
+        content = Content,
+        buttons = buttons.Select(button => new { text = button.Text }).ToArray()
     });
 
     internal override void HandleResponse(Player player, JsonElement response) {
@@ -39,16 +38,5 @@ public sealed class SimpleForm(string title, string content = "") : Form(title) 
             throw new InvalidDataException("Simple form response is invalid.");
         buttons[index].Callback(player);
         submitted?.Invoke(player, index);
-    }
-
-    sealed class SimpleFormData {
-        [JsonPropertyName("type")] public string Type = string.Empty;
-        [JsonPropertyName("title")] public string Title = string.Empty;
-        [JsonPropertyName("content")] public string Content = string.Empty;
-        [JsonPropertyName("buttons")] public SimpleFormButton[] Buttons = [];
-    }
-
-    sealed class SimpleFormButton {
-        [JsonPropertyName("text")] public string Text = string.Empty;
     }
 }

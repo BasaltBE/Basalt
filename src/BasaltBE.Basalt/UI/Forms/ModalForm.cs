@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using BasaltBE.Basalt.Entities;
 
 namespace BasaltBE.Basalt.UI.Forms;
@@ -36,12 +35,12 @@ public sealed class ModalForm(string title, string content) : Form(title) {
         return this;
     }
 
-    public override string Serialize() => JsonSerializer.Serialize(new ModalFormData {
-        Type = "modal",
-        Title = Title,
-        Content = Content,
-        Button1 = button1,
-        Button2 = button2
+    public override string Serialize() => JsonSerializer.Serialize(new {
+        type = "modal",
+        title = Title,
+        content = Content,
+        button1,
+        button2
     });
 
     internal override void HandleResponse(Player player, JsonElement response) {
@@ -49,13 +48,5 @@ public sealed class ModalForm(string title, string content) : Form(title) {
             throw new InvalidDataException("Modal form response is invalid.");
         if (button == 0) accepted?.Invoke(player);
         else rejected?.Invoke(player);
-    }
-
-    sealed class ModalFormData {
-        [JsonPropertyName("type")] public string Type = string.Empty;
-        [JsonPropertyName("title")] public string Title = string.Empty;
-        [JsonPropertyName("content")] public string Content = string.Empty;
-        [JsonPropertyName("button1")] public string Button1 = string.Empty;
-        [JsonPropertyName("button2")] public string Button2 = string.Empty;
     }
 }

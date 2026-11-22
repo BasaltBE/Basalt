@@ -26,6 +26,13 @@ public sealed class CustomForm(string title) : Form(title) {
         return AddField(new FormField("dropdown", text, key, options: [.. options], defaultValue: defaultIndex));
     }
 
+    public CustomForm AddStepSlider(string text, string key, string[] options, int defaultIndex = 0) {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.Length == 0 || defaultIndex < 0 || defaultIndex >= options.Length)
+            throw new ArgumentOutOfRangeException(nameof(defaultIndex), "Step slider options or default index are invalid.");
+        return AddField(new FormField("step_slider", text, key, options: [.. options], defaultValue: defaultIndex));
+    }
+
     public CustomForm AddInput(string text, string key, string placeholder = "", string defaultValue = "") =>
         AddField(new FormField("input", text, key, placeholder: placeholder, defaultValue: defaultValue));
 
@@ -61,7 +68,7 @@ public sealed class CustomForm(string title) : Form(title) {
                 "toggle" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
                 "slider" when value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int slider) &&
                     slider >= field.Min && slider <= field.Max && (slider - field.Min) % field.Step == 0 => slider,
-                "dropdown" when value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int option) &&
+                ("dropdown" or "step_slider") when value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int option) &&
                     option >= 0 && option < field.Options!.Length => field.Options[option],
                 "input" when value.ValueKind == JsonValueKind.String && value.GetString() is { Length: <= 4096 } input => input,
                 _ => throw new InvalidDataException($"Custom form response for '{field.Key}' is invalid.")
@@ -117,6 +124,10 @@ public sealed class CustomForm(string title) : Form(title) {
                     break;
                 case "dropdown":
                     json["options"] = Options;
+                    json["default"] = DefaultValue ?? 0;
+                    break;
+                case "step_slider":
+                    json["steps"] = Options;
                     json["default"] = DefaultValue ?? 0;
                     break;
                 case "input":

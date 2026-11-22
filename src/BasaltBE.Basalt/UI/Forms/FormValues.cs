@@ -4,6 +4,7 @@ public sealed class FormValues(Dictionary<string, object> values) {
     public bool GetToggle(string key) => Get<bool>(key);
     public int GetSlider(string key) => Get<int>(key);
     public string GetDropdown(string key) => Get<string>(key);
+    public string GetStepSlider(string key) => Get<string>(key);
     public string GetInput(string key) => Get<string>(key);
 
     T Get<T>(string key) {
