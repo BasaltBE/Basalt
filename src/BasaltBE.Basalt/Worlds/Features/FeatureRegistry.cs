@@ -73,6 +73,13 @@ public sealed class FeatureRegistry {
         return new FeaturePlacement(this, dimension, random).Place(feature, x, y, z);
     }
 
+    public int Place(Feature feature, Dimension dimension, int x, int y, int z, int maximumBlocks) {
+        ArgumentNullException.ThrowIfNull(feature);
+        ArgumentNullException.ThrowIfNull(dimension);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBlocks);
+        return new FeaturePlacement(this, dimension, Random.Shared, maximumBlocks).Place(feature, x, y, z);
+    }
+
     public void Register(Feature feature) {
         if (frozen) throw new InvalidOperationException("Feature registrations are closed after the server starts.");
         ArgumentNullException.ThrowIfNull(feature);
