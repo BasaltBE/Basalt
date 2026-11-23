@@ -842,8 +842,25 @@ internal sealed class InventoryTransactionHandler {
             return false;
         }
 
+        if (player.Network.Server.Events.HasSubscribers<PlayerPlaceBlockEvent>()) {
+            PlayerPlaceBlockEvent placing = new(player, new BlockPos { X = x, Y = y, Z = z }, permutation, item);
+            player.Network.Server.Events.Emit(placing);
+            if (player.Disposed) return false;
+            if (placing.IsCanceled()) {
+                RepairPlacement(player, use);
+                if (BlockPalette.IsDoor(permutation.Identifier)) {
+                    for (uint layer = 0; layer < 2; layer++)
+                        SendBlockUpdate(player, x, y + 1, z, layer, broadcast: false);
+                }
+                inventory.Inventory.UpdateSlot(use.Slot);
+                return false;
+            }
+        }
+
         player.Dimension.SetPermutation(x, y, z, permutation);
         BlockPalette.OnPlaced(permutation.Identifier, player.Dimension, x, y, z);
+        if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>())
+            player.Network.Server.Events.Emit(new PlayerItemUseEvent(player, item, PlayerItemUseAction.UseOnBlock, 0));
         BlockPalette.OnNeighborUpdate(player.Dimension, x, y, z);
         Logger.Scoped("Network").Debug($"Player {player.Username} placed {permutation.Identifier} at ({x}, {y}, {z}) in {player.Dimension.Identifier}.");
         try {

@@ -452,12 +452,25 @@ internal sealed class PlayerAuthInputHandler {
         int z = position.Z;
         Chunk chunk = player.Dimension.GetChunk(x >> 4, z >> 4)!;
         BlockActor? actor = player.Dimension.GetBlockActor(chunk, x & 15, y, z & 15);
-        ItemStack? actorDrop = null;
-        if (actor is not null) {
-            if (!actor.CanRemove()) {
+        if (actor is not null && !actor.CanRemove()) {
+            SendBlockUpdate(player, x, y, z);
+            return false;
+        }
+
+        if (player.Network.Server.Events.HasSubscribers<PlayerBreakBlockEvent>()) {
+            PlayerBreakBlockEvent breaking = new(player, new BlockPos { X = x, Y = y, Z = z }, block, tool);
+            player.Network.Server.Events.Emit(breaking);
+            if (player.Disposed) return false;
+            if (breaking.IsCanceled()) {
                 SendBlockUpdate(player, x, y, z);
+                if (BlockPalette.IsDoor(block.Identifier))
+                    SendBlockUpdate(player, x, y + (upperDoor ? -1 : 1), z);
                 return false;
             }
+        }
+
+        ItemStack? actorDrop = null;
+        if (actor is not null) {
             actor.OnBreak(player);
             if (dropItems || actor.DropsInCreative) actorDrop = actor.CreateDrop();
         }
