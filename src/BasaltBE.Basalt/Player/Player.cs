@@ -6,6 +6,7 @@ using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.UI.Forms;
+using BasaltBE.Basalt.UI.Scoreboards;
 
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Dimensions;
@@ -69,6 +70,7 @@ public sealed class Player : Entity, IDisposable {
     public bool Disposed;
     internal bool TransferPendingInput;
     readonly FormManager forms;
+    private Scoreboard?[]? scoreboards;
 
     public void SendPacket(DataPacket packet, bool reliable = true, bool immediate = false) =>
         Network.SendPacket(this, packet, reliable, immediate);
@@ -77,6 +79,44 @@ public sealed class Player : Entity, IDisposable {
         Network.SendPacket(this, packets, reliable, immediate);
 
     public uint ShowForm(Form form) => forms.Show(form);
+
+    public Scoreboard? GetScoreboard(ScoreboardType type) {
+        World.CheckOwnership();
+        if (!Enum.IsDefined(type)) throw new ArgumentOutOfRangeException(nameof(type));
+
+        return scoreboards?[(int)type];
+    }
+
+    public void SetScoreboard(Scoreboard board) {
+        ArgumentNullException.ThrowIfNull(board);
+        World.CheckOwnership();
+        ObjectDisposedException.ThrowIf(Disposed, this);
+        if (board.Player != this) throw new ArgumentException("Scoreboard belongs to another player.", nameof(board));
+
+        int slot = (int)board.Type;
+        scoreboards ??= new Scoreboard?[3];
+        if (scoreboards[slot] == board) return;
+
+        scoreboards[slot]?.Detach();
+        scoreboards[slot] = board;
+        if (Spawned) board.Update();
+    }
+
+    public bool RemoveScoreboard(ScoreboardType type) {
+        Scoreboard? board = GetScoreboard(type);
+        if (board is null) return false;
+
+        board.Detach();
+        scoreboards![(int)type] = null;
+        return true;
+    }
+
+    public override void Tick() {
+        base.Tick();
+        if (!Spawned || Disposed || scoreboards is null) return;
+
+        foreach (Scoreboard? board in scoreboards) board?.Update();
+    }
 
     internal void HandleFormResponse(ModalFormResponsePacket packet) => forms.Handle(packet);
 

@@ -9,7 +9,8 @@ public abstract class ScorePacketEntry : DataType {
     public abstract ScorePacketEntryAction Action { get; }
 
     public static ScorePacketEntry ReadEntry(ref BinaryReader reader) {
-        ScorePacketEntryAction action = Enum.Parse<ScorePacketEntryAction>(reader.ReadVarString(), true);
+        uint discriminator = reader.ReadVarUInt();
+        ScorePacketEntryAction action = (ScorePacketEntryAction)discriminator;
         ScorePacketEntry entry = action switch {
             ScorePacketEntryAction.Remove => new RemoveScoreEntry(),
             ScorePacketEntryAction.ChangePlayer => new ChangePlayerScoreEntry(),
@@ -17,11 +18,15 @@ public abstract class ScorePacketEntry : DataType {
             ScorePacketEntryAction.ChangeFakePlayer => new ChangeFakePlayerScoreEntry(),
             _ => throw new InvalidDataException($"Unknown score packet entry action {(uint)action}.")
         };
+        if (!string.Equals(reader.ReadVarString(), action.ToString(), StringComparison.Ordinal))
+            throw new InvalidDataException($"Score packet entry action does not match discriminator {discriminator}.");
+
         entry.Read(ref reader);
         return entry;
     }
 
     public void WriteEntry(ref BinaryWriter writer) {
+        writer.WriteVarUInt((uint)Action);
         writer.WriteVarString(Action.ToString());
         Write(ref writer);
     }
