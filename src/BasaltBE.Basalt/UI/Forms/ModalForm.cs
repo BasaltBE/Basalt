@@ -44,9 +44,10 @@ public sealed class ModalForm(string title, string content) : Form(title) {
     });
 
     internal override void HandleResponse(Player player, JsonElement response) {
-        if (response.ValueKind != JsonValueKind.Number || !response.TryGetInt32(out int button) || button is < 0 or > 1)
+        if (response.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw new InvalidDataException("Modal form response is invalid.");
-        if (button == 0) accepted?.Invoke(player);
+
+        if (response.GetBoolean()) accepted?.Invoke(player);
         else rejected?.Invoke(player);
     }
 }

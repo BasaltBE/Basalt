@@ -67,6 +67,7 @@ public sealed class Player : Entity, IDisposable {
     internal readonly HashSet<Guid> RequestedResourcePacks = [];
 
     public bool Disposed;
+    internal bool TransferPendingInput;
     readonly FormManager forms;
 
     public void SendPacket(DataPacket packet, bool reliable = true, bool immediate = false) =>
@@ -303,10 +304,11 @@ public sealed class Player : Entity, IDisposable {
 
         targetWorld.AddPlayer(this);
         OnSpawn();
+        GetTrait<EntityHealthTrait>()?.GrantFallDamageGrace();
         OnMove();
+        TransferPendingInput = true;
 
-        if (sourceDimension.RuntimeId != dimension.RuntimeId)
-        {
+        if (sourceDimension.RuntimeId != dimension.RuntimeId) {
             SendPacket(new ChangeDimensionPacket
             {
                 DimensionId = dimension.RuntimeId,

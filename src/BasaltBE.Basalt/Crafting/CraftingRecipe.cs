@@ -5,6 +5,8 @@ using BasaltBE.Protocol.Types;
 namespace BasaltBE.Basalt.Crafting;
 
 internal sealed class CraftingRecipe(
+    string recipeId,
+    int recipeNetId,
     string tag,
     int width,
     int height,
@@ -14,6 +16,8 @@ internal sealed class CraftingRecipe(
     uint resultMetadata,
     bool assumeSymmetry
 ) {
+    internal readonly string RecipeId = recipeId;
+    internal readonly int RecipeNetId = recipeNetId;
     internal readonly string Tag = tag;
     internal readonly int Width = width;
     internal readonly int Height = height;

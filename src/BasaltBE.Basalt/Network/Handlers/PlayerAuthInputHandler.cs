@@ -63,6 +63,36 @@ internal sealed class PlayerAuthInputHandler {
         movement.InputTick = packet.ClientTick.Tick;
         if (packet.InputMode is >= InputMode.Mouse and < InputMode.Count) player.InputMode = packet.InputMode;
 
+        if (player.TransferPendingInput) {
+            float transferDeltaX = packet.Position.X - player.Position.X;
+            float transferDeltaY = packet.Position.Y - player.HeadOffset - player.Position.Y;
+            float transferDeltaZ = packet.Position.Z - player.Position.Z;
+            if (transferDeltaX * transferDeltaX + transferDeltaY * transferDeltaY + transferDeltaZ * transferDeltaZ > 4) {
+                player.GetTrait<EntityHealthTrait>()?.ResetFallDamage();
+
+                CorrectPlayerMovePredictionPacket correction = movementCorrection ?? new();
+                movementCorrection = null;
+                try {
+                    correction.PredictionType = RewindType.Player;
+                    correction.Position.X = player.Position.X;
+                    correction.Position.Y = player.Position.Y + player.HeadOffset;
+                    correction.Position.Z = player.Position.Z;
+                    correction.PositionDelta.X = 0;
+                    correction.PositionDelta.Y = 0;
+                    correction.PositionDelta.Z = 0;
+                    correction.Tick = packet.ClientTick.Tick;
+                    correction.OnGround = false;
+                    player.SendPacket(correction);
+                } finally {
+                    movementCorrection ??= correction;
+                }
+                return;
+            }
+
+            player.TransferPendingInput = false;
+            player.GetTrait<EntityHealthTrait>()?.ResetFallDamage();
+        }
+
         PlayerInventoryTrait? playerInventory = player.GetTrait<PlayerInventoryTrait>();
         if (inputs[(int)PlayerAuthInputData.PerformItemInteraction] && packet.ItemUseTransaction is { } interaction) {
             playerInventory?.QueueTransaction(

@@ -27,12 +27,14 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     private const ulong AttackCooldownTicks = 10;
     private const ulong DeathAnimationTicks = 20;
     private const ulong SuffocationDamageInterval = 10;
+    private const ulong FallDamageGraceTicks = 40;
     private const float SafeFallDistance = 3;
     private const float PositionEpsilon = 0.001f;
     private ulong? lastAttackTick;
     private float previousY;
     private float highestY;
     private bool falling;
+    private ulong fallDamageGraceUntil;
     int fireTicks;
     int fireContactTicks;
     ulong? fireSource;
@@ -245,6 +247,11 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
 
     public override void OnMove() {
         if (Entity is not Player player || player.Dead || Entity.GetFluidContact().WaterDepth > 0) {
+            ResetFallDamage();
+            return;
+        }
+
+        if (Entity.SimulationAge < fallDamageGraceUntil) {
             ResetFallDamage();
             return;
         }
@@ -519,5 +526,10 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         highestY = previousY;
         FallDistance = 0;
         falling = false;
+    }
+
+    internal void GrantFallDamageGrace() {
+        fallDamageGraceUntil = Entity.SimulationAge + FallDamageGraceTicks;
+        ResetFallDamage();
     }
 }

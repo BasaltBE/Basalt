@@ -93,6 +93,8 @@ internal static class CraftingPalette {
                 if (!valid) continue;
 
                 recipeMap.Add(recipeNetId, new CraftingRecipe(
+                    identifier,
+                    recipeNetId,
                     tag,
                     width,
                     rows.Length,
@@ -134,6 +136,8 @@ internal static class CraftingPalette {
             if (shapelessIngredients.Count == 0) continue;
 
             recipeMap.Add(recipeNetId, new CraftingRecipe(
+                identifier,
+                recipeNetId,
                 tag,
                 0,
                 0,
