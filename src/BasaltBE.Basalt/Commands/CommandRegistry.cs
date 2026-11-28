@@ -119,20 +119,28 @@ public sealed class CommandRegistry(Server server) {
     }
 
     internal void Prepare() {
-        Catalog = new CommandCatalog(definitions);
-        publicCatalog = new CommandCatalog(definitions.Where(command => command.Permission.Length == 0));
+        Catalog = new CommandCatalog(server.Network, definitions);
+        publicCatalog = new CommandCatalog(server.Network, definitions.Where(command => command.Permission.Length == 0));
     }
 
     internal CommandCatalog GetCatalog(PlayerPermissions permissions) {
         if (permissions.Contains("basalt.operator")) return Catalog;
 
-        List<Command> visible = [];
+        HashSet<Command>? restricted = null;
+        int visibleCount = 0;
         foreach (Command command in definitions) {
-            if (permissions.Allows(command.Permission)) visible.Add(command);
+            if (command.Permission.Length == 0) {
+                visibleCount++;
+            } else if (permissions.Allows(command.Permission)) {
+                (restricted ??= []).Add(command);
+                visibleCount++;
+            }
         }
-        if (visible.Count == definitions.Count) return Catalog;
-        if (visible.Count == publicCatalog.Packet.Commands.Length) return publicCatalog;
-        return new CommandCatalog(visible);
+
+        if (visibleCount == definitions.Count) return Catalog;
+        if (restricted is null) return publicCatalog;
+        return new CommandCatalog(server.Network, definitions.Where(command =>
+            command.Permission.Length == 0 || restricted.Contains(command)));
     }
 
     internal bool Enqueue(Player player, string command, CommandOriginData origin) {
@@ -195,6 +203,7 @@ public sealed class CommandRegistry(Server server) {
             if (request.Completed is null && request.Executor.Player is { } queuedPlayer)
                 Interlocked.Decrement(ref queuedPlayer.PendingCommands);
 
+            long started = Stopwatch.GetTimestamp();
             CommandResult result;
 
             try {
@@ -214,6 +223,9 @@ public sealed class CommandRegistry(Server server) {
             }
 
             SendOutput(request, result);
+            double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (admitted && command is not null && elapsed >= 50)
+                Logger.Scoped("Commands").Warn(FormattableString.Invariant($"Slow command {command.Name} ({elapsed:F3} ms)."));
         }
     }
 

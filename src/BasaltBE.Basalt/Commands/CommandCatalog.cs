@@ -1,17 +1,15 @@
-using Basalt.Binary;
+using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.Commands.Enums;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
-using BinaryWriter = Basalt.Binary.BinaryWriter;
 
 namespace BasaltBE.Basalt.Commands;
 
 internal sealed class CommandCatalog {
-    public readonly AvailableCommandsPacket Packet;
     public readonly byte[] Payload;
 
-    public CommandCatalog(IEnumerable<Command> definitions) {
+    public CommandCatalog(NetworkManager network, IEnumerable<Command> definitions) {
         List<string> values = [];
         Dictionary<string, uint> valueIndexes = new(StringComparer.Ordinal);
         List<AvailableCommandsEnumData> enums = [];
@@ -53,17 +51,12 @@ internal sealed class CommandCatalog {
             });
         }
 
-        Packet = new AvailableCommandsPacket {
+        Payload = network.PreparePacket(new AvailableCommandsPacket {
             EnumValues = values.ToArray(),
             Enums = enums.ToArray(),
             SoftEnums = softEnums.ToArray(),
             Commands = commands.ToArray()
-        };
-
-        using BinaryStream stream = BinaryStream.Rent(1024 * 1024);
-        BinaryWriter writer = stream.GetWriter();
-        Packet.Serialize(ref writer);
-        Payload = stream.Buffer.Span[..stream.Offset].ToArray();
+        });
 
         uint GetParseSymbol(CommandEnum parser) {
             if (symbols.TryGetValue(parser, out uint symbol)) return symbol;
