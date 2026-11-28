@@ -2,11 +2,14 @@ using System.Text.Json.Serialization;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.Types;
+using BasaltBE.Basalt.Items.Traits;
 using System.Collections.Frozen;
 
 namespace BasaltBE.Basalt.Items.Types;
 
 public sealed class ItemType {
+    internal ItemTrait? Trait => PropertiesPayload.EntityPlacer is null ? null : SpawnEggTrait.Instance;
+
     [JsonIgnore]
     internal BlockPermutation? PlacementPermutation;
 

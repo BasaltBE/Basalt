@@ -671,6 +671,18 @@ internal sealed class InventoryTransactionHandler {
             return false;
         }
 
+        var itemTrait = item?.Type.Trait;
+        if (itemTrait?.BeforeBlockInteraction(player, inventory, item!, clicked, use.Position, use.Face, use.Slot) is bool handled)
+            return handled;
+
+        if (item is not null && item.Type.Identifier == clicked.Identifier &&
+            player.Abilities.Get(PlayerAbility.Build) &&
+            player.Dimension.GetBlockActor(clickedChunk, use.Position.X & 15, use.Position.Y, use.Position.Z & 15)
+                ?.OnUseItem(player, item, use.Slot) == true) {
+            RepairPlacement(player, use);
+            return true;
+        }
+
         if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success &&
             !player.Flags.Get(ActorFlag.Sneaking))
         {
@@ -697,42 +709,20 @@ internal sealed class InventoryTransactionHandler {
         ))
             return true;
 
-        if (item?.Type.PropertiesPayload.EntityPlacer?.GetValueOrDefault("entity") is { } entityIdentifier &&
-            EntityPalette.Find(entityIdentifier) is { } entityType)
-        {
-            if (!player.Abilities.Get(PlayerAbility.Build)) return false;
-            var offset = BlockDirections.OffsetByFace[use.Face];
-            int spawnX = use.Position.X + offset.X;
-            int spawnY = use.Position.Y + offset.Y;
-            int spawnZ = use.Position.Z + offset.Z;
-
-            if (spawnY < player.Dimension.MinimumY || spawnY + (entityType.PropertiesPayload?.Components.CollisionBox?.Height ?? 1.8) > player.Dimension.MaximumY + 1 ||
-                player.Dimension.GetLoadedPermutation(spawnX, spawnY, spawnZ) is not { } target ||
-                !BlockPalette.Replaceable(target))
-                return false;
-
-            if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
-                PlayerItemUseEvent itemUse = new(player, item, PlayerItemUseAction.UseOnBlock, 0);
-                player.Network.Server.Events.Emit(itemUse);
-                if (itemUse.IsCanceled()) return false;
-            }
-
-            Entity spawned = new(entityType);
-            spawned.Position.X = spawnX + 0.5f;
-            spawned.Position.Y = spawnY;
-            spawned.Position.Z = spawnZ + 0.5f;
-            spawned.Spawn(player.Dimension);
-
-            if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DecrementStack();
-            inventory.Inventory.UpdateSlot(use.Slot);
-            return true;
-        }
+        if (itemTrait?.UseOnBlock(player, inventory, item!, use.Position, use.Face, use.Slot) is bool used)
+            return used;
 
         BlockPermutation? permutation = item?.Type.SeedCropPermutation ?? item?.Type.PlacementPermutation;
         if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Failure || permutation is null) {
             if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success) {
                 RepairPlacement(player, use);
                 inventory.Inventory.UpdateSlot(use.Slot);
+            }
+            if (item?.Type.ComponentBased == true && permutation is null &&
+                player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+                PlayerItemUseEvent itemUse = new(player, item, PlayerItemUseAction.UseOnBlock, 0);
+                player.Network.Server.Events.Emit(itemUse);
+                if (itemUse.IsCanceled()) return false;
             }
             player.OnUseItemOnBlock(item, clicked, use.Position, use.Face, use.ClickPosition);
             return item is not null && ThrowProjectile(player, inventory, item, use.Slot);
