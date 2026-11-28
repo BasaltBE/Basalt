@@ -16,6 +16,18 @@ public struct ServerProperties {
     [ServerProperty("Network", 5, "nethernet-identity-path", "Path to the persistent NetherNet identity key.")]
     public string IdentityKeyPath;
 
+    [ServerProperty("Network", 6, "public-ip", "Optional public IPv4 address advertised in ICE candidates for NAT/Docker hosting.")]
+    public string PublicIp;
+
+    [ServerProperty("Network", 7, "tls", "Enable HTTPS (TLS 1.2/1.3) for NetherNet HTTP signaling.")]
+    public bool Tls;
+
+    [ServerProperty("Network", 8, "tls-cert-path", "Optional PEM certificate chain path for HTTPS signaling (auto-generated self-signed if empty).")]
+    public string TlsCertificatePath;
+
+    [ServerProperty("Network", 9, "tls-key-path", "Optional ECDSA (P-256/P-384) PEM private key path for HTTPS signaling.")]
+    public string TlsPrivateKeyPath;
+
     [ServerProperty("Gameplay", 6, "max-players", "Maximum number of players allowed on the server.")]
     public int MaxPlayers;
 
@@ -52,7 +64,11 @@ public struct ServerProperties {
         LevelName = "Bedrock level";
         ServerPort = 19132;
         DiscoveryPort = 7551;
-        IdentityKeyPath = "nethernet-identity.pem";
+        IdentityKeyPath = ".nethernet/nethernet.key";
+        PublicIp = string.Empty;
+        Tls = false;
+        TlsCertificatePath = string.Empty;
+        TlsPrivateKeyPath = string.Empty;
         MaxPlayers = 100;
         MaxViewDistance = 32;
         DefaultWorldName = "world";

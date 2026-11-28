@@ -89,7 +89,12 @@ public sealed class Server : IDisposable {
             },
             HttpAddress = new IPEndPoint(IPAddress.Any, Properties.ServerPort),
             DiscoveryAddress = new IPEndPoint(IPAddress.Any, Properties.DiscoveryPort),
-            IdentityKeyPath = Properties.IdentityKeyPath
+            AdvertisedAddress = string.IsNullOrWhiteSpace(Properties.PublicIp) ? null : Properties.PublicIp.Trim(),
+            IdentityKeyPath = Properties.IdentityKeyPath,
+            Tls = Properties.Tls,
+            TlsCertificatePath = string.IsNullOrWhiteSpace(Properties.TlsCertificatePath) ? null : Properties.TlsCertificatePath.Trim(),
+            TlsPrivateKeyPath = string.IsNullOrWhiteSpace(Properties.TlsPrivateKeyPath) ? null : Properties.TlsPrivateKeyPath.Trim(),
+            MaximumPeers = Math.Max(1, Properties.MaxPlayers)
         }, identity, ResourcePackManager.Load(Properties.ResourcePacksPath));
         PlayerData = new PlayerDataStore("players");
     }
@@ -304,6 +309,7 @@ public sealed class Server : IDisposable {
         if (Started && Environment.CurrentManagedThreadId != coordinatorThread)
             throw new InvalidOperationException("Server.Tick must run on the server thread.");
         long start = Stopwatch.GetTimestamp();
+        using TickMetrics.TickScope timing = Ticks.Begin();
         using ProfilerZone zone = Profiler.Zone("Server.Tick");
         TickValue++;
         if (Properties.AutosaveIntervalSeconds > 0 && TickValue >= nextAutosaveTick && autosaveWorlds.Count == 0) {
@@ -315,11 +321,11 @@ public sealed class Server : IDisposable {
             foreach (World world in autosaveWorlds) Volatile.Write(ref world.AutosaveRequested, autosaveRequest);
         }
         if (workers.Length == 0) {
-            Commands.Tick();
+            using (TickMetrics.Measure(TickPhase.Commands)) Commands.Tick();
             IReadOnlyList<World> snapshot = Worlds;
             for (int index = 0; index < snapshot.Count; index++) snapshot[index].Tick();
         } else {
-            Poll();
+            using (TickMetrics.Measure(TickPhase.Commands)) Poll();
         }
         if (autosaveWorlds.Count > 0) {
             bool completed = true;
