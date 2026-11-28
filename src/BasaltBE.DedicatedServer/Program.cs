@@ -144,6 +144,7 @@ internal static class Program {
             server.BlockActors.Register("minecraft:hopper", static context => new HopperBlockActor(context), tick: true);
             server.BlockActors.Register("minecraft:dispenser", static context => new DispenserBlockActor(context));
             server.BlockActors.Register("minecraft:dropper", static context => new DropperBlockActor(context));
+            server.BlockActors.Register("minecraft:mob_spawner", static context => new MobSpawnerBlockActor(context), tick: true);
             server.BlockActors.Register("minecraft:piston", static context => new PistonArmBlockActor(context));
             server.BlockActors.Register("minecraft:sticky_piston", static context => new PistonArmBlockActor(context));
             server.BlockActors.Register("minecraft:powered_comparator", static context => new ComparatorBlockActor(context));
@@ -263,6 +264,9 @@ internal static class Program {
             long tickDuration = Stopwatch.Frequency / TickRate;
             long nextTick = Stopwatch.GetTimestamp();
             long reportStart = 0;
+            long reportedServerPeak = 0;
+            long reportedWorldPeak = 0;
+            double tickBudgetMilliseconds = 1000.0 / TickRate;
             using TickTimer timer = new(shutdown, server.Poll);
             int ticks = 0;
             TimeSpan lastGcPauseDuration = GC.GetTotalPauseDuration();
@@ -301,10 +305,40 @@ internal static class Program {
                         lastGen0CollectionCount = gen0Collections;
                         lastGen1CollectionCount = gen1Collections;
                         lastGen2CollectionCount = gen2Collections;
-                        if (ticksPerSecond < WarningTickRate) {
+                        bool worldTicking = properties.Ticking == "world";
+                        if (worldTicking) {
+                            World? slowestWorld = null;
+                            double slowestTick = 0;
+                            foreach (World candidate in server.Worlds) {
+                                double candidatePeak = candidate.Ticks.MaximumMilliseconds;
+                                if (candidatePeak < tickBudgetMilliseconds || candidatePeak <= slowestTick) continue;
+
+                                slowestWorld = candidate;
+                                slowestTick = candidatePeak;
+                            }
+
+                            if (slowestWorld is not null) {
+                                var worldPeak = slowestWorld.Ticks.DescribePeak();
+                                if (worldPeak.Start > reportedWorldPeak && worldPeak.Milliseconds >= tickBudgetMilliseconds) {
+                                    reportedWorldPeak = worldPeak.Start;
+                                    Log.Warn(FormattableString.Invariant(
+                                        $"World {slowestWorld.Identifier} peak tick ({worldPeak.Milliseconds:F3} ms)\n` {worldPeak.Breakdown}"
+                                    ));
+                                }
+                            }
+                        }
+
+                        double maximumTick = server.Ticks.MaximumMilliseconds;
+                        var peak = ticksPerSecond < WarningTickRate || maximumTick >= tickBudgetMilliseconds
+                            ? server.Ticks.DescribePeak()
+                            : default;
+                        if (ticksPerSecond < WarningTickRate ||
+                            peak.Milliseconds >= tickBudgetMilliseconds && peak.Start > reportedServerPeak) {
                             double averageMilliseconds = server.Ticks.AverageMilliseconds;
                             double lastMilliseconds = server.Ticks.LastMilliseconds;
-                            double peakMilliseconds = server.Ticks.MaximumMilliseconds;
+                            double peakMilliseconds = peak.Milliseconds;
+                            reportedServerPeak = Math.Max(reportedServerPeak, peak.Start);
+                            string clock = worldTicking ? "Control TPS" : "TPS";
                             string averageColor = averageMilliseconds >= 40 ? "§c" : averageMilliseconds >= 20 ? "§e" : "§a";
                             string lastColor = lastMilliseconds >= 40 ? "§c" : lastMilliseconds >= 20 ? "§e" : "§a";
                             string peakColor = peakMilliseconds >= 40 ? "§c" : peakMilliseconds >= 20 ? "§e" : "§a";
@@ -312,8 +346,9 @@ internal static class Program {
                             Log.Warn(FormattableString.Invariant(
                                 $"""
                                 §6Server Performance§r
-                                §8` §7TPS (§c{ticksPerSecond:F2}§7)  MSPT ({averageColor}{averageMilliseconds:F3}§7)§r
+                                §8` §7{clock} (§c{ticksPerSecond:F2}§7)  MSPT ({averageColor}{averageMilliseconds:F3}§7)§r
                                 §8` §7Tick ({lastColor}{lastMilliseconds:F3}§7 ms last, {peakColor}{peakMilliseconds:F3}§7 ms peak)§r
+                                §8` §7Peak phases ({peak.Breakdown})§r
                                 §8` §7GC ({gcColor}{gcPauseMilliseconds:F2}§7 ms pause, Gen0/1/2 {gen0CollectionsInSample}/{gen1CollectionsInSample}/{gen2CollectionsInSample})§r
                                 """
                             ));

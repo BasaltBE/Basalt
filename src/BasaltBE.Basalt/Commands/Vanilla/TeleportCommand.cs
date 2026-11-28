@@ -22,7 +22,6 @@ public sealed class TeleportCommand : Command {
             if (parameter.Name == "victim") selected = context.Get<Entity[]?>("victim");
         if (selected is null && context.Player is { } sender) selected = [sender];
         if (selected is null || selected.Length == 0) return new(false, "No entities matched the target.");
-        if (selected.Length > 128) return new(false, "Select no more than 128 entities.");
 
         Dimension? dimension = null;
         Vec3? position = null;
@@ -44,11 +43,13 @@ public sealed class TeleportCommand : Command {
             MathF.Abs(position.Z) > 30_000_000)
             return new(false, "Cannot teleport entities outside of the world");
 
-        List<string> moved = [];
+        int moved = 0;
+        string? movedName = null;
         foreach (Entity entity in selected) {
             if (entity is Player { Spawned: true, Disposed: false } player) {
                 player.TransferTo(dimension ?? player.Dimension, position);
-                moved.Add(player.Username);
+                movedName = player.Username;
+                moved++;
                 continue;
             }
             if (entity.SpawnedDimension is not { } currentDimension) continue;
@@ -73,12 +74,14 @@ public sealed class TeleportCommand : Command {
             entity.GetTrait<EntityHealthTrait>()?.ResetFallDamage();
             if (ReferenceEquals(currentDimension, targetDimension)) entity.OnMove();
             else targetDimension.AddEntity(entity);
-            moved.Add(entity.Type?.Identifier ?? "entity");
+            movedName = entity.Type?.Identifier ?? "entity";
+            moved++;
         }
-        if (moved.Count == 0) return new(false, "No selected entities are spawned.");
+        if (moved == 0) return new(false, "No selected entities are spawned.");
 
         string destinationText = destinationName ?? string.Create(CultureInfo.InvariantCulture,
             $"{position.X:0.###}, {position.Y:0.###}, {position.Z:0.###}");
-        return new(true, $"Teleported {string.Join(", ", moved)} to {destinationText}");
+        string targetText = moved == 1 ? movedName! : string.Create(CultureInfo.InvariantCulture, $"{moved} entities");
+        return new(true, $"Teleported {targetText} to {destinationText}");
     }
 }
