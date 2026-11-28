@@ -6,7 +6,11 @@ public sealed record NetworkServerOptions {
     public required ServerAdvertisement Advertisement { get; init; }
     public IPEndPoint HttpAddress { get; init; } = new(IPAddress.Any, 19132);
     public IPEndPoint DiscoveryAddress { get; init; } = new(IPAddress.Any, 7551);
-    public string IdentityKeyPath { get; init; } = "nethernet-identity.pem";
+    public string? AdvertisedAddress { get; init; }
+    public string IdentityKeyPath { get; init; } = ".nethernet/nethernet.key";
+    public bool? Tls { get; init; }
+    public string? TlsCertificatePath { get; init; }
+    public string? TlsPrivateKeyPath { get; init; }
     public System.Security.Cryptography.X509Certificates.X509Certificate2? TlsCertificate { get; init; }
     public int MaximumPeers { get; init; } = 64;
     public int MaximumQueuedMessages { get; init; } = 128;

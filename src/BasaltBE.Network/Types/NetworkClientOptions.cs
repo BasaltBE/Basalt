@@ -1,3 +1,6 @@
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
 namespace BasaltBE.Network.Types;
 
 public sealed record NetworkClientOptions {
@@ -12,4 +15,5 @@ public sealed record NetworkClientOptions {
     public int MaximumPacketLength { get; init; } = 4 * 1024 * 1024;
     public TimeSpan NegotiationTimeout { get; init; } = TimeSpan.FromSeconds(20);
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    public Func<HttpRequestMessage, X509Certificate2?, X509Chain?, SslPolicyErrors, bool>? ServerCertificateCustomValidationCallback { get; init; }
 }

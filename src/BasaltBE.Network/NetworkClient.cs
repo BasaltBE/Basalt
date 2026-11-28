@@ -16,7 +16,9 @@ using DataChannelDotnet.Impl;
 namespace BasaltBE.Network;
 
 public sealed class NetworkClient : IAsyncDisposable {
-    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient SharedHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient http;
+    private readonly bool ownsHttp;
     private readonly NetworkClientOptions options;
     private readonly Channel<NetworkEvent> incoming;
     private readonly CancellationTokenSource lifetime = new();
@@ -39,6 +41,12 @@ public sealed class NetworkClient : IAsyncDisposable {
             options.RequestTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(options));
         this.options = options;
+        if (options.ServerCertificateCustomValidationCallback is { } validator) {
+            http = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = validator }) { Timeout = Timeout.InfiniteTimeSpan };
+            ownsHttp = true;
+        } else {
+            http = SharedHttp;
+        }
         incoming = Channel.CreateBounded<NetworkEvent>(new BoundedChannelOptions(options.MaximumQueuedMessages + 1) {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = false,
@@ -63,7 +71,7 @@ public sealed class NetworkClient : IAsyncDisposable {
                     Query = $"version={Uri.EscapeDataString(options.ClientVersion)}&protocol={options.ProtocolVersion.Value.ToString(CultureInfo.InvariantCulture)}&platform={options.Platform.Value.ToString(CultureInfo.InvariantCulture)}&id={networkId.ToString(CultureInfo.InvariantCulture)}",
                     Fragment = ""
                 };
-                using HttpResponseMessage discovery = await Http.GetAsync(discoveryUri.Uri, linked.Token).ConfigureAwait(false);
+                using HttpResponseMessage discovery = await http.GetAsync(discoveryUri.Uri, linked.Token).ConfigureAwait(false);
                 if (!discovery.IsSuccessStatusCode)
                     throw new HttpRequestException($"NetherNet discovery failed with HTTP {(int)discovery.StatusCode}.");
             }
@@ -75,7 +83,7 @@ public sealed class NetworkClient : IAsyncDisposable {
             };
             using CancellationTokenSource requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
             requestTimeout.CancelAfter(options.RequestTimeout);
-            using HttpResponseMessage capability = await Http.GetAsync(signalingUri.Uri, requestTimeout.Token).ConfigureAwait(false);
+            using HttpResponseMessage capability = await http.GetAsync(signalingUri.Uri, requestTimeout.Token).ConfigureAwait(false);
             if (!capability.IsSuccessStatusCode)
                 throw new HttpRequestException($"NetherNet signaling capability check failed with HTTP {(int)capability.StatusCode}.");
 
@@ -129,7 +137,7 @@ public sealed class NetworkClient : IAsyncDisposable {
             };
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/sdp");
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/sdp"));
-            using HttpResponseMessage response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestTimeout.Token).ConfigureAwait(false);
+            using HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestTimeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) throw new HttpRequestException($"NetherNet signaling failed with HTTP {(int)response.StatusCode}.");
             byte[] answerBytes = await ReadBoundedAsync(response.Content, options.MaximumSdpLength, requestTimeout.Token).ConfigureAwait(false);
             if (answerBytes.Length == 0 || answerBytes.Length > options.MaximumSdpLength)
@@ -197,6 +205,7 @@ public sealed class NetworkClient : IAsyncDisposable {
             try { await monitor.ConfigureAwait(false); } catch (Exception error) when (error is IOException or ObjectDisposedException) { }
         }
         incoming.Writer.TryComplete();
+        if (ownsHttp) http.Dispose();
         lifetime.Dispose();
     }
 

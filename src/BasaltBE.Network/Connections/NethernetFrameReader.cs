@@ -1,11 +1,12 @@
 using System.Buffers;
-using System.Security.Cryptography;
 using BasaltBE.Network.Enums;
 using BasaltBE.Network.Types;
 
 namespace BasaltBE.Network.Connections;
 
 internal sealed class NethernetFrameReader {
+    private const int InitialHintCap = 64 * 1024;
+
     private readonly int maximumPacketLength;
     private readonly int reliableFragmentLength;
     private readonly int unreliableFragmentLength;
@@ -31,23 +32,25 @@ internal sealed class NethernetFrameReader {
             throw new InvalidDataException("Unreliable messages cannot be fragmented.");
 
         ReadOnlySpan<byte> payload = frame[1..];
-        if (!reliable) return new TransportMessage(peer, DeliveryMode.Unreliable, payload.ToArray());
+        if (!reliable)
+            return new TransportMessage(peer, DeliveryMode.Unreliable, CopyOwned(payload));
 
         if (expectedFragment >= 0 && remaining != expectedFragment - 1)
             throw new InvalidDataException("NetherNet fragment order is invalid.");
         if (payloadLength > maximumPacketLength - fragmentLength)
             throw new InvalidDataException("NetherNet packet exceeds the configured limit.");
         if (remaining == 0 && fragmentLength == 0)
-            return new TransportMessage(peer, DeliveryMode.Reliable, payload.ToArray());
+            return new TransportMessage(peer, DeliveryMode.Reliable, CopyOwned(payload));
 
         int requiredLength = fragmentLength + payloadLength;
         if (fragmentBuffer is null || fragmentBuffer.Length < requiredLength) {
-            int capacity = (int)Math.Min(maximumPacketLength,
-                Math.Max(1L, Math.Max(requiredLength, fragmentBuffer is null ? 1L : (long)fragmentBuffer.Length * 2)));
+            long hinted = fragmentBuffer is null
+                ? Math.Min(InitialHintCap, (long)(remaining + 1) * payloadLength)
+                : (long)fragmentBuffer.Length * 2;
+            int capacity = (int)Math.Min(maximumPacketLength, Math.Max(1L, Math.Max(requiredLength, hinted)));
             byte[] replacement = ArrayPool<byte>.Shared.Rent(capacity);
             if (fragmentBuffer is { } current) {
                 current.AsSpan(0, fragmentLength).CopyTo(replacement);
-                CryptographicOperations.ZeroMemory(current.AsSpan(0, fragmentLength));
                 ArrayPool<byte>.Shared.Return(current);
             }
             fragmentBuffer = replacement;
@@ -62,7 +65,6 @@ internal sealed class NethernetFrameReader {
 
         byte[] message = GC.AllocateUninitializedArray<byte>(fragmentLength);
         fragmentBuffer.AsSpan(0, fragmentLength).CopyTo(message);
-        CryptographicOperations.ZeroMemory(fragmentBuffer.AsSpan(0, fragmentLength));
         ArrayPool<byte>.Shared.Return(fragmentBuffer);
         fragmentBuffer = null;
         fragmentLength = 0;
@@ -72,11 +74,17 @@ internal sealed class NethernetFrameReader {
 
     internal void Clear() {
         if (fragmentBuffer is not null) {
-            CryptographicOperations.ZeroMemory(fragmentBuffer.AsSpan(0, fragmentLength));
             ArrayPool<byte>.Shared.Return(fragmentBuffer);
             fragmentBuffer = null;
         }
         fragmentLength = 0;
         expectedFragment = -1;
+    }
+
+    private static ReadOnlyMemory<byte> CopyOwned(ReadOnlySpan<byte> payload) {
+        if (payload.IsEmpty) return ReadOnlyMemory<byte>.Empty;
+        byte[] copy = GC.AllocateUninitializedArray<byte>(payload.Length);
+        payload.CopyTo(copy);
+        return copy;
     }
 }
