@@ -1,8 +1,11 @@
 using BasaltBE.Basalt.Blocks.Traits.Types;
+using BasaltBE.Basalt.Events.Blocks;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Protocol.Enums;
+using BasaltBE.Protocol.Packets;
+using BasaltBE.Protocol.Types;
 using BasaltBE.Basalt.Entities.Types;
 using System.Numerics;
 
@@ -147,14 +150,25 @@ public sealed class FluidTrait : BlockTrait {
 
     internal override bool HasScheduledUpdates => true;
 
-    public override void OnPlaced(Dimension dimension, int x, int y, int z) =>
-        dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, dimension.GetPermutation(x, y, z).Identifier));
+    public override void OnPlaced(Dimension dimension, int x, int y, int z) {
+        BlockPermutation block = dimension.GetPermutation(x, y, z);
+        if (OtherFluid(block.Identifier, false) && TouchesWater(dimension, x, y, z)) {
+            React(dimension, x, y, z, block);
+            return;
+        }
+
+        if (Fluid(block.Identifier)) dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, block.Identifier));
+    }
 
     public override bool OnNeighborUpdate(Dimension dimension, int x, int y, int z, BlockPermutation neighbor) {
         BlockPermutation? block = dimension.GetLoadedPermutation(x, y, z);
         if (block is null || !Fluid(block.Identifier)) return false;
 
         bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+        if (lava && OtherFluid(neighbor.Identifier, lava)) {
+            React(dimension, x, y, z, block);
+            return false;
+        }
         if (Fluid(neighbor.Identifier) && !OtherFluid(neighbor.Identifier, lava)) {
             int currentLevel = block.State.Values.GetValueOrDefault("liquid_depth") is int level ? level : 0;
             int neighborLevel = neighbor.State.Values.GetValueOrDefault("liquid_depth") is int neighborValue ? neighborValue : 0;
@@ -182,6 +196,10 @@ public sealed class FluidTrait : BlockTrait {
         if (block is null || !Fluid(block.Identifier)) return false;
 
         bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+        if (lava && OtherFluid(neighbor.Identifier, lava)) {
+            React(dimension, x, y, z, block);
+            return false;
+        }
         bool previousFluid = Fluid(previous.Identifier) && !OtherFluid(previous.Identifier, lava);
         bool neighborFluid = Fluid(neighbor.Identifier) && !OtherFluid(neighbor.Identifier, lava);
         if (neighborFluid) {
@@ -220,6 +238,10 @@ public sealed class FluidTrait : BlockTrait {
         if (!Fluid(current.Identifier)) return;
 
         bool lava = current.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+        if (lava && TouchesWater(dimension, x, y, z)) {
+            React(dimension, x, y, z, current);
+            return;
+        }
         int level = current.State.Values.GetValueOrDefault("liquid_depth") is int value ? value : 0;
         int drop = lava ? 2 : 1;
 
@@ -448,15 +470,29 @@ public sealed class FluidTrait : BlockTrait {
     static void React(Dimension dimension, int x, int y, int z, BlockPermutation fluid) {
         if (fluid.Identifier is not ("minecraft:lava" or "minecraft:flowing_lava")) return;
 
-        string solid = fluid.Identifier == "minecraft:lava" &&
-            fluid.State.Values.GetValueOrDefault("liquid_depth") is 0
-                ? "minecraft:obsidian"
-                : "minecraft:cobblestone";
-        BlockPermutation? result = BlockPalette.FindDefaultPermutation(solid);
-        if (result is not null) SetFluid(dimension, x, y, z, solid, 0, result);
+        BlockPermutation? result = LavaReaction(fluid);
+        if (result is not null) SetFluid(dimension, x, y, z, result.Identifier, 0, result, reacted: true);
     }
 
-    static void SetFluid(Dimension dimension, int x, int y, int z, string identifier, int level, BlockPermutation? permutation = null) {
+    static BlockPermutation? LavaReaction(BlockPermutation fluid) =>
+        BlockPalette.FindDefaultPermutation(fluid.Identifier == "minecraft:lava" &&
+            fluid.State.Values.GetValueOrDefault("liquid_depth") is 0
+                ? "minecraft:obsidian"
+                : "minecraft:cobblestone");
+
+    static bool TouchesWater(Dimension dimension, int x, int y, int z) {
+        foreach ((int offsetX, int offsetY, int offsetZ) in BlockDirections.OffsetByFace) {
+            BlockPermutation? neighbor = dimension.GetLoadedPermutation(x + offsetX, y + offsetY, z + offsetZ);
+            if (neighbor is not null && OtherFluid(neighbor.Identifier, true)) return true;
+        }
+
+        return false;
+    }
+
+    static void SetFluid(
+        Dimension dimension, int x, int y, int z, string identifier, int level,
+        BlockPermutation? permutation = null, bool reacted = false
+    ) {
         using ProfilerZone zone = Profiler.Zone("Fluid.SetFluid");
         if (permutation is null) {
             if (identifier == "minecraft:water") permutation = WaterSource;
@@ -466,11 +502,31 @@ public sealed class FluidTrait : BlockTrait {
         }
 
         BlockPermutation? previous = dimension.GetLoadedPermutation(x, y, z);
-        if (permutation is null || previous is null || !dimension.SetPermutation(x, y, z, permutation)) return;
+        if (permutation is null || previous is null) return;
+        if (OtherFluid(permutation.Identifier, false) && TouchesWater(dimension, x, y, z) &&
+            LavaReaction(permutation) is { } solid) {
+            permutation = solid;
+            reacted = true;
+        }
+        if (reacted && dimension.World?.Server?.Events is { } events && events.HasSubscribers<BlockFormEvent>()) {
+            BlockFormEvent forming = new(dimension, new BlockPos { X = x, Y = y, Z = z }, previous, permutation);
+            events.Emit(forming);
+            if (forming.IsCanceled() || dimension.GetLoadedPermutation(x, y, z) != previous) return;
+            permutation = forming.Permutation;
+        }
+
+        if (!dimension.SetPermutation(x, y, z, permutation)) return;
 
         dimension.QueueFluidBlockUpdate(x, y, z, permutation);
+        if (reacted && !dimension.GetChunkViewers(x >> 4, z >> 4).IsEmpty) {
+            dimension.Broadcast(new LevelSoundEventPacket {
+                SoundEvent = "fizz",
+                Position = new Vec3 { X = x + 0.5f, Y = y + 0.5f, Z = z + 0.5f },
+                ActorUniqueId = -1
+            }, x >> 4, z >> 4);
+        }
         dimension.UpdateNeighbors(x, y, z, previous);
-        dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, identifier));
+        if (Fluid(permutation.Identifier)) dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, permutation.Identifier));
     }
 
     static bool Solid(BlockPermutation? block) => block is not null &&
