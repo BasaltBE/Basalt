@@ -200,6 +200,7 @@ ClientTest
 # Local NetherNet and server identity data
 nethernet-identity.*
 nethernet-identity/
+.nethernet/
 identity.pem
 identity.key
 private-key.pem

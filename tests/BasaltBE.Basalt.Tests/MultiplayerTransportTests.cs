@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 using Basalt.Binary;
 using BasaltBE.Basalt.Blocks;
@@ -356,6 +358,101 @@ public sealed class MultiplayerTransportTests {
         return packets.Dequeue();
     }
 
+    [Fact]
+    public async Task HttpsSignalingWithEphemeralSelfSignedTlsConnectsAndExchangesPayloads() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "HTTPS ephemeral test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0),
+            Tls = true
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => {
+            events.Writer.TryWrite(message);
+            if (message.Type == NetworkEventType.Payload)
+                transport.Send(message.Peer, message.Payload, message.Delivery);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await using NetworkClient client = new(new NetworkClientOptions {
+            SignalingUri = new Uri($"https://127.0.0.1:{port}"),
+            ServerCertificateCustomValidationCallback = static (_, _, _, _) => true
+        });
+        await client.ConnectAsync(timeout.Token);
+
+        NetworkEvent connected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, connected.Type);
+
+        byte[] payload = GC.AllocateUninitializedArray<byte>(65_536);
+        Random.Shared.NextBytes(payload);
+        await client.SendAsync(payload, DeliveryMode.Reliable, timeout.Token);
+
+        NetworkEvent echoed = await client.ReceiveAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Payload, echoed.Type);
+        Assert.Equal(payload, echoed.Payload.ToArray());
+    }
+
+    [Fact]
+    public async Task HttpsSignalingWithProvidedEcdsaCertificateConnectsAndExchangesPayloads() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        CertificateRequest request = new("CN=localhost", key, HashAlgorithmName.SHA256);
+        using X509Certificate2 cert = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddMinutes(-5),
+            DateTimeOffset.UtcNow.AddHours(1));
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "HTTPS custom cert test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0),
+            TlsCertificate = cert
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => {
+            events.Writer.TryWrite(message);
+            if (message.Type == NetworkEventType.Payload)
+                transport.Send(message.Peer, message.Payload, message.Delivery);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        string expectedThumbprint = cert.Thumbprint;
+        await using NetworkClient client = new(new NetworkClientOptions {
+            SignalingUri = new Uri($"https://127.0.0.1:{port}"),
+            ServerCertificateCustomValidationCallback = (_, serverCert, _, _) =>
+                serverCert is not null && string.Equals(serverCert.Thumbprint, expectedThumbprint, StringComparison.OrdinalIgnoreCase)
+        });
+        await client.ConnectAsync(timeout.Token);
+
+        NetworkEvent connected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, connected.Type);
+
+        byte[] payload = GC.AllocateUninitializedArray<byte>(32_768);
+        Random.Shared.NextBytes(payload);
+        await client.SendAsync(payload, DeliveryMode.Reliable, timeout.Token);
+
+        NetworkEvent echoed = await client.ReceiveAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Payload, echoed.Type);
+        Assert.Equal(payload, echoed.Payload.ToArray());
+    }
     private sealed class TestIdentity : IServerIdentity {
         public string AddAssertion(string answerSdp) => answerSdp;
         public void Dispose() { }
