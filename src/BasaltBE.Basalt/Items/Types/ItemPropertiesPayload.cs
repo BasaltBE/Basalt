@@ -22,7 +22,16 @@ public sealed class ItemPropertiesPayload {
         foreach (string identifier in Components) {
             if (identifier == "item_properties") continue;
 
-            components.Add(identifier, Values.GetValueOrDefault(identifier) ?? new CompoundTag());
+            Tag? value = Values.GetValueOrDefault(identifier);
+            if (value is null && identifier == "minecraft:entity_placer" &&
+                EntityPlacer?.GetValueOrDefault("entity") is { Length: > 0 } entity) {
+                value = new CompoundTag()
+                    .Add("entity", new StringTag { Value = entity })
+                    .Add("use_on", new ListTag { ElementType = TagType.String })
+                    .Add("dispense_on", new ListTag { ElementType = TagType.String });
+            }
+
+            components.Add(identifier, value ?? new CompoundTag());
         }
 
         ListTag itemTags = new() { ElementType = TagType.String };

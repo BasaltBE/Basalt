@@ -34,6 +34,9 @@ internal sealed class ItemPropertiesPayloadJsonConverter : JsonConverter<ItemPro
                 case "maxAmount":
                     payload.MaxAmount = reader.GetInt32();
                     break;
+                case "entityPlacer":
+                    payload.EntityPlacer = JsonSerializer.Deserialize<Dictionary<string, string>>(ref reader, options);
+                    break;
                 default:
                     payload.Values.Add(name, ReadTag(ref reader));
                     break;
