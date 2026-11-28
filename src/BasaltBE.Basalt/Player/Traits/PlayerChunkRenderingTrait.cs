@@ -17,6 +17,7 @@ namespace BasaltBE.Basalt.Entities.Traits;
 [EntityTraitAppliesTo(Identifiers = ["minecraft:player"])]
 public sealed class PlayerChunkRenderingTrait : EntityTrait {
     const int ChunksPerTick = 64;
+    const int ChunkRequestBudgetMilliseconds = 2;
     const int PendingChecksPerTick = ChunksPerTick * 4;
     const int MovementPacketsPerBatch = 2048;
     const ulong MaximumOutgoingBufferedBytes = 16 * 1024;
@@ -128,16 +129,19 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
             chunkX = nextChunkX;
             chunkZ = nextChunkZ;
             viewDistance = nextViewDistance;
-            started = true;
             ResetRing();
-            RemoveOutOfRangeChunks();
+            if (started) RemoveOutOfRangeChunks();
+            started = true;
         }
 
-        RetryDeferredChunks();
-        RequestChunks();
+        long requestDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ChunkRequestBudgetMilliseconds / 1000;
+        RetryDeferredChunks(requestDeadline);
+        RequestChunks(requestDeadline);
 
         ReadOnlySpan<Entity> entities;
-        if (player.Dimension.EntityCount > loadedChunks.Count * 2) {
+        if (loadedChunks.Count == 0) {
+            entities = [];
+        } else if (player.Dimension.EntityCount > loadedChunks.Count * 2) {
             player.Dimension.EntityIndex.Collect(loadedChunks, nearbyEntities);
             entities = CollectionsMarshal.AsSpan(nearbyEntities);
         } else {
@@ -386,12 +390,12 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         }
     }
 
-    void RetryDeferredChunks() {
+    void RetryDeferredChunks(long deadline) {
         if (deferredChunks.Count == 0) return;
 
         using ProfilerZone profile = Profiler.Zone("PlayerRendering.RetryDeferredChunks");
         int retries = Math.Min(deferredChunks.Count, ChunksPerTick);
-        for (int i = 0; i < deferredChunks.Count && retries > 0;) {
+        for (int i = 0; i < deferredChunks.Count && retries > 0 && Stopwatch.GetTimestamp() < deadline;) {
             long hash = deferredChunks[i];
             GetPosition(hash, out int x, out int z);
             if (!ChunkInRange(x, z)) {
@@ -412,10 +416,10 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         }
     }
 
-    void RequestChunks() {
+    void RequestChunks(long deadline) {
         using ProfilerZone profile = Profiler.Zone("PlayerRendering.RequestChunks");
         int requests = 0;
-        while (requests < ChunksPerTick && NextPosition(out int x, out int z)) {
+        while (requests < ChunksPerTick && Stopwatch.GetTimestamp() < deadline && NextPosition(out int x, out int z)) {
             long hash = HashChunk(x, z);
             if (loadedChunks.Contains(hash) || !requestedChunks.Add(hash)) continue;
 
@@ -516,7 +520,6 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
             GetPosition(hash, out int x, out int z);
             if (ChunkInRange(x, z)) continue;
 
-            requestedChunks.Remove(hash);
             RemovePending(i, hash);
         }
 

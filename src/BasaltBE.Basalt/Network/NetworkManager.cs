@@ -98,6 +98,7 @@ public sealed class NetworkManager : IDisposable {
         Events.Subscribe(PacketEvents.Animate, new AnimateHandler().Handle);
         Events.Subscribe(PacketEvents.Text, new TextHandler().Handle);
         Events.Subscribe(PacketEvents.ModalFormResponse, new ModalFormResponseHandler().Handle);
+        Events.Subscribe(PacketEvents.ServerboundDataStore, new ServerboundDataStoreHandler().Handle);
         Events.Subscribe(PacketEvents.CommandRequest, new CommandRequestHandler().Handle);
         Events.Subscribe(PacketEvents.ItemStackRequest, new ItemStackRequestHandler().Handle);
         Events.Subscribe(PacketEvents.PlayerAuthInput, new PlayerAuthInputHandler().Handle);
@@ -141,19 +142,6 @@ public sealed class NetworkManager : IDisposable {
         if (!players.TryGetValue(player.Peer, out Player? current) || !ReferenceEquals(current, player))
             throw new PeerDisconnectedException(player.Peer);
         SendPacket(player.Peer, player, packet, compress, method, immediate: true);
-    }
-
-    internal void SendSerializedPacket(
-        Player player,
-        DataPacket packet,
-        ReadOnlyMemory<byte> serializedPayload,
-        bool compress = true,
-        PacketCompressionAlgorithm method = PacketCompressionAlgorithm.ZLib
-    ) {
-        ArgumentNullException.ThrowIfNull(player);
-        if (!players.TryGetValue(player.Peer, out Player? current) || !ReferenceEquals(current, player))
-            throw new PeerDisconnectedException(player.Peer);
-        SendPacket(player.Peer, player, packet, compress, method, serializedPayload, immediate: true);
     }
 
     internal bool CompressionNegotiated(NetworkPeer peer) => compressionPeers.ContainsKey(peer);

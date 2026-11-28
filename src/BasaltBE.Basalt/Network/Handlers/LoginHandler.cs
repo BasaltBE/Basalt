@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Events.Players;
@@ -118,7 +119,9 @@ internal sealed class LoginHandler(NetworkManager network) {
     internal void Disconnected(NetworkPeer peer) => pending.TryRemove(peer, out _);
 
     private void Complete(NetworkPeer peer, AuthenticatedLogin login) {
+        long started = Stopwatch.GetTimestamp();
         CompoundTag? playerData = network.Server.PlayerData.Load(login.Xuid);
+        long dataLoaded = Stopwatch.GetTimestamp();
         World world = network.Server.GetWorld();
         Dimension dimension = world.GetDimension(DimensionType.Overworld)
             ?? throw new InvalidOperationException("The default world has no overworld dimension.");
@@ -149,12 +152,26 @@ internal sealed class LoginHandler(NetworkManager network) {
             login.Skin
         );
         if (playerData is not null) player.LoadData(playerData, restoredLocation);
+        long playerReady = Stopwatch.GetTimestamp();
 
         try {
             network.AddPlayer(player);
+            long registered = Stopwatch.GetTimestamp();
             player.SendPacket(new PlayStatusPacket { Status = PlayStatus.LoginSuccess });
+            long loginSent = Stopwatch.GetTimestamp();
             if (network.Server.Events.HasSubscribers<PlayerJoinEvent>()) network.Server.Events.Emit(new PlayerJoinEvent(player));
+            long completed = Stopwatch.GetTimestamp();
             Logger.Scoped("Network").Info($"Player {player.Username} Logged in.");
+            if (Stopwatch.GetElapsedTime(started, completed).TotalMilliseconds >= 50) {
+                double load = Stopwatch.GetElapsedTime(started, dataLoaded).TotalMilliseconds;
+                double setup = Stopwatch.GetElapsedTime(dataLoaded, playerReady).TotalMilliseconds;
+                double admission = Stopwatch.GetElapsedTime(playerReady, registered).TotalMilliseconds;
+                double response = Stopwatch.GetElapsedTime(registered, loginSent).TotalMilliseconds;
+                double join = Stopwatch.GetElapsedTime(loginSent, completed).TotalMilliseconds;
+                Logger.Scoped("Network").Warn(FormattableString.Invariant(
+                    $"Slow login for {player.Username} (player data: {load:F3} ms, player setup: {setup:F3} ms, admission: {admission:F3} ms, login reply: {response:F3} ms, join event: {join:F3} ms)."
+                ));
+            }
         } catch {
             network.RemovePlayer(peer);
             player.Dispose();

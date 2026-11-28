@@ -98,7 +98,7 @@ internal sealed class ResourcePackClientResponseHandler(NetworkManager network) 
                 });
                 player.SendPacket(new SetCommandsEnabledPacket { Enabled = true });
                 var commands = network.Server.Commands.GetCatalog(player.Permissions);
-                network.SendSerializedPacket(player, commands.Packet, commands.Payload);
+                network.SendPreparedPacket(player, commands.Payload);
                 network.SendPreparedPacket(player, network.SerializedPackets.Get<CreativeContentPacket>());
                 network.SendPreparedPacket(player, network.SerializedPackets.Get<CraftingDataPacket>());
                 break;
