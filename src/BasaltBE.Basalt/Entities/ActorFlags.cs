@@ -29,6 +29,15 @@ public sealed class ActorFlags {
     internal float? CollisionWidth;
     internal float CollisionHeight;
     public bool Dirty;
+    private string? nameTag;
+
+    public void SetNameTag(string name) {
+        if (nameTag == name) return;
+        nameTag = name;
+        Set(ActorFlag.CanShowName, name.Length != 0);
+        Set(ActorFlag.AlwaysShowName, name.Length != 0);
+        Dirty = true;
+    }
 
     internal void Read(CompoundTag tag) {
         foreach ((string name, ActorFlag flag) in persistentFlags) {
@@ -81,7 +90,7 @@ public sealed class ActorFlags {
 
     internal ActorDataItem[] CreateSnapshot() {
         int baseLength = (airSupply.HasValue ? 5 : 3) + (CollisionWidth.HasValue ? 2 : 0);
-        ActorDataItem[] data = new ActorDataItem[baseLength + (scale.HasValue ? 1 : 0)];
+        ActorDataItem[] data = new ActorDataItem[baseLength + (scale.HasValue ? 1 : 0) + (nameTag is null ? 0 : 1)];
         data[0] = new() { Id = (uint)ActorDataId.Reserved0, Type = DataItemType.Int64, Value = unchecked((long)(ulong)value) };
         data[1] = new() { Id = (uint)ActorDataId.AlwaysShowNameTag, Type = DataItemType.Byte, Value = (sbyte)(Get(ActorFlag.AlwaysShowName) ? 1 : 0) };
         data[2] = new() { Id = (uint)ActorDataId.Reserved092, Type = DataItemType.Int64, Value = unchecked((long)(ulong)(value >> 64)) };
@@ -95,7 +104,9 @@ public sealed class ActorFlags {
             data[collisionIndex + 1] = new() { Id = (uint)ActorDataId.BoundingBoxHeight, Type = DataItemType.Float, Value = CollisionHeight };
         }
         if (scale is float entityScale)
-            data[^1] = new() { Id = (uint)ActorDataId.Scale, Type = DataItemType.Float, Value = entityScale };
+            data[baseLength] = new() { Id = (uint)ActorDataId.Scale, Type = DataItemType.Float, Value = entityScale };
+        if (nameTag is { } name)
+            data[^1] = new() { Id = (uint)ActorDataId.NameTag, Type = DataItemType.String, Value = name };
 
         return data;
     }

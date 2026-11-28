@@ -39,6 +39,7 @@ public class Entity {
     internal int SpatialCellSlot = -1;
     internal bool SpatialDirty;
     public bool Dead;
+    public bool Persistent { get; init; } = true;
     public bool Invulnerable;
     internal float Scale = 1;
     public float CollisionWidth = 0.6f;
@@ -261,7 +262,9 @@ public class Entity {
     public void OnDespawn() => Dispatch(static trait => trait.OnDespawn());
     public void OnDeath() => Dispatch(static trait => trait.OnDeath());
     public void OnHurt() => Dispatch(static trait => trait.OnHurt());
-    public void OnDeath(EntityDeathEvent death) {
+    public virtual bool ConsumeExtraLife() => false;
+
+    public virtual void OnDeath(EntityDeathEvent death) {
         if (traits is null) return;
         foreach (EntityTrait trait in traits) trait.OnDeath(death);
     }
@@ -327,7 +330,7 @@ public class Entity {
                 player.Dimension.Broadcast(player.Abilities.CreateUpdate(UniqueId, player.Permissions), entity: player);
             if (permissionsChanged) {
                 var commands = player.Network.Server.Commands.GetCatalog(player.Permissions);
-                player.Network.SendSerializedPacket(player, commands.Packet, commands.Payload);
+                player.Network.SendPreparedPacket(player, commands.Payload);
             }
             return;
         }

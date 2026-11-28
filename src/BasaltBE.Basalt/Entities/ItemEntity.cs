@@ -10,7 +10,7 @@ namespace BasaltBE.Basalt.Entities;
 
 public sealed class ItemEntity : Entity {
     private const ulong MergeDelayTicks = 40;
-    private const ulong PickupDelayTicks = 25;
+    private const ulong PickupDelayTicks = 20;
     private const ulong MergeCheckInterval = 15;
     private const ulong DespawnDelayTicks = 6000;
     private const float MergeRadiusSquared = 2.25f;

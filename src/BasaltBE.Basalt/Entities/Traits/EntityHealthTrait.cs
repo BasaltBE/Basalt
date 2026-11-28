@@ -317,8 +317,9 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             if (death.IsCanceled()) return false;
         }
 
+        bool survived = death is not null && Entity is not Player && Entity.ConsumeExtraLife();
         if (ignitionTicks > 0) Ignite(ignitionTicks, source);
-        Entity.Attributes.SetCurrent(AttributeName, current);
+        Entity.Attributes.SetCurrent(AttributeName, survived ? health.Maximum : current);
         Entity.PanicUntil = Entity.SimulationAge + 100;
         Entity.PanicFromX = source?.Position.X ?? Entity.Position.X;
         Entity.PanicFromZ = source?.Position.Z ?? Entity.Position.Z;
@@ -362,8 +363,10 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         }
 
         if (death is not null) {
-            Entity.Dead = true;
-            Entity.OnDeath(death);
+            if (!survived) {
+                Entity.Dead = true;
+                Entity.OnDeath(death);
+            }
             if (Entity is Player player && Entity.SpawnedDimension is { } playerDimension) {
                 playerDimension.Broadcast(new ActorEventPacket {
                     TargetRuntimeId = Entity.RuntimeId,
@@ -430,7 +433,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 }
             }
 
-            if (Entity is not Player && Entity.SpawnedDimension is { } deadDimension) {
+            if (!survived && Entity is not Player && Entity.SpawnedDimension is { } deadDimension) {
                 deadDimension.Broadcast(new ActorEventPacket {
                     TargetRuntimeId = Entity.RuntimeId,
                     Event = ActorEvent.Death
