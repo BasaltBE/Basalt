@@ -3,7 +3,6 @@ using BasaltBE.Basalt.Blocks.Traits;
 using BasaltBE.Basalt.Blocks.BlockActors.Types;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
-using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
@@ -130,23 +129,11 @@ public class DispenserBlockActor : BlockActor {
             }
         }
 
-        if (stored.Type.PropertiesPayload.EntityPlacer?.GetValueOrDefault("entity") is { } entityIdentifier &&
-            EntityPalette.Find(entityIdentifier) is { } entityType) {
-            int targetX = Position.X + facingOffset.X;
-            int targetY = Position.Y + facingOffset.Y;
-            int targetZ = Position.Z + facingOffset.Z;
-
-            if (Dimension.GetLoadedPermutation(targetX, targetY, targetZ) is not { } target ||
-                BlockPalette.FindType(target.Identifier)?.Solid == true)
-                return false;
-
-            Entity entity = new(entityType);
-            entity.Position.X = targetX + 0.5f;
-            entity.Position.Y = targetY;
-            entity.Position.Z = targetZ + 0.5f;
-            entity.Spawn(Dimension);
-            Container.TakeItem(slot, 1);
-            return true;
+        if (stored.Type.Trait?.Dispense(
+            stored, Dimension, Position.X + facingOffset.X, Position.Y + facingOffset.Y, Position.Z + facingOffset.Z
+        ) is bool used) {
+            if (used) Container.TakeItem(slot, 1);
+            return used;
         }
 
         ItemStack? dispensed = Container.TakeItem(slot, 1);

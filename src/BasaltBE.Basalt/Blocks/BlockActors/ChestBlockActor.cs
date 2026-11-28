@@ -21,6 +21,7 @@ public sealed class ChestBlockActor : BlockActor {
     public bool PairLead;
     public override string ActorIdentifier => "Chest";
     public override Container? Inventory => Container;
+    int HalfSlotOffset => PairPosition is not null && !PairLead && Container.ContainerSize >= 54 ? 27 : 0;
 
     public ChestBlockActor(BlockActorContext context) : base(context) {
         Container = CreateContainer(context.Position, 27);
@@ -75,7 +76,7 @@ public sealed class ChestBlockActor : BlockActor {
             nbt.Remove("pairlead");
         }
 
-        int firstSlot = PairPosition is not null && !PairLead ? 27 : 0;
+        int firstSlot = HalfSlotOffset;
         ListTag items = new() { ElementType = TagType.Compound };
         for (int slot = 0; slot < 27; slot++) {
             if (Container.GetItem(firstSlot + slot) is not { } stack) continue;
@@ -116,7 +117,7 @@ public sealed class ChestBlockActor : BlockActor {
     }
 
     public override void OnBreak(Player player) {
-        int firstSlot = PairPosition is not null && !PairLead ? 27 : 0;
+        int firstSlot = HalfSlotOffset;
         for (int slot = firstSlot; slot < firstSlot + 27; slot++) {
             if (Container.GetItem(slot) is not { } item) continue;
 
@@ -160,7 +161,7 @@ public sealed class ChestBlockActor : BlockActor {
             return;
 
         pair.Container.CloseViewers();
-        int pairSlotOffset = pair.PairLead ? 0 : 27;
+        int pairSlotOffset = pair.HalfSlotOffset;
         pair.PairPosition = null;
         pair.PairLead = false;
         pair.Container = CopyHalf(pair, pair.Container, pairSlotOffset);
