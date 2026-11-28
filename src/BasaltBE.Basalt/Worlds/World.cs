@@ -253,12 +253,14 @@ public sealed class World : IDisposable {
         CheckOwnership();
 
         long start = Stopwatch.GetTimestamp();
+        using TickMetrics.TickScope timing = Ticks.Begin();
         using ProfilerZone zone = Profiler.Zone("World.Tick");
         TickValue++;
         if (GameTime < long.MaxValue) GameTime++;
-        Server?.Network.Login.ProcessCompletions(this);
+        using (TickMetrics.Measure(TickPhase.Login)) Server?.Network.Login.ProcessCompletions(this);
 
         if (!inbound.IsEmpty) {
+            using TickMetrics.PhaseScope inboundTiming = TickMetrics.Measure(TickPhase.Inbound);
             using ProfilerZone inboundProfile = Profiler.Zone("World.ProcessInbound");
             long ingressDeadline = start + Stopwatch.Frequency / 250;
             for (int count = 0;
@@ -283,6 +285,7 @@ public sealed class World : IDisposable {
         if (Server is { } server) {
             int requested = Volatile.Read(ref AutosaveRequested);
             if (requested != autosaveRequest || autosaveRequest != Volatile.Read(ref AutosaveCompleted)) {
+                using TickMetrics.PhaseScope autosaveTiming = TickMetrics.Measure(TickPhase.Autosave);
                 using ProfilerZone autosaveProfile = Profiler.Zone("World.Autosave");
                 if (requested != autosaveRequest) {
                     autosaveRequest = requested;

@@ -14,6 +14,7 @@ public sealed partial class Dimension {
     const int ChunkStorageSaveBudgetMilliseconds = 1;
     const int MaximumChunkSavesPerTick = 64;
     const int SaveGroupLimit = 1024;
+    const int StorageCompletionBudgetMilliseconds = 4;
     const int MaximumStorageCompletionsPerTick = 256;
     readonly Dictionary<long, long> storageRequests = new(ChunkKeyComparer.Instance);
     readonly Dictionary<long, long> dirtyChunks = new(ChunkKeyComparer.Instance);
@@ -74,10 +75,11 @@ public sealed partial class Dimension {
         return false;
     }
 
-    void TickStorageCompletions() {
+    void TickStorageCompletions(bool flush = false) {
         if (!CompletedStorage.TryDequeue(out WorldStorageCompletion completion)) return;
 
         using ProfilerZone profile = Profiler.Zone("Dimension.TickStorageCompletions");
+        long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency * StorageCompletionBudgetMilliseconds / 1000;
         int processed = 0;
         do {
             long key = GetKey(completion.Key.X, completion.Key.Z);
@@ -96,7 +98,8 @@ public sealed partial class Dimension {
                     World?.Storage?.ReleaseRead(completion.DataBytes - retainedBytes);
                     break;
             }
-        } while (++processed < MaximumStorageCompletionsPerTick && CompletedStorage.TryDequeue(out completion));
+        } while (++processed < MaximumStorageCompletionsPerTick &&
+            (flush || Stopwatch.GetTimestamp() < deadline) && CompletedStorage.TryDequeue(out completion));
     }
 
     void CompleteChunkWrite(long key, WorldStorageCompletion completion) {
@@ -321,7 +324,7 @@ public sealed partial class Dimension {
         while (saveGroups.Values.Any(static group => !group.Failed)) {
             foreach (ChunkSaveGroup group in saveGroups.Values) QueueSaveGroup(storage, group, long.MaxValue, force: true);
             Thread.Sleep(1);
-            TickStorageCompletions();
+            TickStorageCompletions(flush: true);
             LoadEntities(flush: true);
         }
 
@@ -331,7 +334,7 @@ public sealed partial class Dimension {
             SaveEntities(flush: true);
             Thread.Sleep(1);
             foreach (Dimension dimension in World.Dimensions.Values) {
-                dimension.TickStorageCompletions();
+                dimension.TickStorageCompletions(flush: true);
                 dimension.LoadEntities(flush: true);
             }
         }
@@ -353,7 +356,7 @@ public sealed partial class Dimension {
                 entries
             )) {
                 Thread.Sleep(1);
-                TickStorageCompletions();
+                TickStorageCompletions(flush: true);
                 LoadEntities(flush: true);
             }
 

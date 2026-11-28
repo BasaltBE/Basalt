@@ -157,6 +157,9 @@ public sealed partial class Dimension : IDisposable {
 
     public ReadOnlySpan<Player> GetPlayers() => Volatile.Read(ref players);
 
+    public ReadOnlySpan<Entity> GetChunkEntities(int chunkX, int chunkZ) =>
+        EntityIndex.GetChunkEntities(chunkX, chunkZ);
+
     public ReadOnlySpan<Entity> GetEntities(bool playersOnly = false) {
         if (playersOnly) return Volatile.Read(ref players);
         if (Volatile.Read(ref entitySnapshot) is { } snapshot) return snapshot;
@@ -229,7 +232,7 @@ public sealed partial class Dimension : IDisposable {
         ArgumentNullException.ThrowIfNull(entity);
         if (entity is Player) throw new ArgumentException("Add players through World.AddPlayer.", nameof(entity));
         if (entity.SpawnedDimension is not null) throw new InvalidOperationException("Entity already belongs to a dimension.");
-        if (World?.Storage is { SupportsEntities: true } storage) {
+        if (entity.Persistent && World?.Storage is { SupportsEntities: true } storage) {
             if (entity.StorageOwner?.World != World) entity.StorageId = null;
             entity.StorageId ??= storage.AllocateEntityId();
         } else {
@@ -444,7 +447,9 @@ public sealed partial class Dimension : IDisposable {
         return new ChunkRequestBatchResult(queued, alreadyLoaded, alreadyPending, queueFull);
     }
 
-    public int DrainGeneratedChunks() {
+    public int DrainGeneratedChunks() => DrainGeneratedChunks(long.MaxValue);
+
+    int DrainGeneratedChunks(long deadline) {
         World?.CheckOwnership();
         if (!completed.TryDequeue(out ChunkGenerationResult result)) return 0;
 
@@ -475,7 +480,7 @@ public sealed partial class Dimension : IDisposable {
                     chunks.Remove(result.Key);
                 }
             }
-        } while (completed.TryDequeue(out result));
+        } while (Stopwatch.GetTimestamp() < deadline && completed.TryDequeue(out result));
 
         if (error is not null) {
             throw new InvalidOperationException("Chunk generation failed.", error);
@@ -767,12 +772,16 @@ public sealed partial class Dimension : IDisposable {
         if (World is null) ChunkSendBudgetRemaining = Stopwatch.Frequency * ChunkSendBudgetMilliseconds / 1000;
 
         TickValue++;
-        TickStorageCompletions();
-        LoadEntities();
-        DrainGeneratedChunks();
+        using (TickMetrics.Measure(TickPhase.ChunkLoading)) {
+            TickStorageCompletions();
+            LoadEntities();
+            long generationDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * StorageCompletionBudgetMilliseconds / 1000;
+            DrainGeneratedChunks(generationDeadline);
+        }
 
         ReadOnlySpan<Player> areaPlayers = GetPlayers();
         if (playerAreas.Count != 0 || !areaPlayers.IsEmpty) {
+            using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.SimulationAreas);
             using ProfilerZone zone = Profiler.Zone("Dimension.UpdateSimulationAreas");
             foreach ((Player player, var area) in playerAreas) {
                 if (!player.Spawned || player.Disposed || player.SpawnedDimension != this) expiredAreas.Add(player);
@@ -800,6 +809,7 @@ public sealed partial class Dimension : IDisposable {
         if (scheduledChunkHeads.Count != 0 || queuedFluidChunks.Count != 0 ||
             overdueScheduledChunks != 0 || oldestScheduledTickOverdue != 0 ||
             scheduledChunks.Count != 0 && TickValue % 20 == 0) {
+            using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.ScheduledBlocks);
             using ProfilerZone zone = Profiler.Zone("Dimension.ScheduledBlockUpdates");
             int updatesProcessed = 0;
             dispatchedScheduledChunks.Clear();
@@ -894,6 +904,7 @@ public sealed partial class Dimension : IDisposable {
         }
 
         if (simulatedChunks.Count != 0) {
+            using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.Simulation);
             using ProfilerZone zone = Profiler.Zone("Dimension.SimulateChunks");
             EntityIndex.Collect(simulatedChunks, simulation);
             var server = World?.Server;
@@ -960,6 +971,7 @@ public sealed partial class Dimension : IDisposable {
         ReadOnlySpan<Player> currentPlayers = GetPlayers();
         int startPlayer = currentPlayers.IsEmpty ? 0 : nextPlayerTick % currentPlayers.Length;
         if (!currentPlayers.IsEmpty) {
+            using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.Players);
             using ProfilerZone zone = Profiler.Zone("Dimension.TickPlayers");
             for (int offset = 0; offset < currentPlayers.Length; offset++) {
                 Player player = currentPlayers[(startPlayer + offset) % currentPlayers.Length];
@@ -976,9 +988,10 @@ public sealed partial class Dimension : IDisposable {
             nextPlayerTick = (startPlayer + 1) % currentPlayers.Length;
         }
 
-        Redstone.Update(this);
+        using (TickMetrics.Measure(TickPhase.Redstone)) Redstone.Update(this);
 
         if (!currentPlayers.IsEmpty) {
+            using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.ChunkSends);
             using ProfilerZone zone = Profiler.Zone("Dimension.SendChunks");
             bool sentChunk;
             do {
@@ -999,10 +1012,13 @@ public sealed partial class Dimension : IDisposable {
             } while (sentChunk && (World?.ChunkSendBudgetRemaining ?? ChunkSendBudgetRemaining) > 0);
         }
 
-        TickStorageSaves();
-        SaveEntities();
+        using (TickMetrics.Measure(TickPhase.StorageSaves)) {
+            TickStorageSaves();
+            SaveEntities();
+        }
 
         if (!currentPlayers.IsEmpty) {
+            using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.PacketFlush);
             using ProfilerZone zone = Profiler.Zone("Dimension.FlushPlayerPackets");
             foreach (Player player in currentPlayers) {
                 if (player.Disposed) continue;

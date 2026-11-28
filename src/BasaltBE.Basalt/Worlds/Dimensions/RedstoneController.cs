@@ -157,7 +157,7 @@ internal sealed partial class RedstoneController {
                             dirty.Add(position);
                             connectionDirty.Add(position);
                             chunkLoadRebuild.Add(position);
-                            if (components.Count == 0) continue;
+                            if (components.Count == 0 || (x is > 0 and < 15 && z is > 0 and < 15)) continue;
 
                             for (int offsetX = -1; offsetX <= 1; offsetX++) {
                                 for (int neighborY = y - 1; neighborY <= y + 1; neighborY++) {

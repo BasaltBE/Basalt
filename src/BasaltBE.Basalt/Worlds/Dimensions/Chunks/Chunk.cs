@@ -157,6 +157,9 @@ public sealed class Chunk(int x, int z) {
         SetRuntimeActor(x, y, z, block.Actor);
     }
 
+    public IEnumerable<CompoundTag> GetBlockActorData() =>
+        blockActors is { } actors ? actors.Values : Array.Empty<CompoundTag>();
+
     public CompoundTag? GetBlockNbt(int x, int y, int z) {
         BlockStorage.GetIndex(x, y & 15, z);
         return blockActors?.GetValueOrDefault((x, y, z));
