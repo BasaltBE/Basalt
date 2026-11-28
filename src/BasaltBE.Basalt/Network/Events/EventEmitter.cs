@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using Basalt.Binary;
 using BasaltBE.Basalt.Entities;
@@ -47,6 +48,7 @@ public sealed class EventEmitter {
         }
 
         public void Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
+            long started = Stopwatch.GetTimestamp();
             TPacket packet = new();
             int offset = 0;
             try {
@@ -77,6 +79,7 @@ public sealed class EventEmitter {
                 return;
             }
 
+            long decoded = Stopwatch.GetTimestamp();
             try {
                 using (Profiler.Zone("Network.HandlePacket")) {
                     foreach (Action<NetworkPeer, Player?, TPacket> subscriber in Volatile.Read(ref subscribers))
@@ -85,6 +88,15 @@ public sealed class EventEmitter {
             } finally {
                 if (packet is LoginPacket login && MemoryMarshal.TryGetArray(login.ConnectionRequest, out ArraySegment<byte> request))
                     CryptographicOperations.ZeroMemory(request.AsSpan());
+
+                long completed = Stopwatch.GetTimestamp();
+                if (Stopwatch.GetElapsedTime(started, completed).TotalMilliseconds >= 50) {
+                    double decode = Stopwatch.GetElapsedTime(started, decoded).TotalMilliseconds;
+                    double handle = Stopwatch.GetElapsedTime(decoded, completed).TotalMilliseconds;
+                    Logger.Scoped("Network").Debug(FormattableString.Invariant(
+                        $"Slow inbound packet {typeof(TPacket).Name} (ID: 0x{packetId:X}, decode: {decode:F3} ms, handling: {handle:F3} ms)."
+                    ));
+                }
             }
         }
     }

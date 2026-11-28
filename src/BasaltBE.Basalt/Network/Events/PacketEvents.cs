@@ -29,4 +29,5 @@ public static class PacketEvents {
     public static readonly PacketEvent<NetworkSettingsPacket> NetworkSettings = new();
     public static readonly PacketEvent<PacketViolationWarningPacket> PacketViolationWarning = new();
     public static readonly PacketEvent<ModalFormResponsePacket> ModalFormResponse = new(101);
+    public static readonly PacketEvent<ServerboundDataStorePacket> ServerboundDataStore = new(332);
 }
