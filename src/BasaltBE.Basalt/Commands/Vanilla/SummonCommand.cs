@@ -24,8 +24,8 @@ public sealed class SummonCommand : Command {
         EntityType? type = EntityPalette.Find(chickenJockey
             ? "minecraft:chicken"
             : requested.Contains(':') ? requested : $"minecraft:{requested}");
-        if (type is null) return new(false, "Unable to summon object.");
-        if (type.Summonable == false) return new(false, "Unable to summon object.");
+        if (type is null) return new(false, "§cUnable to summon object.§r");
+        if (type.Summonable == false) return new(false, "§cUnable to summon object.§r");
 
         Dimension? dimension = context.Player?.Dimension;
         float x = 0.5f;
@@ -46,11 +46,11 @@ public sealed class SummonCommand : Command {
             }
         }
 
-        if (dimension is null) return new(false, "Unable to summon object.");
+        if (dimension is null) return new(false, "§cUnable to summon object.§r");
 
         if (chickenJockey) {
             EntityType? zombieType = EntityPalette.Find("minecraft:zombie");
-            if (zombieType is null) return new(false, "Unable to summon object.");
+            if (zombieType is null) return new(false, "§cUnable to summon object.§r");
 
             Entity chicken = new(type);
             chicken.Position.X = x;
@@ -73,6 +73,6 @@ public sealed class SummonCommand : Command {
             entity.Position.Z = z;
             entity.Spawn(dimension);
         }
-        return new(true, "Object successfully summoned.");
+        return new(true, "§7Summoned §a{requested}§7.§r");
     }
 }

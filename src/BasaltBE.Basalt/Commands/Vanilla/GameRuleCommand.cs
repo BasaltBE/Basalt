@@ -15,7 +15,7 @@ public sealed class GameRuleCommand : Command {
     public override CommandResult Execute(CommandContext context) {
         string name = context.Get<string>("rule");
         if (!Enum.TryParse(name, ignoreCase: true, out GameRule rule) || !Enum.IsDefined(rule))
-            return new(false, $"Unknown game rule '{name}'.");
+            return new(false, $"§cUnknown game rule '{name}'.§r");
 
         World world = context.Player?.Dimension.World ?? context.Server.GetWorld();
 
@@ -24,10 +24,10 @@ public sealed class GameRuleCommand : Command {
             bool changed = world.GameRules.Set(rule, value);
             string state = value ? "true" : "false";
             return new(true, changed
-                ? $"Game rule {name} has been updated to {state}."
-                : $"Game rule {name} is already {state}.");
+                ? $"§7Game rule §a{name} §7has been updated to §a{state}§7.§r"
+                : $"§7Game rule §a{name} §7is already §a{state}§7.§r");
         }
 
-        return new(true, $"Game rule {name} is {(world.GameRules.Get(rule) ? "true" : "false")}.");
+        return new(true, $"§7Game rule §a{name} §7is §a{(world.GameRules.Get(rule) ? "true" : "false")}§7.§r");
     }
 }

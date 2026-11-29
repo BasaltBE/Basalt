@@ -64,7 +64,7 @@ public sealed class FillCommand : Command {
             }
         }
 
-        if (dimension is null) return new(false, "No dimension is available.");
+        if (dimension is null) return new(false, "§cNo dimension is available.§r");
 
         BlockPos from = context.Get<BlockPos>("from");
         BlockPos to = context.Get<BlockPos>("to");
@@ -76,25 +76,25 @@ public sealed class FillCommand : Command {
         int maximumZ = Math.Max(from.Z, to.Z);
 
         if (minimumY < dimension.MinimumY || maximumY > dimension.MaximumY)
-            return new(false, "Cannot place blocks outside of the world.");
+            return new(false, "§cCannot place blocks outside of the world.§r");
 
         if (minimumX < -30_000_000 || maximumX > 30_000_000 || minimumZ < -30_000_000 || maximumZ > 30_000_000)
-            return new(false, "Cannot place blocks outside of the world.");
+            return new(false, "§cCannot place blocks outside of the world.§r");
 
         decimal volume = (maximumX - (decimal)minimumX + 1) * (maximumY - (decimal)minimumY + 1) *
             (maximumZ - (decimal)minimumZ + 1);
         if (volume > MaximumBlocks)
             return new(false, string.Format(CultureInfo.InvariantCulture,
-                "Too many blocks in the specified area ({0} > {1}).", volume, MaximumBlocks));
+                "§cToo many blocks in the specified area ({0} > {1}).§r", volume, MaximumBlocks));
 
         BlockType blockType = context.Get<BlockType>("tileName");
         BlockPermutation? target = BlockPalette.FindDefaultPermutation(blockType.Identifier);
-        if (target is null) return new(false, $"Cannot fill with block '{blockType.Identifier}'.");
+        if (target is null) return new(false, $"§cCannot fill with block '{blockType.Identifier}'.§r");
 
         bool hasBlockStates = Array.Exists(context.Parameters, static parameter => parameter.Name == "blockStates");
         if (hasBlockStates && context.Get<BlockState>("blockStates") is { } blockStates) {
             target = BlockPalette.Find(blockType.Identifier, target.State, blockStates);
-            if (target is null) return new(false, $"Invalid block states for '{blockType.Identifier}'.");
+            if (target is null) return new(false, $"§cInvalid block states for '{blockType.Identifier}'.§r");
         }
 
         string mode = Array.Exists(context.Parameters, static parameter => parameter.Name == "oldBlockHandling")
@@ -108,14 +108,14 @@ public sealed class FillCommand : Command {
             : null;
 
         if (filterType is not null && mode != "replace")
-            return new(false, "A replacement block can only be used with the replace fill mode.");
+            return new(false, "§cA replacement block can only be used with the replace fill mode.§r");
         if (filterStates is not null && filterType is null)
-            return new(false, "A replacement block is required when block states are specified.");
+            return new(false, "§cA replacement block is required when block states are specified.§r");
         BlockPermutation? filterDefault = filterType is null ? null : BlockPalette.FindDefaultPermutation(filterType.Identifier);
-        if (filterType is not null && filterDefault is null) return new(false, $"Cannot filter by block '{filterType.Identifier}'.");
+        if (filterType is not null && filterDefault is null) return new(false, $"§cCannot filter by block '{filterType.Identifier}'.§r");
         if (filterType is not null && filterStates is not null &&
             BlockPalette.Find(filterType.Identifier, filterDefault!.State, filterStates) is null)
-            return new(false, $"Invalid replacement block states for '{filterType.Identifier}'.");
+            return new(false, $"§cInvalid replacement block states for '{filterType.Identifier}'.§r");
 
         Dictionary<(int X, int Y, int Z), List<UpdateSubChunkNetworkBlockInfo>> updates = [];
         HashSet<(int X, int Y, int Z)> neighbors = [];
@@ -215,7 +215,7 @@ public sealed class FillCommand : Command {
         foreach ((int x, int y, int z) in neighbors) dimension.UpdateNeighbor(x, y, z);
 
         return filled == 0
-            ? new(false, "No blocks filled")
-            : new(true, string.Format(CultureInfo.InvariantCulture, "{0} blocks filled", filled));
+            ? new(false, "§cNo blocks filled§r")
+            : new(true, string.Format(CultureInfo.InvariantCulture, "§a{0} §7blocks filled.§r", filled));
     }
 }

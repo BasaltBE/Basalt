@@ -22,12 +22,12 @@ public sealed class GameModeCommand : Command {
             "sp" or "spectator" => GameType.Spectator,
             _ => GameType.Undefined
         };
-        if (gameType == GameType.Undefined) return new(false, $"Game mode '{mode}' is invalid.");
+        if (gameType == GameType.Undefined) return new(false, $"§cGame mode '{mode}' is invalid.§r");
 
         Entity[]? selected = context.Get<Entity[]?>("player");
         if (selected is null && context.Player is { } executor) selected = [executor];
-        if (selected is null || selected.Length == 0) return new(false, "No players matched the target.");
-        if (selected.Length > 128) return new(false, "Select no more than 128 players.");
+        if (selected is null || selected.Length == 0) return new(false, "§cNo players matched the target.§r");
+        if (selected.Length > 128) return new(false, "§cSelect no more than 128 players.§r");
 
         List<string> changed = [];
         foreach (Entity entity in selected) {
@@ -37,12 +37,12 @@ public sealed class GameModeCommand : Command {
             changed.Add(player.Username);
         }
 
-        if (changed.Count == 0) return new(false, "No selected players are online and spawned.");
+        if (changed.Count == 0) return new(false, "§cNo selected players are online and spawned.§r");
 
         string gameMode = gameType.ToString().ToLowerInvariant();
         if (context.Player is { } sender && changed.Count == 1 && changed[0] == sender.Username)
-            return new(true, $"Set own game mode to {gameMode}.");
-        if (changed.Count == 1) return new(true, $"Set {changed[0]}'s game mode to {gameMode}.");
-        return new(true, $"Set game mode to {gameMode} for {string.Join(", ", changed)}.");
+            return new(true, $"§7Set own game mode to §a{gameMode}§7.§r");
+        if (changed.Count == 1) return new(true, $"§7Set §a{changed[0]}§7's game mode to §a{gameMode}§7.§r");
+        return new(true, $"§7Set game mode to §a{gameMode} §7for §a{string.Join("§7, §a", changed)}§7.§r");
     }
 }

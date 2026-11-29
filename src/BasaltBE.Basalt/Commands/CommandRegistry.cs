@@ -66,24 +66,24 @@ public sealed class CommandRegistry(Server server) {
         if (!ReferenceEquals(executor.Server, server))
             throw new ArgumentException("The executor belongs to another server.", nameof(executor));
         if (input.Length > MaximumCommandLength || Encoding.UTF8.GetByteCount(input) > MaximumCommandLength)
-            return new(false, "Command is too long.");
+            return new(false, "§cCommand is too long.§r");
         foreach (char character in input) {
-            if (char.IsControl(character)) return new(false, "Command contains a control character.");
+            if (char.IsControl(character)) return new(false, "§cCommand contains a control character.§r");
         }
         ReadOnlySpan<char> text = input.AsSpan().Trim();
         if (!text.IsEmpty && text[0] == '/') text = text[1..];
 
         CommandReader reader = new(text);
         Command? definition = ReadCommand(ref reader);
-        if (definition is null) return new(false, "Unknown command.");
+        if (definition is null) return new(false, "§cUnknown command.§r");
 
-        if (!executor.Allows(definition.Permission)) return new(false, "You do not have permission to use this command.");
+        if (!executor.Allows(definition.Permission)) return new(false, "§cYou do not have permission to use this command.§r");
 
         bool exclusive = server.Started && server.Properties.Ticking == "world" &&
             !definition.Concurrent && !server.Gameplay.IsWriteLockHeld;
 
-        if (exclusive && server.Gameplay.IsReadLockHeld) return new(false, "Queue gameplay commands from tick listeners.");
-        if (exclusive && !server.Gameplay.TryEnterWriteLock(0)) return new(false, "Gameplay is busy. Please try the command again.");
+        if (exclusive && server.Gameplay.IsReadLockHeld) return new(false, "§cQueue gameplay commands from tick listeners.§r");
+        if (exclusive && !server.Gameplay.TryEnterWriteLock(0)) return new(false, "§cGameplay is busy. Please try the command again.§r");
 
         try {
             CommandContext context = new(executor);
@@ -112,7 +112,7 @@ public sealed class CommandRegistry(Server server) {
                 if (valid && arguments.Complete) return definition.Execute(context);
             }
 
-            return new(false, $"Usage: {definition.GetUsage()}");
+            return new(false, $"§cUsage: {definition.GetUsage()}§r");
         } finally {
             if (exclusive) server.Gameplay.ExitWriteLock();
         }
@@ -212,12 +212,12 @@ public sealed class CommandRegistry(Server server) {
 
                 result = admitted
                     ? Execute(request.Command, request.Executor)
-                    : new(false, "Gameplay is busy. The command was not run.");
+                    : new(false, "§cGameplay is busy. The command was not run.§r");
             } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
-                result = new(false, "A player disconnected while the command was running. Some changes may have been applied.");
+                result = new(false, "§cA player disconnected while the command was running. Some changes may have been applied.§r");
             } catch (Exception error) {
                 Logger.Scoped("Commands").Error($"Command execution failed (command: {request.Command}): {error}");
-                result = new(false, "Command execution failed.");
+                result = new(false, "§cCommand execution failed.§r");
             } finally {
                 if (exclusive && admitted) server.Gameplay.ExitWriteLock();
             }

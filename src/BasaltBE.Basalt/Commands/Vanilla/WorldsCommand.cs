@@ -46,7 +46,7 @@ public sealed class WorldsCommand : Command {
     public override CommandResult Execute(CommandContext context) {
         if (context.Parameters.Length == 0) return ListWorlds(context.Server);
 
-        if (context.Parameters[0].Name != "action") return new(false, GetUsage());
+        if (context.Parameters[0].Name != "action") return new(false, $"§c{GetUsage()}§r");
 
         if (context.Get<string>("action") == "create" && context.Parameters.Length == 2) {
             string name = context.Get<string>("name");
@@ -60,10 +60,10 @@ public sealed class WorldsCommand : Command {
             } catch (Exception error) when (
                 error is ArgumentException or InvalidOperationException or KeyNotFoundException or IOException or UnauthorizedAccessException
             ) {
-                return new(false, error.Message);
+                return new(false, $"§c{error.Message}§r");
             }
 
-            return new(true, $"Created world {name}.");
+            return new(true, $"§7Created world §a{name}§7.§r");
         }
 
         if (context.Get<string>("action") == "dimension" && context.Parameters.Length == 6) {
@@ -71,7 +71,7 @@ public sealed class WorldsCommand : Command {
             try {
                 targetWorld = context.Server.GetWorld(context.Get<string>("world"));
             } catch (KeyNotFoundException) {
-                return new(false, "That world is not loaded.");
+                return new(false, "§cThat world is not loaded.§r");
             }
 
             DimensionType type = Enum.Parse<DimensionType>(context.Get<string>("type"), ignoreCase: true);
@@ -82,15 +82,15 @@ public sealed class WorldsCommand : Command {
             } catch (Exception error) when (
                 error is ArgumentException or InvalidOperationException or KeyNotFoundException
             ) {
-                return new(false, error.Message);
+                return new(false, $"§c{error.Message}§r");
             }
 
-            return new(true, $"Added dimension {dimensionIdentifier} ({context.Get<string>("type")}) to {targetWorld.Identifier}.");
+            return new(true, $"§7Added dimension §a{dimensionIdentifier} §7({context.Get<string>("type")}) to §a{targetWorld.Identifier}§7.§r");
         }
 
         if (context.Get<string>("action") == "tp" && context.Parameters.Length == 3) {
             if (context.Player is not { Spawned: true, Disposed: false } player)
-                return new(false, "Only a spawned player can switch worlds.");
+                return new(false, "§cOnly a spawned player can switch worlds.§r");
 
             World world;
             try {
@@ -99,7 +99,7 @@ public sealed class WorldsCommand : Command {
             } catch (Exception error) when (
                 error is ArgumentException or InvalidOperationException or KeyNotFoundException or IOException or UnauthorizedAccessException
             ) {
-                return new(false, error.Message);
+                return new(false, $"§c{error.Message}§r");
             }
 
             Dimension? dimension = context.Arguments[2] is string identifier
@@ -111,16 +111,16 @@ public sealed class WorldsCommand : Command {
                     break;
                 }
 
-            if (dimension is null) return new(false, "That dimension is not configured in the world.");
+            if (dimension is null) return new(false, "§cThat dimension is not configured in the world.§r");
 
             if (ReferenceEquals(player.Dimension, dimension))
-                return new(true, $"You are already in {world.Identifier}/{dimension.Identifier}.");
+                return new(true, $"§7You are already in §a{world.Identifier}/{dimension.Identifier}§7.§r");
 
             player.TransferTo(dimension);
-            return new(true, $"Moved to {world.Identifier}/{dimension.Identifier}.");
+            return new(true, $"§7Moved to §a{world.Identifier}/{dimension.Identifier}§7.§r");
         }
 
-        return new(false, GetUsage());
+        return new(false, $"§c{GetUsage()}§r");
     }
 
     private static CommandResult ListWorlds(Server server) {
@@ -133,7 +133,7 @@ public sealed class WorldsCommand : Command {
                     .Where(name => !loadedNames.Contains(name)).Order(StringComparer.OrdinalIgnoreCase).ToArray()
                 : [];
         } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
-            return new(false, $"Could not list saved worlds: {error.Message}");
+            return new(false, $"§cCould not list saved worlds: {error.Message}§r");
         }
 
         StringBuilder output = new();

@@ -17,11 +17,11 @@ public sealed class SetWorldSpawnCommand : Command {
         World world = context.Player?.World ?? context.Server.GetWorld();
         Dimension? dimension = world.GetDimension(DimensionType.Overworld);
         if (dimension is null || context.Player is { } player && !ReferenceEquals(player.Dimension, dimension))
-            return new(false, "The world spawn can not be set in this dimension");
+            return new(false, "§cThe world spawn can not be set in this dimension§r");
 
         BlockPos? position = context.Get<BlockPos?>("position");
         if (position is null) {
-            if (context.Player is not { } sender) return new(false, "Specify a spawn position.");
+            if (context.Player is not { } sender) return new(false, "§cSpecify a spawn position.§r");
             position = new BlockPos {
                 X = (int)MathF.Floor(sender.Position.X),
                 Y = (int)MathF.Floor(sender.Position.Y),
@@ -30,10 +30,10 @@ public sealed class SetWorldSpawnCommand : Command {
         }
         if (Math.Abs((long)position.X) > 30_000_000 || Math.Abs((long)position.Z) > 30_000_000 ||
             position.Y < dimension.MinimumY || position.Y > dimension.MaximumY)
-            return new(false, "Cannot set the world spawn outside of the world.");
+            return new(false, "§cCannot set the world spawn outside of the world.§r");
 
         world.SetSpawn(position);
         return new(true, string.Create(CultureInfo.InvariantCulture,
-            $"Set the world spawn point to ({position.X}, {position.Y}, {position.Z})"));
+            $"§7Set the world spawn point to §a({position.X}, {position.Y}, {position.Z})§r"));
     }
 }
