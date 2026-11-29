@@ -795,21 +795,6 @@ internal sealed class InventoryTransactionHandler {
             permutation = BlockPalette.Find(permutation.Identifier, permutation.State, "upside_down_bit", upsideDown) ?? permutation;
         }
 
-        if (blockType?.Solid == true) {
-            bool collision = Collides(player, permutation, x, y, z);
-            foreach (Player viewer in player.Dimension.GetChunkViewers(x >> 4, z >> 4)) {
-                if (viewer.Spawned && !viewer.Disposed && !ReferenceEquals(viewer, player) && Collides(viewer, permutation, x, y, z)) {
-                    collision = true;
-                    break;
-                }
-            }
-            if (collision) {
-                RepairPlacement(player, use);
-                inventory.Inventory.UpdateSlot(use.Slot);
-                return false;
-            }
-        }
-
         if (permutation.State.Values.ContainsKey("pillar_axis")) {
             string axis = use.Face is 4 or 5 ? "x" : use.Face is 2 or 3 ? "z" : "y";
             permutation = BlockPalette.Find(permutation.Identifier, permutation.State, "pillar_axis", axis) ?? permutation;
@@ -830,6 +815,25 @@ internal sealed class InventoryTransactionHandler {
             RepairPlacement(player, use);
             inventory.Inventory.UpdateSlot(use.Slot);
             return false;
+        }
+
+        Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
+        ReadOnlySpan<BlockCollisionBox> shape = boxes[..permutation.GetCollisionBoxes(boxes)];
+        if (!shape.IsEmpty) {
+            bool collision = Collides(player, shape, x, y, z);
+            if (!collision) {
+                foreach (Player viewer in player.Dimension.GetChunkViewers(x >> 4, z >> 4)) {
+                    if (viewer.Spawned && !viewer.Disposed && viewer != player && Collides(viewer, shape, x, y, z)) {
+                        collision = true;
+                        break;
+                    }
+                }
+            }
+            if (collision) {
+                RepairPlacement(player, use);
+                inventory.Inventory.UpdateSlot(use.Slot);
+                return false;
+            }
         }
 
         if (player.Network.Server.Events.HasSubscribers<PlayerPlaceBlockEvent>()) {
@@ -869,14 +873,12 @@ internal sealed class InventoryTransactionHandler {
         return true;
     }
 
-    private static bool Collides(Player player, BlockPermutation block, int x, int y, int z) {
+    private static bool Collides(Player player, ReadOnlySpan<BlockCollisionBox> boxes, int x, int y, int z) {
         bool lowPose = player.Flags.Get(ActorFlag.Swimming) || player.Flags.Get(ActorFlag.Gliding) || player.Flags.Get(ActorFlag.Crawling);
         bool sneaking = player.Flags.Get(ActorFlag.Sneaking);
         float feet = player.Position.Y;
         float height = lowPose ? 0.6f : sneaking ? 1.5f : 1.8f;
-        Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
-        int count = block.GetCollisionBoxes(boxes);
-        foreach (BlockCollisionBox box in boxes[..count]) {
+        foreach (BlockCollisionBox box in boxes) {
             if (player.Position.X + 0.3f > x + box.MinX && player.Position.X - 0.3f < x + box.MaxX &&
                 player.Position.Z + 0.3f > z + box.MinZ && player.Position.Z - 0.3f < z + box.MaxZ &&
                 feet + height > y + box.MinY && feet < y + box.MaxY)

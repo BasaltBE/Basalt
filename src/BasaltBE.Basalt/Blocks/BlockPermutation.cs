@@ -33,6 +33,20 @@ public sealed class BlockPermutation {
             return customBoxes.Length;
         }
 
+        if (Identifier is "minecraft:chest" or "minecraft:trapped_chest" or "minecraft:ender_chest") {
+            boxes[0] = new(1f / 16, 0, 1f / 16, 15f / 16, 14f / 16, 15f / 16);
+            return 1;
+        }
+
+        if (Identifier == "minecraft:hopper") {
+            boxes[0] = new(0.25f, 0, 0.25f, 0.75f, 0.625f, 0.75f);
+            boxes[1] = new(0, 0.625f, 0, 1, 1, 0.125f);
+            boxes[2] = new(0, 0.625f, 0.875f, 1, 1, 1);
+            boxes[3] = new(0, 0.625f, 0.125f, 0.125f, 1, 0.875f);
+            boxes[4] = new(0.875f, 0.625f, 0.125f, 1, 1, 0.875f);
+            return 5;
+        }
+
         if (State.Values.Count == 0 && Identifier != "minecraft:grass_path") {
             if (type?.Solid != true) return 0;
             boxes[0] = new(0, 0, 0, 1, 1, 1);
