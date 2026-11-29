@@ -165,6 +165,8 @@ world/
 !src/BasaltBE.Client/World/
 !src/BasaltBE.Client/World/**
 players/
+!/src/BasaltBE.Basalt/Events/Players/
+!/src/BasaltBE.Basalt/Events/Players/**
 behavior_packs/
 resource_packs/
 development_behavior_packs/
