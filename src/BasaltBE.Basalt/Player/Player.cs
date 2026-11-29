@@ -116,6 +116,7 @@ public sealed class Player : Entity, IDisposable {
     }
 
     public override void Tick() {
+        if (GetTrait<EntityMovementTrait>() is { } movement) movement.PlayerCombatMotion = default;
         base.Tick();
         if (!Spawned || Disposed || scoreboards is null) return;
 

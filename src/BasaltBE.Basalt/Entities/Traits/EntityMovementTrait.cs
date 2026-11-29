@@ -8,6 +8,7 @@ using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Entities.Types.Components;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Protocol.Types;
+using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Enums;
 
 namespace BasaltBE.Basalt.Entities.Traits;
@@ -32,14 +33,15 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     internal float AiMotionZ;
     internal bool AiJump;
     public readonly Vec3 Motion = new();
+    internal Vector3 PlayerCombatMotion;
     public float Gravity = 0.08f;
     public float Drag = 0.02f;
     public bool VerticalDragBeforeGravity;
     public float TerminalVelocity = -3.92f;
     public float MovementSpeed = 0.1f;
-    public const float KnockbackHorizontal = 0.3f;
-    public const float KnockbackVertical = 0.435f;
-    public const float KnockbackVerticalLimit = 0.435f;
+    public const float KnockbackHorizontal = 0.4f;
+    public const float KnockbackVertical = 0.4f;
+    public const float KnockbackVerticalLimit = 0.4f;
     internal bool Grounded;
     bool smallEntity;
     public bool Jumping;
@@ -116,8 +118,9 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             Entity.SpawnedDimension is not Dimension dimension)
             return;
 
-        float aiMotionX = AiMotionX;
-        float aiMotionZ = AiMotionZ;
+        bool noAi = Entity.Flags.Get(ActorFlag.NoAi);
+        float aiMotionX = noAi ? 0 : AiMotionX;
+        float aiMotionZ = noAi ? 0 : AiMotionZ;
         AiMotionX = 0;
         AiMotionZ = 0;
         if (Entity.SimulationAge < KnockbackUntilTick) aiMotionX = aiMotionZ = 0;
@@ -125,7 +128,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         FluidContact fluid = Entity.GetFluidContact();
         bool water = fluid.WaterDepth > 0;
         bool lava = !water && fluid.LavaDepth > 0;
-        bool aiJump = AiJump && Grounded && !water && !lava;
+        bool aiJump = !noAi && AiJump && Grounded && !water && !lava;
         AiJump = false;
         bool gravity = Entity.Flags.Get(ActorFlag.HasGravity);
         if (!gravity && Motion.X == 0 && Motion.Y == 0 && Motion.Z == 0 &&
@@ -281,27 +284,37 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         return motion;
     }
 
-    internal bool CalculateKnockback(Entity source, Vec3 velocity) {
+    internal bool CalculateKnockback(Entity source, Vec3 velocity, Vector3? direction = null) {
         using ProfilerZone profile = Profiler.Zone("EntityMovement.CalculateKnockback");
+        double x = direction?.X ?? ((double)Entity.Position.X - source.Position.X);
+        double z = direction?.Z ?? ((double)Entity.Position.Z - source.Position.Z);
+        double length = Math.Sqrt(x * x + z * z);
+        if (length == 0) return false;
+
         float resistance = Math.Clamp(Entity.Attributes.Get("minecraft:knockback_resistance")?.Current ?? 0, 0, 1);
-        float strength = 1 - resistance;
-        if (AiMotionX * AiMotionX + AiMotionZ * AiMotionZ > 0.0001f) strength *= 0.8f;
-        if (strength == 0) return false;
+        if (resistance > 0 && Random.Shared.NextDouble() <= resistance) return false;
 
-        float x = Entity.Position.X - source.Position.X;
-        float z = Entity.Position.Z - source.Position.Z;
-        float length = MathF.Sqrt(x * x + z * z);
-        if (length <= 0.0001f) {
-            float yaw = source.Rotation.Y * (MathF.PI / 180);
-            x = -MathF.Sin(yaw);
-            z = MathF.Cos(yaw);
-            length = 1;
-        }
-
-        float inverseLength = 1 / length;
-        velocity.X = Motion.X * 0.5f + x * inverseLength * KnockbackHorizontal * strength;
-        velocity.Y = MathF.Min(Motion.Y * 0.5f + KnockbackVertical * strength, KnockbackVerticalLimit);
-        velocity.Z = Motion.Z * 0.5f + z * inverseLength * KnockbackHorizontal * strength;
+        Vector3 previous = CombatMotion;
+        double scale = KnockbackHorizontal / length;
+        velocity.X = (float)(previous.X * 0.5 + x * scale);
+        velocity.Y = MathF.Min(previous.Y * 0.5f + KnockbackVertical, KnockbackVerticalLimit);
+        velocity.Z = (float)(previous.Z * 0.5 + z * scale);
         return true;
+    }
+
+    internal Vector3 CombatMotion => Entity is Player ? PlayerCombatMotion : new(Motion.X, Motion.Y, Motion.Z);
+
+    internal void ApplyCombatMotion(Dimension dimension, SetActorMotionPacket packet) {
+        if (Entity is Player player) {
+            Vec3 motion = packet.Motion;
+            PlayerCombatMotion = new(motion.X, motion.Y, motion.Z);
+            dimension.Broadcast(packet, Entity, exclude: player);
+            player.SendPacket(packet);
+        } else {
+            Motion.X = packet.Motion.X;
+            Motion.Y = packet.Motion.Y;
+            Motion.Z = packet.Motion.Z;
+            dimension.Broadcast(packet, Entity);
+        }
     }
 }

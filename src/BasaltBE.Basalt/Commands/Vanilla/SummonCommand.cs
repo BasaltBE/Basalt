@@ -73,6 +73,6 @@ public sealed class SummonCommand : Command {
             entity.Position.Z = z;
             entity.Spawn(dimension);
         }
-        return new(true, "§7Summoned §a{requested}§7.§r");
+        return new(true, $"§7Summoned §a{requested}§7.§r");
     }
 }

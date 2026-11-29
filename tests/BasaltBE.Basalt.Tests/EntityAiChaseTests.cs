@@ -160,8 +160,8 @@ public sealed class EntityAiChaseTests {
         BasaltBE.Protocol.Types.Vec3 movingKnockback = new();
         movement.AiMotionX = 0.1f;
         Assert.True(movement.CalculateKnockback(player, movingKnockback));
-        Assert.Equal(0.24f, movingKnockback.X, 5);
-        Assert.Equal(0.348f, movingKnockback.Y, 5);
+        Assert.Equal(0.4f, movingKnockback.X, 5);
+        Assert.Equal(0.4f, movingKnockback.Y, 5);
 
         movement.AiMotionX = 0;
         Assert.True(zombie.GetTrait<EntityHealthTrait>()!.ApplyDamage(1, EntityDamageCause.Entity, player));
@@ -177,5 +177,54 @@ public sealed class EntityAiChaseTests {
         movement.Tick();
 
         Assert.InRange(zombie.Position.X - startX, 0.29f, 0.3f);
+    }
+
+    [Fact]
+    public void RepeatedHitsMatchPocketMineKnockbackAndDamageCooldown() {
+        using MultiplayerFixture fixture = new();
+        Entity attacker = new("minecraft:zombie");
+        attacker.Spawn(fixture.Dimension);
+
+        Entity victim = new("minecraft:zombie");
+        victim.Position.X = attacker.Position.X + 2;
+        victim.Position.Z = attacker.Position.Z;
+        EntityHealthTrait health = new(victim);
+        EntityMovementTrait movement = new(victim);
+        victim.AddTrait(health);
+        victim.AddTrait(movement);
+        victim.Spawn(fixture.Dimension);
+        float startHealth = health.Current;
+
+        for (ulong tick = 0; tick <= 20; tick++) {
+            victim.SimulationAge = tick;
+            movement.Motion.X = tick == 0 ? 0 : 0.2f;
+            movement.Motion.Y = tick == 0 ? 0 : 0.3f;
+            movement.Motion.Z = tick == 0 ? 0 : 0.1f;
+
+            bool cold = tick % 10 == 0;
+            Assert.Equal(cold || tick == 2, health.ApplyDamage(tick == 2 ? 3 : 1, EntityDamageCause.Entity, attacker));
+            Assert.Equal(tick == 0 ? 0.4f : cold ? 0.5f : 0.2f, movement.Motion.X, 6);
+            Assert.Equal(cold ? 0.4f : 0.3f, movement.Motion.Y, 6);
+            Assert.Equal(tick == 0 ? 0 : cold ? 0.05f : 0.1f, movement.Motion.Z, 6);
+            Assert.Equal(startHealth - (tick < 2 ? 1 : 3 + (int)(tick / 10)), health.Current, 6);
+        }
+    }
+
+    [Fact]
+    public void KnockbackUsesFallingVelocityAndSkipsCoincidentHits() {
+        Entity source = new("minecraft:zombie");
+        Entity victim = new("minecraft:zombie");
+        EntityMovementTrait movement = new(victim);
+        BasaltBE.Protocol.Types.Vec3 velocity = new();
+        Assert.False(movement.CalculateKnockback(source, velocity));
+
+        victim.Position.X += 2;
+        movement.Motion.X = 0.2f;
+        movement.Motion.Y = -0.2f;
+        movement.Motion.Z = 0.1f;
+        Assert.True(movement.CalculateKnockback(source, velocity));
+        Assert.Equal(0.5f, velocity.X, 6);
+        Assert.Equal(0.3f, velocity.Y, 6);
+        Assert.Equal(0.05f, velocity.Z, 6);
     }
 }

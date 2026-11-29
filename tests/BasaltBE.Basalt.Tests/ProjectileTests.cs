@@ -8,6 +8,45 @@ using Xunit;
 namespace BasaltBE.Basalt.Tests;
 
 public sealed class ProjectileTests {
+    [Theory]
+    [InlineData(0, 0.4f, 0.4f)]
+    [InlineData(1, 1f, 0.5f)]
+    [InlineData(2, 1.6f, 0.5f)]
+    public void ArrowKnockbackFollowsFlightDirection(int punch, float horizontal, float vertical) {
+        using MultiplayerFixture fixture = new();
+        fixture.Dimension.GetOrCreateChunk(0, 0);
+
+        Entity shooter = new("minecraft:zombie");
+        shooter.Position.X = 2.5f;
+        shooter.Position.Y = 1;
+        shooter.Position.Z = 4.5f;
+        shooter.Spawn(fixture.Dimension);
+
+        Entity victim = new("minecraft:zombie");
+        victim.Position.X = 2.5f;
+        victim.Position.Y = 1;
+        victim.Position.Z = 0.5f;
+        EntityMovementTrait movement = new(victim);
+        victim.AddTrait(movement);
+        victim.AddTrait(new EntityHealthTrait(victim));
+        victim.Spawn(fixture.Dimension);
+
+        Entity arrow = new("minecraft:arrow");
+        ProjectileTrait projectile = new(arrow);
+        arrow.AddTrait(projectile);
+        arrow.Position.X = 0.5f;
+        arrow.Position.Y = 1.5f;
+        arrow.Position.Z = 0.5f;
+        projectile.Launch(shooter, new Vec3 { X = 3 }, punch: punch);
+        arrow.Spawn(fixture.Dimension);
+
+        arrow.Tick();
+
+        Assert.Equal(horizontal, movement.Motion.X, 5);
+        Assert.Equal(vertical, movement.Motion.Y, 5);
+        Assert.Equal(0, movement.Motion.Z, 5);
+    }
+
     [Fact]
     public void ArrowSweepsIntoBlocksAndRemainsPickupEligible() {
         using MultiplayerFixture fixture = new();

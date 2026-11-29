@@ -114,7 +114,9 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
             nextLoveHeartTick = tick + LoveHeartInterval;
             dimension.Broadcast(new ActorEventPacket { TargetRuntimeId = Entity.RuntimeId, Event = ActorEvent.LoveHearts }, Entity);
         }
-        if (Entity.Flags.Get(ActorFlag.InLove)) {
+        bool courting = Entity.Flags.Get(ActorFlag.InLove) && !Entity.Flags.Get(ActorFlag.NoAi) &&
+            Entity.GetTrait<RideableTrait>() is not { RiderCount: > 0 };
+        if (courting) {
             if (tick >= nextMateSearch) {
                 nextMateSearch = tick + 5;
                 Entity? candidate = FindMate(dimension, tick);
@@ -131,7 +133,7 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
                 }
             }
 
-            if (mate is { Dead: false } target && target.SpawnedDimension == dimension &&
+            if (mate is { Dead: false } target && target.SpawnedDimension == dimension && !target.Flags.Get(ActorFlag.NoAi) &&
                 target.GetTrait<FarmAnimalTrait>() is { } mateTrait && mateTrait.mate == Entity) {
                 EntityMovementTrait? movement = Entity.GetTrait<EntityMovementTrait>();
                 float dx = target.Position.X - Entity.Position.X;
@@ -189,7 +191,7 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
             }
         }
 
-        if (!Entity.Flags.Get(ActorFlag.InLove) && mate is { } exMate) {
+        if (!courting && mate is { } exMate) {
             if (exMate.GetTrait<FarmAnimalTrait>() is { } exPartner && exPartner.mate == Entity) {
                 exPartner.mate = null;
                 exPartner.breedAt = 0;
@@ -238,7 +240,8 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
                 foreach (Entity candidate in dimension.EntityIndex.GetCellEntities(x, z)) {
                     if (candidate == Entity || candidate.Dead || candidate.SpawnedDimension != dimension ||
                         candidate.Type?.Identifier != Entity.Type?.Identifier ||
-                        !candidate.Flags.Get(ActorFlag.InLove) || candidate.Flags.Get(ActorFlag.Baby))
+                        !candidate.Flags.Get(ActorFlag.InLove) || candidate.Flags.Get(ActorFlag.Baby) ||
+                        candidate.Flags.Get(ActorFlag.NoAi) || candidate.GetTrait<RideableTrait>() is { RiderCount: > 0 })
                         continue;
                     FarmAnimalTrait? partner = candidate.GetTrait<FarmAnimalTrait>();
                     if (partner is null || partner.age != 0 || partner.loveUntil <= tick ||

@@ -41,7 +41,7 @@ internal sealed class EntityRidingTrait(Entity entity, RideableTrait rideable, i
         }
 
         if (SeatIndex == 0 && Entity.GetTrait<EntityMovementTrait>() is { } riderMovement) {
-            if (Vehicle.GetTrait<EntityMovementTrait>() is { } vehicleMovement) {
+            if (!Entity.Flags.Get(ActorFlag.NoAi) && Vehicle.GetTrait<EntityMovementTrait>() is { } vehicleMovement) {
                 vehicleMovement.AiMotionX = riderMovement.AiMotionX;
                 vehicleMovement.AiMotionZ = riderMovement.AiMotionZ;
             }

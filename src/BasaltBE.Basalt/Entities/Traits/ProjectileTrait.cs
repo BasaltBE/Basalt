@@ -340,17 +340,19 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         } else if (Entity.Type?.Identifier == "minecraft:arrow") {
             int arrowDamage = (int)MathF.Ceiling(velocity.Length() * damage);
             if (critical) arrowDamage += Random.Shared.Next(arrowDamage / 2 + 2);
-            target.GetTrait<EntityHealthTrait>()?.ApplyDamage(arrowDamage, EntityDamageCause.Entity, owner, ignitionTicks);
+            Entity source = owner?.SpawnedDimension == dimension ? owner : Entity;
+            target.GetTrait<EntityHealthTrait>()?.ApplyDamage(
+                arrowDamage, EntityDamageCause.Entity, source, ignitionTicks, source == Entity ? null : velocity
+            );
             if (knockback > 0 && target.GetTrait<EntityMovementTrait>() is { } targetMovement) {
                 float length = MathF.Sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z);
                 if (length > 0) {
-                    targetMovement.Motion.X += velocity.X / length * knockback * 0.6f;
-                    targetMovement.Motion.Z += velocity.Z / length * knockback * 0.6f;
-                    targetMovement.Motion.Y = Math.Max(targetMovement.Motion.Y, 0.1f);
-                    dimension.Broadcast(new SetActorMotionPacket {
+                    float scale = knockback * 0.6f / length;
+                    Vector3 previous = targetMovement.CombatMotion;
+                    targetMovement.ApplyCombatMotion(dimension, new SetActorMotionPacket {
                         TargetRuntimeId = target.RuntimeId,
-                        Motion = targetMovement.Motion
-                    }, target);
+                        Motion = new Vec3 { X = previous.X + velocity.X * scale, Y = previous.Y + 0.1f, Z = previous.Z + velocity.Z * scale }
+                    });
                 }
             }
             ProjectileSound(dimension, "projectile.hit");

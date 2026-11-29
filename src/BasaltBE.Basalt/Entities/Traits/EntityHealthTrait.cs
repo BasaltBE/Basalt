@@ -1,3 +1,4 @@
+using System.Numerics;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Events.Entities;
 using BasaltBE.Basalt.Blocks;
@@ -31,6 +32,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     private const float SafeFallDistance = 3;
     private const float PositionEpsilon = 0.001f;
     private ulong? lastAttackTick;
+    private float lastAttackDamage;
     private float previousY;
     private float highestY;
     private bool falling;
@@ -274,7 +276,12 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         if (falling && Entity.GetTrait<EntityMovementTrait>()?.VerticalCollision == true && deltaY <= 0) Land(player);
     }
 
-    public bool ApplyDamage(float amount, EntityDamageCause cause, Entity? source = null, int ignitionTicks = 0) {
+    public bool ApplyDamage(float amount, EntityDamageCause cause, Entity? source = null, int ignitionTicks = 0) =>
+        ApplyDamage(amount, cause, source, ignitionTicks, null);
+
+    internal bool ApplyDamage(
+        float amount, EntityDamageCause cause, Entity? source, int ignitionTicks, Vector3? projectileMotion
+    ) {
         Entity.SpawnedDimension?.World?.CheckOwnership();
         ArgumentOutOfRangeException.ThrowIfNegative(ignitionTicks);
         if (!float.IsFinite(amount) || amount <= 0 || Entity.Dead ||
@@ -291,18 +298,16 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             Entity.Flags.Get(ActorFlag.FireImmune))
             return false;
 
-        float damage = Entity.GetTrait<EntityArmorTrait>()?.ReduceDamage(amount, cause) ?? amount;
+        bool entityHit = cause == EntityDamageCause.Entity;
+        ulong currentTick = Entity.SimulationAge;
+        bool inAttackCooldown = entityHit && lastAttackTick is ulong previousTick &&
+            currentTick >= previousTick && currentTick - previousTick < AttackCooldownTicks;
+        if (inAttackCooldown && amount <= lastAttackDamage) return false;
+
+        float baseDamage = inAttackCooldown ? amount - lastAttackDamage : amount;
+        float damage = Entity.GetTrait<EntityArmorTrait>()?.ReduceDamage(baseDamage, cause) ?? baseDamage;
         damage = Math.Min(damage, health.Current - health.Minimum);
         if (damage <= 0) return false;
-
-        ulong? attackTick = null;
-        if (cause == EntityDamageCause.Entity && Entity.SpawnedDimension?.World is not null) {
-            ulong currentTick = Entity.SimulationAge;
-            if (lastAttackTick is ulong previousTick && currentTick >= previousTick &&
-                currentTick - previousTick < AttackCooldownTicks)
-                return false;
-            attackTick = currentTick;
-        }
 
         EntityHurtEvent hurt = new(Entity, source, damage, cause);
         if (Entity.SpawnedDimension?.Events is { } events && events.HasSubscribers<EntityHurtEvent>()) events.Emit(hurt);
@@ -336,7 +341,10 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             _ => cause.ToString().ToLowerInvariant()
         };
         if (Entity is Player) Entity.GetTrait<PlayerHungerTrait>()?.AddExhaustion(damage * 0.1f);
-        if (attackTick is ulong appliedAttackTick) lastAttackTick = appliedAttackTick;
+        if (entityHit) {
+            lastAttackDamage = amount;
+            if (!inAttackCooldown) lastAttackTick = currentTick;
+        }
         Entity.OnHurt(hurt);
         if (Entity.SpawnedDimension is { } dimension) {
             dimension.Broadcast(new ActorEventPacket {
@@ -441,8 +449,8 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 if (deadDimension.World is not null) Entity.DeathDespawnTick = Entity.SimulationAge + DeathAnimationTicks;
                 else deadDimension.RemoveEntity(Entity);
             }
-        } else if (cause == EntityDamageCause.Entity && source is not null) {
-            ApplyKnockback(source);
+        } else if (entityHit && !inAttackCooldown && source is not null) {
+            ApplyKnockback(source, projectileMotion);
         }
 
         return true;
@@ -465,30 +473,19 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         return true;
     }
 
-    private void ApplyKnockback(Entity source) {
+    private void ApplyKnockback(Entity source, Vector3? projectileMotion) {
         if (Entity.SpawnedDimension is not { } dimension ||
             !ReferenceEquals(source.SpawnedDimension, dimension) ||
             Entity.GetTrait<EntityMovementTrait>() is not { } movement)
             return;
 
         SetActorMotionPacket packet = new() {
-            TargetRuntimeId = Entity.RuntimeId,
-            Tick = Entity is Player
-                ? movement.InputTick ?? 0
-                : 0
+            TargetRuntimeId = Entity.RuntimeId
         };
-        if (!movement.CalculateKnockback(source, packet.Motion)) return;
+        if (!movement.CalculateKnockback(source, packet.Motion, projectileMotion)) return;
 
-        if (Entity is Player player) {
-            dimension.Broadcast(packet, Entity, exclude: player);
-            player.SendPacket(packet);
-        } else {
-            movement.Motion.X = packet.Motion.X;
-            movement.Motion.Y = packet.Motion.Y;
-            movement.Motion.Z = packet.Motion.Z;
-            movement.KnockbackUntilTick = Entity.SimulationAge + 10;
-            dimension.Broadcast(packet, Entity);
-        }
+        if (Entity is not Player) movement.KnockbackUntilTick = Entity.SimulationAge + AttackCooldownTicks;
+        movement.ApplyCombatMotion(dimension, packet);
     }
 
     private void Land(Player player) {
