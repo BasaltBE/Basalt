@@ -8,7 +8,7 @@ using BasaltBE.Basalt.Worlds.Dimensions;
 namespace BasaltBE.Basalt.Commands.Vanilla;
 
 public sealed class StatusCommand : Command {
-    public StatusCommand() : base("status", "Show server runtime statistics.") {
+    public StatusCommand() : base("status", "Show server runtime statistics.", "basalt.operator") {
         Concurrent = true;
         AddOverload();
     }
