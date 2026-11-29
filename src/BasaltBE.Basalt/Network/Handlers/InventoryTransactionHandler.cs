@@ -190,18 +190,23 @@ internal sealed class InventoryTransactionHandler {
                     }
 
                     Entity? target = player.Dimension.GetEntity(actor.RuntimeId);
-                    if (target is null || target.Dead || ReferenceEquals(target, player) ||
+                    if (player.Dead || target is null || target.Dead || ReferenceEquals(target, player) ||
                         target is Player targetPlayer && (targetPlayer.Disposed || !targetPlayer.Spawned ||
                         !ReferenceEquals(targetPlayer.Dimension, player.Dimension)))
                     {
 
                         return;
                     }
+                    if (attack && (player.GameType == GameType.Spectator ||
+                        target is Player { GameType: GameType.Spectator }))
+                    {
+                        return;
+                    }
 
                     float targetWidth = target.CollisionWidth;
                     float targetHeight = target.GetCollisionHeight();
                     float eyeX = player.Position.X;
-                    float eyeY = player.Position.Y + player.HeadOffset;
+                    float eyeY = player.Position.Y + player.GetEyeHeight();
                     float eyeZ = player.Position.Z;
                     float closestX = Math.Clamp(eyeX, target.Position.X - targetWidth * 0.5f, target.Position.X + targetWidth * 0.5f);
                     float closestY = Math.Clamp(eyeY, target.Position.Y, target.Position.Y + targetHeight);
@@ -210,7 +215,7 @@ internal sealed class InventoryTransactionHandler {
                     float distanceY = eyeY - closestY;
                     float distanceZ = eyeZ - closestZ;
                     float distanceSquared = distanceX * distanceX + distanceY * distanceY + distanceZ * distanceZ;
-                    float reach = player.InputMode == InputMode.Touch ? 6 : 3;
+                    float reach = player.InputMode == InputMode.Touch ? 6 : player.GameType == GameType.Creative ? 5 : 3;
                     if (!float.IsFinite(distanceSquared) || distanceSquared > reach * reach) {
 
                         return;
@@ -227,13 +232,7 @@ internal sealed class InventoryTransactionHandler {
                                 break;
                             }
                         }
-                        player.OnAttack(target, item);
-                        if (!player.Dead && target.GetTrait<EntityHealthTrait>() is { } health) {
-                            float damage = (player.Attributes.Get("minecraft:attack_damage")?.Current ?? 1) + (item?.Type.AttackDamageBonus ?? 0);
-                            int fireAspect = item?.GetEnchantmentLevel(EnchantmentPalette.FireAspect) ?? 0;
-                            health.ApplyDamage(damage, EntityDamageCause.Entity, player, ignitionTicks: fireAspect * 80);
-                        }
-                        if (damageItems) item?.DamageDurability(durabilityDamage);
+                        PerformMeleeAttack(player, target, item, durabilityDamage, damageItems);
                     } else if (actor.ActionType == ItemUseOnActorInventoryTransactionActionType.Interact)
                         player.OnUseItemOnEntity(item, target, actor.HitPosition);
                     if (transaction is ItemUseOnActorInventoryTransaction
@@ -257,6 +256,130 @@ internal sealed class InventoryTransactionHandler {
                     break;
             }
         }
+    }
+
+    private static void PerformMeleeAttack(Player player, Entity target, ItemStack? item, int durabilityDamage, bool damageItems) {
+        player.OnAttack(target, item);
+        if (player.Dead) return;
+
+        if (target.GetTrait<EntityHealthTrait>() is not { } health) {
+            if (damageItems) item?.DamageDurability(durabilityDamage);
+            return;
+        }
+
+        float baseDamage = (player.Attributes.Get("minecraft:attack_damage")?.Current ?? 1) + (item?.Type.AttackDamageBonus ?? 0);
+        int sharpness = item?.GetEnchantmentLevel(EnchantmentPalette.Sharpness) ?? 0;
+        int smite = item?.GetEnchantmentLevel(EnchantmentPalette.Smite) ?? 0;
+        int bane = item?.GetEnchantmentLevel(EnchantmentPalette.BaneOfArthropods) ?? 0;
+        int impaling = item?.GetEnchantmentLevel(EnchantmentPalette.Impaling) ?? 0;
+        int fireAspect = item?.GetEnchantmentLevel(EnchantmentPalette.FireAspect) ?? 0;
+        int knockback = item?.GetEnchantmentLevel(EnchantmentPalette.Knockback) ?? 0;
+        int breach = item?.GetEnchantmentLevel(EnchantmentPalette.Breach) ?? 0;
+
+        float sharpnessBonus = sharpness * 1.25f;
+        float smiteBonus = smite > 0 && HasFamily(target, "undead") ? smite * 2.5f : 0;
+        float baneBonus = bane > 0 && HasFamily(target, "arthropod") ? bane * 2.5f : 0;
+        float impalingBonus = impaling > 0 && target.GetFluidContact().WaterDepth > 0 ? impaling * 2.5f : 0;
+
+        EntityMovementTrait? attackerMovement = player.GetTrait<EntityMovementTrait>();
+        EntityHealthTrait? attackerHealth = player.GetTrait<EntityHealthTrait>();
+        float fallDistance = attackerHealth?.FallDistance ?? 0;
+        bool maceSmash = item?.Type.Identifier == "minecraft:mace" &&
+            fallDistance > 1.5f &&
+            attackerMovement?.VerticalCollision != true &&
+            !player.Abilities.Get(PlayerAbility.Flying) &&
+            !player.Flags.Get(ActorFlag.Gliding);
+        float smashBonus = 0;
+        float densityBonus = 0;
+        if (maceSmash) {
+            float first = MathF.Min(fallDistance, 3);
+            float second = MathF.Min(MathF.Max(fallDistance - 3, 0), 5);
+            float third = MathF.Max(fallDistance - 8, 0);
+            smashBonus = first * 4 + second * 2 + third;
+            int density = item!.GetEnchantmentLevel(EnchantmentPalette.Density);
+            if (density > 0) densityBonus = density * 0.5f * fallDistance;
+        }
+
+        bool critical = IsCriticalHit(player, attackerMovement, attackerHealth);
+        float damage = baseDamage + smashBonus + densityBonus + sharpnessBonus;
+        if (critical) damage *= 1.5f;
+        damage += smiteBonus + baneBonus + impalingBonus;
+
+        bool sprinting = player.Flags.Get(ActorFlag.Sprinting);
+        int extraKnockback = knockback + (sprinting ? 1 : 0);
+        var targetDimension = target.SpawnedDimension;
+
+        if (!health.ApplyDamage(
+            damage,
+            EntityDamageCause.Entity,
+            player,
+            ignitionTicks: fireAspect * 80,
+            projectileMotion: null,
+            extraKnockback: extraKnockback,
+            breachLevel: breach
+        ))
+            return;
+
+        player.GetTrait<PlayerHungerTrait>()?.AddExhaustion(0.1f);
+        if (sprinting) {
+            player.SetFlag(ActorFlag.Sprinting, false);
+            if (attackerMovement is not null) {
+                attackerMovement.Motion.X *= 0.6f;
+                attackerMovement.Motion.Z *= 0.6f;
+            }
+        }
+        if (maceSmash) attackerHealth?.ResetFallDamage();
+
+        if (targetDimension is not null) {
+            if (critical) {
+                targetDimension.Broadcast(new AnimatePacket {
+                    Action = AnimateAction.CriticalHit,
+                    TargetActorRuntimeId = target.RuntimeId
+                }, target);
+            }
+            if (sharpnessBonus + smiteBonus + baneBonus + impalingBonus + densityBonus > 0) {
+                targetDimension.Broadcast(new AnimatePacket {
+                    Action = AnimateAction.MagicCriticalHit,
+                    TargetActorRuntimeId = target.RuntimeId
+                }, target);
+            }
+        }
+
+        if (damageItems) item?.DamageDurability(durabilityDamage);
+    }
+
+    private static bool IsCriticalHit(Player player, EntityMovementTrait? movement, EntityHealthTrait? health) {
+        if (movement is null || movement.VerticalCollision ||
+            player.Abilities.Get(PlayerAbility.Flying) ||
+            player.Flags.Get(ActorFlag.Swimming) ||
+            player.Flags.Get(ActorFlag.Gliding) ||
+            player.Flags.Get(ActorFlag.Riding) ||
+            player.GetTrait<EntityRidingTrait>() is not null ||
+            player.GetFluidContact().WaterDepth > 0 ||
+            IsClimbing(player))
+            return false;
+
+        return movement.Motion.Y < -0.001f || (health is { FallDistance: > 0 } && movement.Motion.Y <= 0);
+    }
+
+    private static bool IsClimbing(Player player) {
+        int x = (int)MathF.Floor(player.Position.X);
+        int y = (int)MathF.Floor(player.Position.Y);
+        int z = (int)MathF.Floor(player.Position.Z);
+        if (player.Dimension.GetChunk(x >> 4, z >> 4) is null) return false;
+
+        return player.Dimension.GetPermutation(x, y, z).Identifier is
+            "minecraft:ladder" or "minecraft:vine" or "minecraft:scaffolding" or
+            "minecraft:weeping_vines" or "minecraft:twisting_vines" or "minecraft:cave_vines" or
+            "minecraft:cave_vines_body_with_berries" or "minecraft:cave_vines_head_with_berries";
+    }
+
+    private static bool HasFamily(Entity entity, string family) {
+        if (entity.Type?.Families is not { Length: > 0 } families) return false;
+        foreach (string value in families) {
+            if (string.Equals(value, family, StringComparison.Ordinal)) return true;
+        }
+        return false;
     }
 
     private static void ReleaseItem(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {

@@ -280,7 +280,13 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         ApplyDamage(amount, cause, source, ignitionTicks, null);
 
     internal bool ApplyDamage(
-        float amount, EntityDamageCause cause, Entity? source, int ignitionTicks, Vector3? projectileMotion
+        float amount,
+        EntityDamageCause cause,
+        Entity? source,
+        int ignitionTicks,
+        Vector3? projectileMotion,
+        int extraKnockback = 0,
+        int breachLevel = 0
     ) {
         Entity.SpawnedDimension?.World?.CheckOwnership();
         ArgumentOutOfRangeException.ThrowIfNegative(ignitionTicks);
@@ -305,7 +311,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         if (inAttackCooldown && amount <= lastAttackDamage) return false;
 
         float baseDamage = inAttackCooldown ? amount - lastAttackDamage : amount;
-        float damage = Entity.GetTrait<EntityArmorTrait>()?.ReduceDamage(baseDamage, cause) ?? baseDamage;
+        float damage = Entity.GetTrait<EntityArmorTrait>()?.ReduceDamage(baseDamage, cause, breachLevel) ?? baseDamage;
         damage = Math.Min(damage, health.Current - health.Minimum);
         if (damage <= 0) return false;
 
@@ -420,7 +426,19 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             }
             if (Entity is not Player && Entity.SpawnedDimension is { } dropDimension &&
                 dropDimension.World is { } dropWorld && Entity.Type is { } entityType) {
-                foreach (EntityDrop drop in dropWorld.LootTables.GetEntityDrops(entityType.Identifier, fireAspectLevel: Burning ? 1 : 0)) {
+                ItemStack? killerItem = source is Player killer &&
+                    killer.GetTrait<PlayerInventoryTrait>() is { } killerInventory
+                    ? killerInventory.Inventory.GetItem(killerInventory.SelectedSlot)
+                    : null;
+                int lootingLevel = Math.Clamp(killerItem?.GetEnchantmentLevel(EnchantmentPalette.Looting) ?? 0, 0, 3);
+                int fireAspectLevel = Burning
+                    ? Math.Clamp(Math.Max(1, killerItem?.GetEnchantmentLevel(EnchantmentPalette.FireAspect) ?? 0), 1, 2)
+                    : 0;
+                foreach (EntityDrop drop in dropWorld.LootTables.GetEntityDrops(
+                    entityType.Identifier,
+                    lootingLevel: lootingLevel,
+                    fireAspectLevel: fireAspectLevel
+                )) {
                     ItemType? itemType = ItemPalette.Find(drop.Identifier);
                     if (itemType is null || itemType.NetworkId == 0 || itemType.MaxAmount is <= 0 or > ushort.MaxValue) continue;
 
@@ -450,7 +468,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 else deadDimension.RemoveEntity(Entity);
             }
         } else if (entityHit && !inAttackCooldown && source is not null) {
-            ApplyKnockback(source, projectileMotion);
+            ApplyKnockback(source, projectileMotion, extraKnockback);
         }
 
         return true;
@@ -473,7 +491,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         return true;
     }
 
-    private void ApplyKnockback(Entity source, Vector3? projectileMotion) {
+    private void ApplyKnockback(Entity source, Vector3? projectileMotion, int extraKnockback) {
         if (Entity.SpawnedDimension is not { } dimension ||
             !ReferenceEquals(source.SpawnedDimension, dimension) ||
             Entity.GetTrait<EntityMovementTrait>() is not { } movement)
@@ -482,7 +500,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         SetActorMotionPacket packet = new() {
             TargetRuntimeId = Entity.RuntimeId
         };
-        if (!movement.CalculateKnockback(source, packet.Motion, projectileMotion)) return;
+        if (!movement.CalculateKnockback(source, packet.Motion, projectileMotion, extraKnockback)) return;
 
         if (Entity is not Player) movement.KnockbackUntilTick = Entity.SimulationAge + AttackCooldownTicks;
         movement.ApplyCombatMotion(dimension, packet);

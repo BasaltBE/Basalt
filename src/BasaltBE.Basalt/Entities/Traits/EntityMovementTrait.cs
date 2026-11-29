@@ -42,6 +42,8 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     public const float KnockbackHorizontal = 0.4f;
     public const float KnockbackVertical = 0.4f;
     public const float KnockbackVerticalLimit = 0.4f;
+    public const float ExtraKnockbackHorizontal = 0.5f;
+    public const float ExtraKnockbackVertical = 0.1f;
     internal bool Grounded;
     bool smallEntity;
     public bool Jumping;
@@ -284,21 +286,49 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         return motion;
     }
 
-    internal bool CalculateKnockback(Entity source, Vec3 velocity, Vector3? direction = null) {
+    internal bool CalculateKnockback(Entity source, Vec3 velocity, Vector3? direction = null, int extraKnockback = 0) {
         using ProfilerZone profile = Profiler.Zone("EntityMovement.CalculateKnockback");
         double x = direction?.X ?? ((double)Entity.Position.X - source.Position.X);
         double z = direction?.Z ?? ((double)Entity.Position.Z - source.Position.Z);
         double length = Math.Sqrt(x * x + z * z);
-        if (length == 0) return false;
+        if (length == 0 && extraKnockback <= 0) return false;
 
         float resistance = Math.Clamp(Entity.Attributes.Get("minecraft:knockback_resistance")?.Current ?? 0, 0, 1);
         if (resistance > 0 && Random.Shared.NextDouble() <= resistance) return false;
 
         Vector3 previous = CombatMotion;
-        double scale = KnockbackHorizontal / length;
-        velocity.X = (float)(previous.X * 0.5 + x * scale);
-        velocity.Y = MathF.Min(previous.Y * 0.5f + KnockbackVertical, KnockbackVerticalLimit);
-        velocity.Z = (float)(previous.Z * 0.5 + z * scale);
+        if (length > 0) {
+            double scale = KnockbackHorizontal / length;
+            velocity.X = (float)(previous.X * 0.5 + x * scale);
+            velocity.Y = MathF.Min(previous.Y * 0.5f + KnockbackVertical, KnockbackVerticalLimit);
+            velocity.Z = (float)(previous.Z * 0.5 + z * scale);
+        } else {
+            velocity.X = previous.X;
+            velocity.Y = previous.Y;
+            velocity.Z = previous.Z;
+        }
+
+        if (extraKnockback > 0) {
+            float extraX;
+            float extraZ;
+            if (float.IsFinite(source.Rotation.Y)) {
+                float yaw = source.Rotation.Y * (MathF.PI / 180);
+                extraX = -MathF.Sin(yaw);
+                extraZ = MathF.Cos(yaw);
+            } else if (length > 0) {
+                extraX = (float)(x / length);
+                extraZ = (float)(z / length);
+            } else {
+                extraX = 0;
+                extraZ = 0;
+            }
+
+            float horizontal = extraKnockback * ExtraKnockbackHorizontal;
+            velocity.X += extraX * horizontal;
+            velocity.Y += ExtraKnockbackVertical;
+            velocity.Z += extraZ * horizontal;
+        }
+
         return true;
     }
 

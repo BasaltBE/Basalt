@@ -117,7 +117,9 @@ public sealed class EntityArmorTrait : EntityTrait {
         if (changed) SyncEquipment();
     }
 
-    public float ReduceDamage(float damage, EntityDamageCause cause) {
+    public float ReduceDamage(float damage, EntityDamageCause cause) => ReduceDamage(damage, cause, 0);
+
+    internal float ReduceDamage(float damage, EntityDamageCause cause, int breachLevel) {
         if (cause is EntityDamageCause.Drowning or EntityDamageCause.Void) return damage;
 
         int armorProtection = 0;
@@ -132,7 +134,11 @@ public sealed class EntityArmorTrait : EntityTrait {
                 enchantmentProtection += item.GetEnchantmentLevel(EnchantmentPalette.FireProtection) * 2;
         }
 
-        if (cause != EntityDamageCause.FireTick) damage *= 1 - Math.Clamp(armorProtection, 0, 20) * 0.04f;
+        if (cause != EntityDamageCause.FireTick) {
+            float armorReduction = Math.Clamp(armorProtection, 0, 20) * 0.04f;
+            if (breachLevel > 0) armorReduction = Math.Max(0, armorReduction - breachLevel * 0.15f);
+            damage *= 1 - armorReduction;
+        }
         return damage * (1 - Math.Clamp(enchantmentProtection, 0, 20) * 0.04f);
     }
 

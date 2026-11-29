@@ -288,18 +288,35 @@ public static class ItemPalette {
                 ToolMaterial.Netherite => 9,
                 _ => 1
             };
-            type.AttackDamageBonus = (type.ToolType, type.ToolMaterial) switch {
-                (ToolType.Sword, ToolMaterial.Wooden or ToolMaterial.Gold) => 3,
-                (ToolType.Sword, ToolMaterial.Stone or ToolMaterial.Copper) => 4,
-                (ToolType.Sword, ToolMaterial.Iron) => 5,
-                (ToolType.Sword, ToolMaterial.Diamond) => 6,
-                (ToolType.Sword, ToolMaterial.Netherite) => 7,
-                (ToolType.Axe, ToolMaterial.Wooden or ToolMaterial.Gold) => 3,
-                (ToolType.Axe, ToolMaterial.Stone or ToolMaterial.Copper) => 4,
-                (ToolType.Axe, ToolMaterial.Iron) => 5,
-                (ToolType.Axe, ToolMaterial.Diamond) => 6,
-                (ToolType.Axe, ToolMaterial.Netherite) => 7,
-                _ => 0
+            type.AttackDamageBonus = type.Identifier switch {
+                "minecraft:mace" => 5,
+                "minecraft:trident" => 8,
+                _ => (type.ToolType, type.ToolMaterial) switch {
+                    (ToolType.Sword, ToolMaterial.Wooden or ToolMaterial.Gold) => 4,
+                    (ToolType.Sword, ToolMaterial.Stone or ToolMaterial.Copper) => 5,
+                    (ToolType.Sword, ToolMaterial.Iron) => 6,
+                    (ToolType.Sword, ToolMaterial.Diamond) => 7,
+                    (ToolType.Sword, ToolMaterial.Netherite) => 8,
+                    (ToolType.Axe, ToolMaterial.Wooden or ToolMaterial.Gold) => 3,
+                    (ToolType.Axe, ToolMaterial.Stone or ToolMaterial.Copper) => 4,
+                    (ToolType.Axe, ToolMaterial.Iron) => 5,
+                    (ToolType.Axe, ToolMaterial.Diamond) => 6,
+                    (ToolType.Axe, ToolMaterial.Netherite) => 7,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Wooden or ToolMaterial.Gold) => 2,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Stone or ToolMaterial.Copper) => 3,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Iron) => 4,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Diamond) => 5,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Netherite) => 6,
+                    (ToolType.Shovel, ToolMaterial.Wooden or ToolMaterial.Gold) => 1,
+                    (ToolType.Shovel, ToolMaterial.Stone or ToolMaterial.Copper) => 2,
+                    (ToolType.Shovel, ToolMaterial.Iron) => 3,
+                    (ToolType.Shovel, ToolMaterial.Diamond) => 4,
+                    (ToolType.Shovel, ToolMaterial.Netherite) => 5,
+                    _ => type.PropertiesPayload.Values.GetValueOrDefault("item_properties") is CompoundTag damageProperties &&
+                         damageProperties.Get<IntTag>("damage") is { Value: > 0 } itemDamage
+                        ? itemDamage.Value
+                        : 0
+                }
             };
 
             type.MaxDurability = GetMaxDurability(type);

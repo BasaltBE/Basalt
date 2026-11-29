@@ -79,7 +79,8 @@ public sealed class ChickenJockeyTests {
         Assert.True(rider.Flags.Get(ActorFlag.Baby));
         Assert.Equal(0.5f, rider.Scale);
         Assert.True(rider.Flags.Get(ActorFlag.Riding));
-        Assert.True(chicken.Flags.Get(ActorFlag.NoAi));
+        Assert.False(chicken.Flags.Get(ActorFlag.NoAi));
+        Assert.Equal(1, chicken.GetTrait<RideableTrait>()!.RiderCount);
         EntityRidingTrait jockey = rider.GetTrait<EntityRidingTrait>()!;
         Assert.Same(chicken, jockey.Vehicle);
         float seatY = chicken.Position.Y + 0.4f + rider.GetCollisionHeight() * 0.5f;
@@ -195,7 +196,8 @@ public sealed class ChickenJockeyTests {
         Assert.True(restoredRider.Flags.Get(ActorFlag.Baby));
         Assert.Equal(0.5f, restoredRider.Scale);
         Assert.True(restoredRider.Flags.Get(ActorFlag.Riding));
-        Assert.True(restoredChicken.Flags.Get(ActorFlag.NoAi));
+        Assert.False(restoredChicken.Flags.Get(ActorFlag.NoAi));
+        Assert.Equal(1, restoredChicken.GetTrait<RideableTrait>()!.RiderCount);
         Assert.Same(restoredChicken, restoredRider.GetTrait<EntityRidingTrait>()!.Vehicle);
         Assert.Equal(restoredChicken.Position.Y + 0.4f + restoredRider.GetCollisionHeight() * 0.5f, restoredRider.Position.Y);
     }

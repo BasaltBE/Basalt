@@ -45,8 +45,10 @@ public sealed class FormTests {
         ModalForm confirmation = new ModalForm("Confirm", "Continue?")
             .AddButton1("Yes", () => modal = 1)
             .AddButton2("No", () => modal = 0);
-        using (JsonDocument response = JsonDocument.Parse("0")) confirmation.HandleResponse(player, response.RootElement);
+        using (JsonDocument response = JsonDocument.Parse("true")) confirmation.HandleResponse(player, response.RootElement);
         Assert.Equal(1, modal);
+        using (JsonDocument response = JsonDocument.Parse("false")) confirmation.HandleResponse(player, response.RootElement);
+        Assert.Equal(0, modal);
     }
 
     [Fact]
