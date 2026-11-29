@@ -80,6 +80,10 @@ public sealed class Player : Entity, IDisposable {
 
     public uint ShowForm(Form form) => forms.Show(form);
 
+    public uint ShowForm(DataDrivenForm form) => forms.Show(form);
+
+    internal void HandleDataStoreUpdate(DataStoreUpdate update) => forms.Handle(update);
+
     public Scoreboard? GetScoreboard(ScoreboardType type) {
         World.CheckOwnership();
         if (!Enum.IsDefined(type)) throw new ArgumentOutOfRangeException(nameof(type));
