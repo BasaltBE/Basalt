@@ -31,7 +31,8 @@ endif()
 
 add_custom_target(BasaltTracyClient
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/client"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:TracyClient>" "${CMAKE_BINARY_DIR}/client/$<TARGET_FILE_NAME:TracyClient>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:TracyClient>"
+            "${CMAKE_BINARY_DIR}/client/${CMAKE_SHARED_LIBRARY_PREFIX}TracyClient${CMAKE_SHARED_LIBRARY_SUFFIX}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${tracy_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/client/Tracy-LICENSE.txt"
     DEPENDS TracyClient
     VERBATIM

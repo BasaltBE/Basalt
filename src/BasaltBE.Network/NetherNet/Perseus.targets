@@ -1,6 +1,7 @@
 <Project>
   <PropertyGroup>
-    <_PerseusRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_PerseusRid>
+    <_PerseusRid Condition="'$(PerseusRuntimeIdentifier)' != ''">$(PerseusRuntimeIdentifier)</_PerseusRid>
+    <_PerseusRid Condition="'$(_PerseusRid)' == '' and '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_PerseusRid>
     <_PerseusRid Condition="'$(_PerseusRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_PerseusRid>
     <_PerseusTarget Condition="'$(_PerseusRid)' == 'win-x64'">x86_64-windows</_PerseusTarget>
     <_PerseusTarget Condition="'$(_PerseusRid)' == 'win-arm64'">aarch64-windows</_PerseusTarget>
@@ -8,8 +9,11 @@
     <_PerseusTarget Condition="'$(_PerseusRid)' == 'linux-arm64'">aarch64-linux</_PerseusTarget>
     <_PerseusTarget Condition="'$(_PerseusRid)' == 'linux-musl-x64'">x86_64-linux-musl</_PerseusTarget>
     <_PerseusTarget Condition="'$(_PerseusRid)' == 'linux-musl-arm64'">aarch64-linux-musl</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'osx-x64'">x86_64-macos</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'osx-arm64'">aarch64-macos</_PerseusTarget>
     <_PerseusLibrary Condition="$([System.String]::Copy('$(_PerseusRid)').StartsWith('win-'))">bin/perseus.dll</_PerseusLibrary>
     <_PerseusLibrary Condition="$([System.String]::Copy('$(_PerseusRid)').StartsWith('linux-'))">lib/libperseus.so</_PerseusLibrary>
+    <_PerseusLibrary Condition="$([System.String]::Copy('$(_PerseusRid)').StartsWith('osx-'))">lib/libperseus.dylib</_PerseusLibrary>
   </PropertyGroup>
 
   <Target Name="ResolvePerseus" BeforeTargets="PrepareForBuild;AssignTargetPaths"

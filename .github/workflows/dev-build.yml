@@ -91,11 +91,17 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.0'
+
       - name: Publish
         run: >
           dotnet publish ${{ env.PROJECT }}
           --configuration Release
           --runtime ${{ matrix.rid }}
+          -p:PerseusRuntimeIdentifier=${{ matrix.rid }}
           --self-contained true
           --output ./publish/${{ matrix.artifact }}
           -p:Version=${{ needs.version.outputs.build_version }}
