@@ -169,7 +169,7 @@ public sealed class PlayerInventoryTrait : EntityTrait {
             item.Add("Count", new ByteTag { Value = checked((byte)stack.StackSize) });
             item.Add("Damage", new ShortTag { Value = unchecked((short)stack.Metadata) });
             item.Add("Slot", new ByteTag { Value = checked((byte)slot) });
-            if (stack.Nbt is not null) item.Add("tag", stack.Clone().Nbt!);
+            if (stack.Nbt is { } itemNbt) item.Add("tag", BasaltBE.Nbt.Nbt.Clone(itemNbt));
             items.Value.Add(item);
         }
         entityTag.Add("Inventory", items);

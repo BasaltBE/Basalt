@@ -154,8 +154,8 @@ public static class EntityPalette {
         public readonly EntityTraitFactory Factory = factory;
 
         public bool Matches(EntityType type) =>
-            targets.Identifiers.Contains(type.Identifier, StringComparer.Ordinal)
-            || targets.Families.Intersect(type.Families, StringComparer.Ordinal).Any()
-            || targets.Components.Intersect(type.Components, StringComparer.Ordinal).Any();
+            targets.Identifiers.AsSpan().Contains(type.Identifier) ||
+            targets.Families.AsSpan().ContainsAny(type.Families) ||
+            targets.Components.AsSpan().ContainsAny(type.Components);
     }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -32,7 +33,7 @@ public sealed class DebugTrait : EntityTrait {
         TextPacket packet = new() {
             Type = TextMessageType.Tip,
             Localize = false,
-            Message = FormattableString.Invariant(
+            Message = string.Create(CultureInfo.InvariantCulture,
                 $"§aTPS §f{tps:0.00}/{TargetTps:0.00} §8| §aMSPT §f{mspt:0.000} ms ({averageMspt:0.000} avg) §8| §aControl §f{controlTps:0.00} TPS/{controlMspt:0.000} ms §8| §aRAM §f{memoryMiB:0.0} MiB §8| §aChunks §f{player.Dimension.ChunkCount}"
             )
         };

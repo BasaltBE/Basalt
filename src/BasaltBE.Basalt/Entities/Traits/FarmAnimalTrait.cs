@@ -26,17 +26,15 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
         "minecraft:pitcher_pod", "minecraft:torchflower_seeds"
     ];
     private static readonly string[] PigFoods = ["minecraft:carrot", "minecraft:potato", "minecraft:beetroot"];
-    private static readonly string[] CowFoods = ["minecraft:wheat"];
-    private static readonly string[] SheepFoods = ["minecraft:wheat"];
     private static readonly ItemType Egg = ItemPalette.Find("minecraft:egg")!;
     private static readonly ItemType Wool = ItemPalette.Find("minecraft:white_wool")!;
     private int age;
     private ulong loveUntil;
     private ulong nextLoveHeartTick;
-    private ulong nextMateSearch;
+    private ulong nextMateSearchTick;
     private ulong nextEggTick;
     private ulong layingEggUntil;
-    private ulong breedAt;
+    private ulong breedTick;
     private Entity? mate;
     private EntityGoalState mateState;
 
@@ -88,11 +86,11 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
         }
 
         if (Entity.Flags.Get(ActorFlag.Baby) || age != 0 || loveUntil > Entity.SimulationAge ||
-            !IsBreedingFood(animal, item.Type.Identifier)) return;
+            !AcceptsBreedingFood(animal, item.Type.Identifier)) return;
 
         loveUntil = Entity.SimulationAge + LoveDuration;
         nextLoveHeartTick = Entity.SimulationAge + LoveHeartInterval;
-        nextMateSearch = Entity.SimulationAge;
+        nextMateSearchTick = Entity.SimulationAge;
         Entity.SetFlag(ActorFlag.InLove, true);
         dimension.Broadcast(new ActorEventPacket { TargetRuntimeId = Entity.RuntimeId, Event = ActorEvent.LoveHearts }, Entity);
         if (!player.Abilities.Get(PlayerAbility.InstantBuild)) inventory.Inventory.ConsumeItem(inventory.SelectedSlot, 1);
@@ -109,25 +107,29 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
             }
         } else if (age > 0) age--;
 
-        if (Entity.Flags.Get(ActorFlag.InLove) && tick >= loveUntil) Entity.SetFlag(ActorFlag.InLove, false);
-        else if (Entity.Flags.Get(ActorFlag.InLove) && tick >= nextLoveHeartTick) {
-            nextLoveHeartTick = tick + LoveHeartInterval;
-            dimension.Broadcast(new ActorEventPacket { TargetRuntimeId = Entity.RuntimeId, Event = ActorEvent.LoveHearts }, Entity);
+        bool inLove = Entity.Flags.Get(ActorFlag.InLove);
+        if (inLove) {
+            if (tick >= loveUntil) {
+                Entity.SetFlag(ActorFlag.InLove, false);
+            } else if (tick >= nextLoveHeartTick) {
+                nextLoveHeartTick = tick + LoveHeartInterval;
+                dimension.Broadcast(new ActorEventPacket { TargetRuntimeId = Entity.RuntimeId, Event = ActorEvent.LoveHearts }, Entity);
+            }
         }
         bool courting = Entity.Flags.Get(ActorFlag.InLove) && !Entity.Flags.Get(ActorFlag.NoAi) &&
             Entity.GetTrait<RideableTrait>() is not { RiderCount: > 0 };
         if (courting) {
-            if (tick >= nextMateSearch) {
-                nextMateSearch = tick + 5;
+            if (tick >= nextMateSearchTick) {
+                nextMateSearchTick = tick + 5;
                 Entity? candidate = FindMate(dimension, tick);
                 if (candidate != mate) {
                     if (mate?.GetTrait<FarmAnimalTrait>() is { } oldPartner && oldPartner.mate == Entity) {
                         oldPartner.mate = null;
-                        oldPartner.breedAt = 0;
+                        oldPartner.breedTick = 0;
                         oldPartner.mateState = default;
                     }
                     mate = candidate;
-                    breedAt = 0;
+                    breedTick = 0;
                     mateState = default;
                     if (mate?.GetTrait<FarmAnimalTrait>() is { } partner) partner.mate = Entity;
                 }
@@ -146,11 +148,11 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
                     }
                     mateState.PathLength = 0;
                     if (Entity.UniqueId < target.UniqueId) {
-                        if (breedAt == 0) breedAt = tick + CourtshipDuration;
-                        else if (tick >= breedAt) Breed(dimension, target);
+                        if (breedTick == 0) breedTick = tick + CourtshipDuration;
+                        else if (tick >= breedTick) Breed(dimension, target);
                     }
                 } else {
-                    breedAt = 0;
+                    breedTick = 0;
                     if (movement is not null) {
                         movement.AiMotionX = 0;
                         movement.AiMotionZ = 0;
@@ -191,14 +193,14 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
             }
         }
 
-        if (!courting && mate is { } exMate) {
-            if (exMate.GetTrait<FarmAnimalTrait>() is { } exPartner && exPartner.mate == Entity) {
-                exPartner.mate = null;
-                exPartner.breedAt = 0;
-                exPartner.mateState = default;
+        if (!courting && mate is { } previousMate) {
+            if (previousMate.GetTrait<FarmAnimalTrait>() is { } previousPartner && previousPartner.mate == Entity) {
+                previousPartner.mate = null;
+                previousPartner.breedTick = 0;
+                previousPartner.mateState = default;
             }
             mate = null;
-            breedAt = 0;
+            breedTick = 0;
             mateState = default;
         }
 
@@ -270,19 +272,19 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
         child.SetFlag(ActorFlag.Baby, true);
         child.Spawn(dimension);
 
+        FarmAnimalTrait partner = mate.GetTrait<FarmAnimalTrait>()!;
         age = BreedCooldown;
-        mate.GetTrait<FarmAnimalTrait>()!.age = BreedCooldown;
+        partner.age = BreedCooldown;
         loveUntil = 0;
-        mate.GetTrait<FarmAnimalTrait>()!.loveUntil = 0;
+        partner.loveUntil = 0;
         Entity.SetFlag(ActorFlag.InLove, false);
         mate.SetFlag(ActorFlag.InLove, false);
     }
 
-    static bool IsBreedingFood(string? animal, string item) => animal switch {
+    static bool AcceptsBreedingFood(string? animal, string item) => animal switch {
         "minecraft:chicken" => Array.IndexOf(ChickenFoods, item) >= 0,
         "minecraft:pig" => Array.IndexOf(PigFoods, item) >= 0,
-        "minecraft:cow" => Array.IndexOf(CowFoods, item) >= 0,
-        "minecraft:sheep" => Array.IndexOf(SheepFoods, item) >= 0,
+        "minecraft:cow" or "minecraft:sheep" => item == "minecraft:wheat",
         _ => false
     };
 

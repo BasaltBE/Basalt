@@ -1,9 +1,7 @@
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Enums;
-using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Items;
-using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 
@@ -20,27 +18,24 @@ public sealed class PlayerBucketTrait(Entity entity) : EntityTrait(entity) {
     ) {
         if (item is null || face > 5) return false;
 
-        bool collecting = item.Type.Identifier == "minecraft:bucket";
-        bool water = item.Type.Identifier == "minecraft:water_bucket";
-        bool lava = item.Type.Identifier == "minecraft:lava_bucket";
-        if (!collecting && !water && !lava) return false;
+        string bucket = item.Type.Identifier;
+        if (bucket is not ("minecraft:bucket" or "minecraft:water_bucket" or "minecraft:lava_bucket")) return false;
 
         Player player = (Player)Entity;
-        if (collecting) {
+        if (bucket == "minecraft:bucket") {
             if (clicked.Identifier is not ("minecraft:water" or "minecraft:lava") ||
                 clicked.State.Values.GetValueOrDefault("liquid_depth") is not 0)
                 return false;
 
-            string filledBucket = clicked.Identifier == "minecraft:water"
-                ? "minecraft:water_bucket"
-                : "minecraft:lava_bucket";
+            bool collectingWater = clicked.Identifier == "minecraft:water";
+            string filledBucket = collectingWater ? "minecraft:water_bucket" : "minecraft:lava_bucket";
             BlockPermutation air = BlockPalette.FindDefaultPermutation("minecraft:air")!;
             bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
             if (!creative && !player.Dimension.SetPermutation(position.X, position.Y, position.Z, air)) return false;
 
             inventory.Inventory.SetItem(inventory.SelectedSlot, new ItemStack(filledBucket));
             if (!creative) UpdateFluid(player.Dimension, position.X, position.Y, position.Z, air);
-            PlaySound(player, position, clicked.Identifier == "minecraft:water" ? "bucket_fill_water" : "bucket_fill_lava");
+            PlaySound(player, position.X, position.Y, position.Z, collectingWater ? "bucket_fill_water" : "bucket_fill_lava");
             return true;
         }
 
@@ -60,55 +55,40 @@ public sealed class PlayerBucketTrait(Entity entity) : EntityTrait(entity) {
             !BlockPalette.Replaceable(target))
             return false;
 
-        if (target.Identifier is "minecraft:water" or "minecraft:flowing_water" or
-            "minecraft:lava" or "minecraft:flowing_lava") {
-            bool targetWater = target.Identifier is "minecraft:water" or "minecraft:flowing_water";
+        bool water = bucket == "minecraft:water_bucket";
+        string replacement = water ? "minecraft:water" : "minecraft:lava";
+        string targetIdentifier = target.Identifier;
+        if (targetIdentifier is "minecraft:water" or "minecraft:flowing_water" or "minecraft:lava" or "minecraft:flowing_lava") {
+            bool targetWater = targetIdentifier is "minecraft:water" or "minecraft:flowing_water";
+            bool source = targetIdentifier is "minecraft:water" or "minecraft:lava";
             if (water == targetWater) {
-                if (target.Identifier is "minecraft:water" or "minecraft:lava") return false;
-
-                BlockPermutation source = BlockPalette.FindDefaultPermutation(water ? "minecraft:water" : "minecraft:lava")!;
-                if (!player.Dimension.SetPermutation(x, y, z, source)) return false;
-                if (!player.Abilities.Get(PlayerAbility.InstantBuild))
-                    inventory.Inventory.SetItem(inventory.SelectedSlot, new ItemStack("minecraft:bucket"));
-                UpdateFluid(player.Dimension, x, y, z, source);
-                PlaySound(player, new BlockPos { X = x, Y = y, Z = z }, water ? "bucket_empty_water" : "bucket_empty_lava");
-                return true;
+                if (source) return false;
+            } else {
+                replacement = source ? "minecraft:obsidian" : "minecraft:cobblestone";
             }
-
-            string solidIdentifier = (target.Identifier is "minecraft:water" or "minecraft:lava")
-                ? "minecraft:obsidian"
-                : "minecraft:cobblestone";
-            BlockPermutation solid = BlockPalette.FindDefaultPermutation(solidIdentifier)!;
-            if (!player.Dimension.SetPermutation(x, y, z, solid)) return false;
-            if (!player.Abilities.Get(PlayerAbility.InstantBuild))
-                inventory.Inventory.SetItem(inventory.SelectedSlot, new ItemStack("minecraft:bucket"));
-            UpdateFluid(player.Dimension, x, y, z, solid);
-            PlaySound(player, new BlockPos { X = x, Y = y, Z = z }, water ? "bucket_empty_water" : "bucket_empty_lava");
-            return true;
         }
 
-        string fluidIdentifier = water ? "minecraft:water" : "minecraft:lava";
-        BlockPermutation fluid = BlockPalette.FindDefaultPermutation(fluidIdentifier)!;
-        if (!player.Dimension.SetPermutation(x, y, z, fluid)) return false;
+        BlockPermutation placed = BlockPalette.FindDefaultPermutation(replacement)!;
+        if (!player.Dimension.SetPermutation(x, y, z, placed)) return false;
 
         if (!player.Abilities.Get(PlayerAbility.InstantBuild))
             inventory.Inventory.SetItem(inventory.SelectedSlot, new ItemStack("minecraft:bucket"));
-        UpdateFluid(player.Dimension, x, y, z, fluid);
-        PlaySound(player, new BlockPos { X = x, Y = y, Z = z }, water ? "bucket_empty_water" : "bucket_empty_lava");
+        UpdateFluid(player.Dimension, x, y, z, placed);
+        PlaySound(player, x, y, z, water ? "bucket_empty_water" : "bucket_empty_lava");
         return true;
     }
 
-    static void UpdateFluid(Worlds.Dimensions.Dimension dimension, int x, int y, int z, BlockPermutation fluid) {
-        dimension.BroadcastBlockUpdate(x, y, z, fluid);
+    static void UpdateFluid(Worlds.Dimensions.Dimension dimension, int x, int y, int z, BlockPermutation placed) {
+        dimension.BroadcastBlockUpdate(x, y, z, placed);
         dimension.UpdateNeighbors(x, y, z);
-        BlockPalette.OnPlaced(fluid.Identifier, dimension, x, y, z);
+        BlockPalette.OnPlaced(placed.Identifier, dimension, x, y, z);
     }
 
-    static void PlaySound(Player player, BlockPos position, string sound) {
+    static void PlaySound(Player player, int x, int y, int z, string sound) {
         player.Dimension.Broadcast(new LevelSoundEventPacket {
             SoundEvent = sound,
-            Position = new Vec3 { X = position.X + 0.5f, Y = position.Y + 0.5f, Z = position.Z + 0.5f },
+            Position = new Vec3 { X = x + 0.5f, Y = y + 0.5f, Z = z + 0.5f },
             ActorUniqueId = -1
-        }, position.X >> 4, position.Z >> 4);
+        }, x >> 4, z >> 4);
     }
 }

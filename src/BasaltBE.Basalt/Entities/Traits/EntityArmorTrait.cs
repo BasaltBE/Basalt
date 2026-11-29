@@ -66,7 +66,7 @@ public sealed class EntityArmorTrait : EntityTrait {
             item.Add("Damage", new ShortTag { Value = unchecked((short)stack.Metadata) });
             item.Add("Slot", new ByteTag { Value = checked((byte)slot) });
 
-            if (stack.Nbt is not null) item.Add("tag", stack.Clone().Nbt!);
+            if (stack.Nbt is { } itemNbt) item.Add("tag", BasaltBE.Nbt.Nbt.Clone(itemNbt));
 
             items.Value.Add(item);
         }
@@ -122,6 +122,7 @@ public sealed class EntityArmorTrait : EntityTrait {
     internal float ReduceDamage(float damage, EntityDamageCause cause, int breachLevel) {
         if (cause is EntityDamageCause.Drowning or EntityDamageCause.Void) return damage;
 
+        bool fireDamage = cause is EntityDamageCause.Fire or EntityDamageCause.FireTick or EntityDamageCause.Lava;
         int armorProtection = 0;
         int enchantmentProtection = 0;
         for (int slot = 0; slot < Armor.ContainerSize; slot++) {
@@ -130,7 +131,7 @@ public sealed class EntityArmorTrait : EntityTrait {
 
             armorProtection += item.Type.ArmorProtection;
             enchantmentProtection += item.GetEnchantmentLevel(EnchantmentPalette.Protection);
-            if (cause is EntityDamageCause.Fire or EntityDamageCause.FireTick or EntityDamageCause.Lava)
+            if (fireDamage)
                 enchantmentProtection += item.GetEnchantmentLevel(EnchantmentPalette.FireProtection) * 2;
         }
 

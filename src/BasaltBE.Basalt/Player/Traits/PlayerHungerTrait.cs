@@ -86,17 +86,18 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
         float deltaX = Entity.Position.X - previousX;
         float deltaY = Entity.Position.Y - previousY;
         float deltaZ = Entity.Position.Z - previousZ;
-        float horizontalDistance = MathF.Sqrt(deltaX * deltaX + deltaZ * deltaZ);
+        bool nowJumping = Entity.GetTrait<EntityMovementTrait>()?.Jumping ?? false;
         if (player.GameType is GameType.Survival or GameType.Adventure) {
             if (Entity.Flags.Get(ActorFlag.Swimming))
                 AddExhaustion(MathF.Sqrt(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ) * ExhaustionPerBlockSwum);
-            else if (Entity.Flags.Get(ActorFlag.Sprinting)) AddExhaustion(horizontalDistance * ExhaustionPerBlockSprinted);
+            else if (Entity.Flags.Get(ActorFlag.Sprinting))
+                AddExhaustion(MathF.Sqrt(deltaX * deltaX + deltaZ * deltaZ) * ExhaustionPerBlockSprinted);
 
-            if (Entity.GetTrait<EntityMovementTrait>() is { Jumping: true } && !jumping)
+            if (nowJumping && !jumping)
                 AddExhaustion(ExhaustionPerJump + (Entity.Flags.Get(ActorFlag.Sprinting) ? ExhaustionForSprintJump : 0));
         }
 
-        jumping = Entity.GetTrait<EntityMovementTrait>()?.Jumping ?? false;
+        jumping = nowJumping;
         RememberPosition();
     }
 

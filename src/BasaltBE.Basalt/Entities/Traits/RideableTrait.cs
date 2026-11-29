@@ -11,8 +11,11 @@ public sealed class RideableTrait(Entity entity) : EntityTrait(entity) {
 
     internal bool AttachRider(Entity rider) {
         EntityRideableComponent? component = Entity.Type?.PropertiesPayload?.Components.Rideable;
-        if (component is null || rider.Type is null || rider.GetTrait<EntityRidingTrait>() is not null ||
-            component.FamilyTypes is { Length: > 0 } families && !families.Intersect(rider.Type.Families, StringComparer.Ordinal).Any())
+        if (component is null || rider.Type is not { } riderType || rider.GetTrait<EntityRidingTrait>() is not null)
+            return false;
+
+        if (component.FamilyTypes is { Length: > 0 } allowedFamilies &&
+            !riderType.Families.AsSpan().ContainsAny(allowedFamilies))
             return false;
 
         for (int seatIndex = 0; seatIndex < riders.Length; seatIndex++) {
