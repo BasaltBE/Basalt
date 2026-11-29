@@ -150,6 +150,87 @@ public readonly record struct AxisAlignedBox {
         return true;
     }
 
+    public bool IntersectsRay(Vector3 origin, Vector3 direction, float maxDistance, out float distance, out Vector3 normal) {
+        if (!Finite(origin)) throw new ArgumentOutOfRangeException(nameof(origin));
+        if (!Finite(direction)) throw new ArgumentOutOfRangeException(nameof(direction));
+        if (!float.IsFinite(maxDistance) || maxDistance < 0) throw new ArgumentOutOfRangeException(nameof(maxDistance));
+
+        float entry = 0;
+        float exit = maxDistance;
+        normal = Vector3.Zero;
+
+        if (direction.X == 0) {
+            if (origin.X < Minimum.X || origin.X > Maximum.X) {
+                distance = 0;
+                return false;
+            }
+        } else {
+            float inverse = 1 / direction.X;
+            float first = (Minimum.X - origin.X) * inverse;
+            float second = (Maximum.X - origin.X) * inverse;
+            if (first > second) (first, second) = (second, first);
+            if (first > entry) {
+                entry = first;
+                normal = new Vector3(direction.X > 0 ? -1 : 1, 0, 0);
+            }
+            exit = Math.Min(exit, second);
+            if (entry > exit) {
+                distance = 0;
+                normal = Vector3.Zero;
+                return false;
+            }
+        }
+
+        if (direction.Y == 0) {
+            if (origin.Y < Minimum.Y || origin.Y > Maximum.Y) {
+                distance = 0;
+                normal = Vector3.Zero;
+                return false;
+            }
+        } else {
+            float inverse = 1 / direction.Y;
+            float first = (Minimum.Y - origin.Y) * inverse;
+            float second = (Maximum.Y - origin.Y) * inverse;
+            if (first > second) (first, second) = (second, first);
+            if (first > entry) {
+                entry = first;
+                normal = new Vector3(0, direction.Y > 0 ? -1 : 1, 0);
+            }
+            exit = Math.Min(exit, second);
+            if (entry > exit) {
+                distance = 0;
+                normal = Vector3.Zero;
+                return false;
+            }
+        }
+
+        if (direction.Z == 0) {
+            if (origin.Z < Minimum.Z || origin.Z > Maximum.Z) {
+                distance = 0;
+                normal = Vector3.Zero;
+                return false;
+            }
+        } else {
+            float inverse = 1 / direction.Z;
+            float first = (Minimum.Z - origin.Z) * inverse;
+            float second = (Maximum.Z - origin.Z) * inverse;
+            if (first > second) (first, second) = (second, first);
+            if (first > entry) {
+                entry = first;
+                normal = new Vector3(0, 0, direction.Z > 0 ? -1 : 1);
+            }
+            exit = Math.Min(exit, second);
+            if (entry > exit) {
+                distance = 0;
+                normal = Vector3.Zero;
+                return false;
+            }
+        }
+
+        distance = entry;
+        return true;
+    }
+
     static bool Finite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 }

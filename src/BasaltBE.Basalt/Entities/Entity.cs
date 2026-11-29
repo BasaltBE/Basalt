@@ -10,6 +10,7 @@ using BasaltBE.Basalt.Network;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Protocol.Types;
 using BasaltBE.Basalt.Worlds.Dimensions;
+using BasaltBE.Basalt.Worlds.Dimensions.Types;
 using BasaltBE.Basalt.Blocks.Traits;
 using System.Numerics;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
@@ -151,6 +152,18 @@ public class Entity {
     /// Returns a new head-position snapshot.
     /// </summary>
     public Vec3 GetHeadPosition() => new() { X = Position.X, Y = Position.Y + HeadOffset, Z = Position.Z };
+
+    public BlockRaycastHit? GetBlockFromViewDirection(BlockRaycastOptions? options = null) =>
+        GetRaycastDimension().GetBlockFromRay(GetEyePosition(), GetLookDirection(), options);
+
+    public IReadOnlyList<EntityRaycastHit> GetEntitiesFromViewDirection(EntityRaycastOptions? options = null) =>
+        GetRaycastDimension().GetEntitiesFromRay(GetEyePosition(), GetLookDirection(), options, excluded: this);
+
+    Vec3 GetEyePosition() => new() { X = Position.X, Y = Position.Y + GetEyeHeight(), Z = Position.Z };
+
+    Dimension GetRaycastDimension() =>
+        (this is Player player ? player.Dimension : SpawnedDimension)
+        ?? throw new InvalidOperationException("The entity is not spawned in a dimension.");
 
     public float GetCollisionHeight() {
         if (this is Player) {

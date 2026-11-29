@@ -9,6 +9,9 @@ public sealed class BlockType {
     internal BlockCollisionBox[]? CollisionBoxes;
 
     [JsonIgnore]
+    internal BlockCollisionBox? SelectionBox;
+
+    [JsonIgnore]
     internal ToolType ToolTypes;
 
     [JsonInclude, JsonPropertyName("identifier")]

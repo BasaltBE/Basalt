@@ -30,6 +30,7 @@ public sealed class ActorFlags {
     internal float CollisionHeight;
     public bool Dirty;
     private string? nameTag;
+    public string? NameTag => nameTag;
 
     public void SetNameTag(string name) {
         if (nameTag == name) return;

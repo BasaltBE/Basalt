@@ -10,4 +10,8 @@ public readonly record struct RaycastHit(
     BlockPos? BlockPosition = null,
     BlockFace? Face = null,
     Entity? Entity = null
-);
+) {
+    public Vec3? FaceLocation => Type == RaycastHitType.Block && BlockPosition is { } block
+        ? new Vec3 { X = Position.X - block.X, Y = Position.Y - block.Y, Z = Position.Z - block.Z }
+        : null;
+}

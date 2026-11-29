@@ -143,6 +143,8 @@ public sealed class CustomBlock
     public CustomBlock SetSelectionBox(BlockCollisionBox box)
     {
         ValidateBox(box);
+        Mutable();
+        Type.SelectionBox = box;
         return SetComponent("minecraft:selection_box", new CompoundTag().Add("enabled", new ByteTag { Value = 1 })
             .Add("origin", new ListTag
             {
