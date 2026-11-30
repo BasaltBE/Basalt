@@ -15,6 +15,8 @@ internal struct EntityGoalState {
     public byte JumpCooldown;
     public bool JumpRequested;
     public bool DirectPath;
+    public float DirectPathX;
+    public float DirectPathZ;
     public bool Running;
     public (int X, int Y, int Z)[]? Path;
     public int PathIndex;

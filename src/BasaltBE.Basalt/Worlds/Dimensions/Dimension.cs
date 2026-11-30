@@ -966,7 +966,7 @@ public sealed partial class Dimension : IDisposable {
             simulation.Clear();
         }
 
-        World?.Server?.Network.Tick(this);
+        using (TickMetrics.Measure(TickPhase.PlayerRoster)) World?.Server?.Network.Tick(this);
 
         ReadOnlySpan<Player> currentPlayers = GetPlayers();
         int startPlayer = currentPlayers.IsEmpty ? 0 : nextPlayerTick % currentPlayers.Length;

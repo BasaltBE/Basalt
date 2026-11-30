@@ -21,6 +21,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     private const float CollisionEpsilon = 0.001f;
     private const float AiMovementScale = 0.7f;
     private const float AiJumpVelocity = 0.42f;
+    private const float AiTurnDegreesPerTick = 30;
     internal const float PositionBroadcastThreshold = 0.01f;
     internal const float RotationBroadcastThreshold = 1;
     internal Vector3 BroadcastPosition;
@@ -112,6 +113,14 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             maximum,
             MovementSpeed
         );
+    }
+
+    internal void FaceAiMovement() {
+        float targetYaw = MathF.Atan2(-AiMotionX, AiMotionZ) * (180 / MathF.PI);
+        float turn = MathF.IEEERemainder(targetYaw - Entity.Rotation.Y, 360);
+        float yaw = Entity.Rotation.Y + Math.Clamp(turn, -AiTurnDegreesPerTick, AiTurnDegreesPerTick);
+        Entity.Rotation.Y = MathF.IEEERemainder(yaw, 360);
+        Entity.HeadRotation = Entity.Rotation.Y;
     }
 
     public override void Tick() {

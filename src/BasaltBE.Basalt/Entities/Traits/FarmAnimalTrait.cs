@@ -156,38 +156,14 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
                     if (movement is not null) {
                         movement.AiMotionX = 0;
                         movement.AiMotionZ = 0;
-                        if (movement.HorizontalCollision || tick >= mateState.PathTick + 10 || mateState.Path is null ||
-                            mateState.PathLength > 0 && mateState.PathIndex >= mateState.PathLength) {
+                        if (movement.Grounded && tick >= mateState.PathTick) {
                             EntityPathfinder.FindPath(Entity, dimension, target.Position.X, target.Position.Y, target.Position.Z,
                                 MateStopDistanceSquared, ref mateState, false);
-                            mateState.PathIndex = 0;
-                            mateState.PathTick = tick;
+                            mateState.PathTick = tick + 10;
                         }
 
-                        float speed = Entity.Type?.Identifier == "minecraft:chicken" ? 0.35f : 0.25f;
-                        int x = (int)MathF.Floor(Entity.Position.X);
-                        int y = (int)MathF.Floor(Entity.Position.Y);
-                        int z = (int)MathF.Floor(Entity.Position.Z);
-                        while (mateState.Path is { } path && mateState.PathIndex < mateState.PathLength) {
-                            float waypointX = path[mateState.PathIndex].X + 0.5f - Entity.Position.X;
-                            float waypointZ = path[mateState.PathIndex].Z + 0.5f - Entity.Position.Z;
-                            if (waypointX * waypointX + waypointZ * waypointZ >= 0.16f) break;
-                            mateState.PathIndex++;
-                        }
-                        (int X, int Y, int Z) next = mateState.Path is { } route && mateState.PathIndex < mateState.PathLength
-                            ? route[mateState.PathIndex]
-                            : (x, y, z);
-                        float moveX = next.X + 0.5f - Entity.Position.X;
-                        float moveZ = next.Z + 0.5f - Entity.Position.Z;
-                        float lengthSquared = moveX * moveX + moveZ * moveZ;
-                        if (lengthSquared > 0.04f) {
-                            float scale = speed / MathF.Sqrt(lengthSquared);
-                            movement.AiMotionX = moveX * scale;
-                            movement.AiMotionZ = moveZ * scale;
-                            Entity.Rotation.Y = MathF.Atan2(-moveX, moveZ) * (180 / MathF.PI);
-                            Entity.HeadRotation = Entity.Rotation.Y;
-                        }
-                        if (next.Y > y && movement.Grounded) movement.AiJump = true;
+                        mateState.Speed = Entity.Type?.Identifier == "minecraft:chicken" ? 0.35f : 0.25f;
+                        EntityPathfinder.FollowRoute(Entity, movement, ref mateState);
                     }
                 }
             }

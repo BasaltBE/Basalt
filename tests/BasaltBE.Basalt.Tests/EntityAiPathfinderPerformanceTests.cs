@@ -233,6 +233,95 @@ public sealed class EntityAiPathfinderPerformanceTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void PathfinderApproachesRaisedCornerFromTheSide() {
+        using MultiplayerFixture fixture = new();
+        BlockPermutation stone = BlockPalette.FindDefaultPermutation("minecraft:stone")!;
+        for (int x = 2; x <= 3; x++) {
+            for (int z = 2; z <= 3; z++) {
+                fixture.Dimension.SetPermutation(x, 0, z, stone);
+                if (x != 2 || z != 2) fixture.Dimension.SetPermutation(x, 1, z, stone);
+            }
+        }
+
+        Entity cow = new("minecraft:cow");
+        cow.Position.X = 2.5f;
+        cow.Position.Y = 1;
+        cow.Position.Z = 2.5f;
+        EntityGoalState state = default;
+        EntityPathfinder.FindPath(cow, fixture.Dimension, 3.5f, 2, 3.5f, 0, ref state);
+
+        Assert.False(state.DirectPath);
+        Assert.True(state.PathLength >= 2);
+        var first = state.Path![0];
+        Assert.Equal(1, Math.Abs(first.X - 2) + Math.Abs(first.Z - 2));
+        Assert.Equal(2, first.Y);
+        Assert.Equal((3, 2, 3), state.Path[state.PathLength - 1]);
+    }
+
+    [Fact]
+    public void PathfinderRejectsUnsupportedDestinationInSameCell() {
+        using MultiplayerFixture fixture = new();
+        Entity cow = new("minecraft:cow");
+        cow.Position.X = 2.5f;
+        cow.Position.Y = 10;
+        cow.Position.Z = 2.5f;
+        EntityGoalState state = default;
+
+        EntityPathfinder.FindPath(cow, fixture.Dimension, 2.7f, 10, 2.7f, 0, ref state);
+
+        Assert.False(state.DirectPath);
+        Assert.Equal(0, state.PathLength);
+    }
+
+    [Fact]
+    public void PathfinderClearsOldRouteOnInvalidDestination() {
+        using MultiplayerFixture fixture = new();
+        Entity cow = new("minecraft:cow");
+        EntityGoalState state = new() { DirectPath = true, PathIndex = 2, PathLength = 4 };
+
+        EntityPathfinder.FindPath(cow, fixture.Dimension, float.NaN, 1, 1, 0, ref state);
+
+        Assert.False(state.DirectPath);
+        Assert.Equal(0, state.PathLength);
+        Assert.Equal(0, state.PathIndex);
+    }
+
+    [Fact]
+    public void DirectSteeringUsesTheDestinationThatWasChecked() {
+        using MultiplayerFixture fixture = new();
+        BlockPermutation stone = BlockPalette.FindDefaultPermutation("minecraft:stone")!;
+        for (int x = 1; x <= 5; x++) fixture.Dimension.SetPermutation(x, 0, 1, stone);
+
+        Entity cow = new("minecraft:cow");
+        cow.Position.X = 1.9f;
+        cow.Position.Y = 1;
+        cow.Position.Z = 1.5f;
+        EntityMovementTrait movement = new(cow);
+        EntityGoalState state = new() { Speed = 0.2f, DestinationX = 1.9f, DestinationZ = 5.5f };
+        EntityPathfinder.FindPath(cow, fixture.Dimension, 5.25f, 1, 1.5f, 0, ref state);
+
+        Assert.True(state.DirectPath);
+        EntityPathfinder.FollowRoute(cow, movement, ref state);
+        Assert.Equal(0.2f, movement.AiMotionX, 5);
+        Assert.Equal(0f, movement.AiMotionZ);
+    }
+
+    [Fact]
+    public void RouteFollowerCanJumpTowardWaypointDirectlyAbove() {
+        Entity cow = new("minecraft:cow");
+        cow.Position.X = 2.5f;
+        cow.Position.Y = 1;
+        cow.Position.Z = 2.5f;
+        EntityMovementTrait movement = new(cow) { Grounded = true };
+        EntityGoalState state = new() { Speed = 0.2f, Path = [(2, 2, 2)], PathLength = 1 };
+
+        EntityPathfinder.FollowRoute(cow, movement, ref state);
+
+        Assert.True(movement.AiJump);
+        Assert.Equal(0, state.PathIndex);
+    }
+
+    [Fact]
     public void PathfinderDoesNotLoadOrCrossIntoAnUnloadedChunk() {
         using MultiplayerFixture fixture = new();
         BlockPermutation stone = BlockPalette.FindDefaultPermutation("minecraft:stone")!;

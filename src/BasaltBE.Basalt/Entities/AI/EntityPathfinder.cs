@@ -13,9 +13,47 @@ internal static class EntityPathfinder {
     private const int MaximumSmoothingDistance = 8;
     private const float TurnCost = 0.15f;
     private static readonly (int X, int Z)[] Steps = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+    private static readonly int[] StepHeights = [0, 1, -1];
 
     [ThreadStatic]
     private static SearchWorkspace? currentSearch;
+
+    internal static void FollowRoute(Entity entity, EntityMovementTrait movement, ref EntityGoalState state) {
+        if (state.DirectPath) {
+            float directX = state.DirectPathX - entity.Position.X;
+            float directZ = state.DirectPathZ - entity.Position.Z;
+            float distanceSquared = directX * directX + directZ * directZ;
+            if (distanceSquared > 0.0001f) {
+                float directScale = Math.Min(1, state.Speed / MathF.Sqrt(distanceSquared));
+                movement.AiMotionX = directX * directScale;
+                movement.AiMotionZ = directZ * directScale;
+                movement.FaceAiMovement();
+            }
+            return;
+        }
+
+        while (state.Path is { } path && state.PathIndex < state.PathLength) {
+            (int X, int Y, int Z) next = path[state.PathIndex];
+            float offsetX = next.X + 0.5f - entity.Position.X;
+            float offsetZ = next.Z + 0.5f - entity.Position.Z;
+            float distanceSquared = offsetX * offsetX + offsetZ * offsetZ;
+            if (distanceSquared >= 0.16f || MathF.Abs(next.Y - entity.Position.Y) >= 0.5f) break;
+            state.PathIndex++;
+        }
+        if (state.Path is not { } route || state.PathIndex >= state.PathLength) return;
+
+        (int X, int Y, int Z) waypoint = route[state.PathIndex];
+        float dx = waypoint.X + 0.5f - entity.Position.X;
+        float dz = waypoint.Z + 0.5f - entity.Position.Z;
+        float lengthSquared = dx * dx + dz * dz;
+        if (waypoint.Y > entity.Position.Y + 0.25f && movement.Grounded) movement.AiJump = true;
+        if (lengthSquared <= 0.0001f) return;
+
+        float scale = Math.Min(1, state.Speed / MathF.Sqrt(lengthSquared));
+        movement.AiMotionX = dx * scale;
+        movement.AiMotionZ = dz * scale;
+        movement.FaceAiMovement();
+    }
 
     public static void FindPath(
         Entity entity,
@@ -28,16 +66,25 @@ internal static class EntityPathfinder {
         bool allowDirect = true
     ) {
         using ProfilerZone profile = Profiler.Zone("EntityPathfinder.FindPath");
+        state.PathIndex = 0;
+        state.PathLength = 0;
+        state.DirectPath = false;
+        if (!float.IsFinite(targetX) || !float.IsFinite(targetY) || !float.IsFinite(targetZ) ||
+            !float.IsFinite(entity.Position.X) || !float.IsFinite(entity.Position.Y) || !float.IsFinite(entity.Position.Z))
+            return;
+
         SearchWorkspace search = currentSearch ??= new SearchWorkspace();
         search.Clear();
 
         (int X, int Y, int Z) start = ((int)MathF.Floor(entity.Position.X), (int)MathF.Floor(entity.Position.Y), (int)MathF.Floor(entity.Position.Z));
-        state.DirectPath = false;
-        if (allowDirect && MathF.Abs(targetY - start.Y) < 0.5f) {
-            (int X, int Y, int Z) target = ((int)MathF.Floor(targetX), start.Y, (int)MathF.Floor(targetZ));
-            if (ClearSameLevelRoute(search, dimension, entity, start, target)) {
-                state.PathLength = 0;
+        if (allowDirect && MathF.Abs(targetY - start.Y) < 0.5f &&
+            MathF.Abs(targetX - (start.X + 0.5f)) <= SearchRadius &&
+            MathF.Abs(targetZ - (start.Z + 0.5f)) <= SearchRadius) {
+            if (ClearSameLevelRoute(search, dimension, entity, start.Y,
+                entity.Position.X, entity.Position.Z, targetX, targetZ)) {
                 state.DirectPath = true;
+                state.DirectPathX = targetX;
+                state.DirectPathZ = targetZ;
                 return;
             }
         }
@@ -47,8 +94,9 @@ internal static class EntityPathfinder {
         (int X, int Y, int Z) closest = start;
         float closestDistance = DistanceSquared(start.X + 0.5f, start.Y, start.Z + 0.5f, targetX, targetY, targetZ);
         int expanded = 0;
-        while (search.Open.TryDequeue(out var current, out _) && expanded++ < SearchLimit) {
+        while (expanded < SearchLimit && search.Open.TryDequeue(out var current, out _)) {
             if (!search.Visited.Add(current)) continue;
+            expanded++;
             float currentDistance = DistanceSquared(current.X + 0.5f, current.Y, current.Z + 0.5f, targetX, targetY, targetZ);
             if (currentDistance < closestDistance) { closest = current; closestDistance = currentDistance; }
             if (currentDistance <= stopDistanceSquared && current != start) { closest = current; break; }
@@ -60,7 +108,15 @@ internal static class EntityPathfinder {
                 int nextX = current.X + stepX;
                 int nextZ = current.Z + stepZ;
                 if (Math.Abs(nextX - start.X) > SearchRadius || Math.Abs(nextZ - start.Z) > SearchRadius) continue;
-                for (int nextY = current.Y + 1; nextY >= current.Y - 1; nextY--) {
+                if (diagonal &&
+                    ((!SafePosition(search, dimension, entity, nextX, current.Y, current.Z) &&
+                      !SafePosition(search, dimension, entity, nextX, current.Y - 1, current.Z)) ||
+                     (!SafePosition(search, dimension, entity, current.X, current.Y, nextZ) &&
+                      !SafePosition(search, dimension, entity, current.X, current.Y - 1, nextZ))))
+                    continue;
+
+                foreach (int stepY in StepHeights) {
+                    int nextY = current.Y + stepY;
                     var next = (nextX, nextY, nextZ);
                     if (search.Visited.Contains(next) || !SafePosition(search, dimension, entity, nextX, nextY, nextZ)) continue;
                     if (diagonal &&
@@ -79,7 +135,6 @@ internal static class EntityPathfinder {
             }
         }
 
-        state.PathLength = 0;
         if (closest == start) return;
 
         List<(int X, int Y, int Z)> route = search.Route;
@@ -93,7 +148,8 @@ internal static class EntityPathfinder {
             int lastCandidate = Math.Min(route.Count - 1, anchor + MaximumSmoothingDistance);
             for (int candidate = lastCandidate; candidate > anchor; candidate--) {
                 (int X, int Y, int Z) to = route[candidate];
-                if (to.Y != from.Y || !ClearSameLevelRoute(search, dimension, entity, from, to)) continue;
+                if (to.Y != from.Y || !ClearSameLevelRoute(search, dimension, entity, from.Y,
+                    from.X + 0.5f, from.Z + 0.5f, to.X + 0.5f, to.Z + 0.5f)) continue;
                 shortcut = candidate;
                 break;
             }
@@ -125,21 +181,26 @@ internal static class EntityPathfinder {
         SearchWorkspace search,
         Dimension dimension,
         Entity entity,
-        (int X, int Y, int Z) from,
-        (int X, int Y, int Z) to
+        int y,
+        float fromX,
+        float fromZ,
+        float toX,
+        float toZ
     ) {
-        int samples = Math.Max(Math.Abs(to.X - from.X), Math.Abs(to.Z - from.Z)) * 4;
-        int previousX = from.X;
-        int previousZ = from.Z;
-        for (int sample = 1; sample < samples; sample++) {
+        float dx = toX - fromX;
+        float dz = toZ - fromZ;
+        int samples = Math.Max(1, (int)MathF.Ceiling(MathF.Max(MathF.Abs(dx), MathF.Abs(dz)) * 4));
+        int previousX = (int)MathF.Floor(fromX);
+        int previousZ = (int)MathF.Floor(fromZ);
+        for (int sample = 1; sample <= samples; sample++) {
             float progress = (float)sample / samples;
-            int x = (int)MathF.Floor(from.X + (to.X - from.X) * progress + 0.5f);
-            int z = (int)MathF.Floor(from.Z + (to.Z - from.Z) * progress + 0.5f);
+            int x = (int)MathF.Floor(fromX + dx * progress);
+            int z = (int)MathF.Floor(fromZ + dz * progress);
             if (sample > 1 && x == previousX && z == previousZ) continue;
-            if (!SafePosition(search, dimension, entity, x, from.Y, z)) return false;
+            if (!SafePosition(search, dimension, entity, x, y, z)) return false;
             if (x != previousX && z != previousZ &&
-                (!SafePosition(search, dimension, entity, x, from.Y, previousZ) ||
-                 !SafePosition(search, dimension, entity, previousX, from.Y, z))) return false;
+                (!SafePosition(search, dimension, entity, x, y, previousZ) ||
+                 !SafePosition(search, dimension, entity, previousX, y, z))) return false;
             previousX = x;
             previousZ = z;
         }

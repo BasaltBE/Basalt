@@ -309,10 +309,11 @@ public sealed class Server : IDisposable {
         if (Started && Environment.CurrentManagedThreadId != coordinatorThread)
             throw new InvalidOperationException("Server.Tick must run on the server thread.");
         long start = Stopwatch.GetTimestamp();
-        using TickMetrics.TickScope timing = Ticks.Begin();
+        using TickMetrics.TickScope timing = Ticks.Begin(start);
         using ProfilerZone zone = Profiler.Zone("Server.Tick");
         TickValue++;
         if (Properties.AutosaveIntervalSeconds > 0 && TickValue >= nextAutosaveTick && autosaveWorlds.Count == 0) {
+            using TickMetrics.PhaseScope autosaveTiming = TickMetrics.Measure(TickPhase.AutosaveCoordination);
             nextAutosaveTick = TickValue + (ulong)Properties.AutosaveIntervalSeconds * 20;
             autosaveStarted = Stopwatch.GetTimestamp();
             autosaveWorlds = Worlds;
@@ -328,6 +329,7 @@ public sealed class Server : IDisposable {
             using (TickMetrics.Measure(TickPhase.Commands)) Poll();
         }
         if (autosaveWorlds.Count > 0) {
+            using TickMetrics.PhaseScope autosaveTiming = TickMetrics.Measure(TickPhase.AutosaveCoordination);
             bool completed = true;
             long finished = autosaveStarted;
             foreach (World world in autosaveWorlds) {
@@ -343,7 +345,7 @@ public sealed class Server : IDisposable {
                 autosaveWorlds = [];
             }
         }
-        Profiler.FrameMark();
+        using (TickMetrics.Measure(TickPhase.ProfilerFrameMark)) Profiler.FrameMark();
         Ticks.Record(start);
     }
 

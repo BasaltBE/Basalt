@@ -30,8 +30,6 @@ public class Entity {
     internal Dimension? SpawnedDimension;
     internal ulong DeathDespawnTick;
     internal ulong PanicUntil;
-    internal float PanicFromX;
-    internal float PanicFromZ;
     internal string? PanicCause;
     internal ulong SimulationAge;
     internal long SpatialChunk;

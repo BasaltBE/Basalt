@@ -253,7 +253,7 @@ public sealed class World : IDisposable {
         CheckOwnership();
 
         long start = Stopwatch.GetTimestamp();
-        using TickMetrics.TickScope timing = Ticks.Begin();
+        using TickMetrics.TickScope timing = Ticks.Begin(start);
         using ProfilerZone zone = Profiler.Zone("World.Tick");
         TickValue++;
         if (GameTime < long.MaxValue) GameTime++;

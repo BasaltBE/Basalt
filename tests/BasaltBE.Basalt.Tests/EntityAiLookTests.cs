@@ -8,6 +8,32 @@ namespace BasaltBE.Basalt.Tests;
 
 public sealed class EntityAiLookTests {
     [Fact]
+    public void MovementFacingTurnsOverSeveralTicks() {
+        Entity cow = new("minecraft:cow");
+        cow.Rotation.Y = 90;
+        EntityMovementTrait movement = new(cow) { AiMotionX = 1 };
+
+        movement.FaceAiMovement();
+        Assert.Equal(30f, MathF.Abs(cow.Rotation.Y - 90));
+        Assert.Equal(cow.Rotation.Y, cow.HeadRotation);
+
+        for (int tick = 1; tick < 6; tick++) movement.FaceAiMovement();
+        Assert.Equal(-90f, cow.Rotation.Y, 4);
+    }
+
+    [Fact]
+    public void MovementFacingTakesShortestTurnAcrossYawBoundary() {
+        Entity cow = new("minecraft:cow");
+        cow.Rotation.Y = 170;
+        EntityMovementTrait movement = new(cow) { AiMotionX = 0.17f, AiMotionZ = -1 };
+
+        movement.FaceAiMovement();
+
+        Assert.InRange(cow.Rotation.Y, -171f, -169f);
+        Assert.Equal(cow.Rotation.Y, cow.HeadRotation);
+    }
+
+    [Fact]
     public void LookingAtPlayerDoesNotTurnBodyAwayFromMovementDirection() {
         using MultiplayerFixture fixture = new();
         Player player = fixture.CreatePlayer();

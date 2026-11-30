@@ -31,16 +31,16 @@ internal sealed class RandomStrollGoal(
         ulong tick
     ) {
         if (tick < state.NextDecisionTick || !movement.Grounded) return false;
+        if (NextRandom(ref state) >= 1f / interval) return false;
 
-        state.NextDecisionTick = tick + (ulong)interval + (ulong)(NextRandom(ref state) * interval);
         state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, 0.25f);
         if (state.Speed <= 0) return false;
 
-        if (!SelectDestination(entity, dimension, ref state)) return false;
-        EntityPathfinder.FindPath(entity, dimension, state.DestinationX, state.DestinationY, state.DestinationZ, ArrivalRadiusSquared, ref state);
-        state.PathIndex = 0;
-        state.PathTick = tick;
-        if (state.PathLength > 0 || state.DirectPath) return true;
+        if (SelectDestination(entity, dimension, ref state)) {
+            EntityPathfinder.FindPath(entity, dimension, state.DestinationX, state.DestinationY, state.DestinationZ, ArrivalRadiusSquared, ref state);
+            state.PathTick = tick;
+            if (state.PathLength > 0 || state.DirectPath) return true;
+        }
 
         state.NextDecisionTick = tick + RetryDelay;
         return false;
@@ -60,13 +60,11 @@ internal sealed class RandomStrollGoal(
         float distanceSquared = dx * dx + dz * dz;
         if (distanceSquared <= ArrivalRadiusSquared && MathF.Abs(entity.Position.Y - state.DestinationY) <= 0.25f)
             return false;
-        if (movement.HorizontalCollision || tick >= state.PathTick + 10 || !state.DirectPath &&
-            (state.Path is null || state.PathLength > 0 && state.PathIndex >= state.PathLength)) {
+        if (movement.Grounded && tick >= state.PathTick + 10) {
             EntityPathfinder.FindPath(entity, dimension, state.DestinationX, state.DestinationY, state.DestinationZ, ArrivalRadiusSquared, ref state);
-            state.PathIndex = 0;
             state.PathTick = tick;
         }
-        if (state.PathLength > 0 || state.DirectPath) return true;
+        if (state.PathIndex < state.PathLength || state.DirectPath || !movement.Grounded) return true;
 
         state.NextDecisionTick = tick + RetryDelay;
         return false;
@@ -106,41 +104,7 @@ internal sealed class RandomStrollGoal(
 
     public override void Tick(Entity entity, EntityMovementTrait movement, ref EntityGoalState state, ulong tick) {
         using ProfilerZone profile = Profiler.Zone("RandomStroll.Tick");
-        if (state.DirectPath) {
-            float directX = state.DestinationX - entity.Position.X;
-            float directZ = state.DestinationZ - entity.Position.Z;
-            float distanceSquared = directX * directX + directZ * directZ;
-            if (distanceSquared > 0.0001f) {
-                float scale = state.Speed / MathF.Sqrt(distanceSquared);
-                movement.AiMotionX = directX * scale;
-                movement.AiMotionZ = directZ * scale;
-                entity.Rotation.Y = MathF.Atan2(-directX, directZ) * (180 / MathF.PI);
-                entity.HeadRotation = entity.Rotation.Y;
-            }
-            return;
-        }
-
-        while (state.Path is { } path && state.PathIndex < state.PathLength) {
-            (int X, int Y, int Z) next = path[state.PathIndex];
-            float distanceSquared = (next.X + 0.5f - entity.Position.X) * (next.X + 0.5f - entity.Position.X) +
-                (next.Z + 0.5f - entity.Position.Z) * (next.Z + 0.5f - entity.Position.Z);
-            if (distanceSquared >= ArrivalRadiusSquared || MathF.Abs(next.Y - entity.Position.Y) >= 0.5f) break;
-            state.PathIndex++;
-        }
-        if (state.Path is not { } route || state.PathIndex >= state.PathLength) return;
-
-        (int X, int Y, int Z) waypoint = route[state.PathIndex];
-        float dx = waypoint.X + 0.5f - entity.Position.X;
-        float dz = waypoint.Z + 0.5f - entity.Position.Z;
-        float lengthSquared = dx * dx + dz * dz;
-        if (lengthSquared <= 0.0001f) return;
-
-        float inverseLength = 1 / MathF.Sqrt(lengthSquared);
-        movement.AiMotionX = dx * inverseLength * state.Speed;
-        movement.AiMotionZ = dz * inverseLength * state.Speed;
-        if (waypoint.Y > MathF.Floor(entity.Position.Y) && movement.Grounded) movement.AiJump = true;
-        entity.Rotation.Y = MathF.Atan2(-dx, dz) * (180 / MathF.PI);
-        entity.HeadRotation = entity.Rotation.Y;
+        EntityPathfinder.FollowRoute(entity, movement, ref state);
     }
 
     internal static bool SafePosition(Dimension dimension, int x, int y, int z, float width, float height) {

@@ -343,12 +343,14 @@ internal static class Program {
                             string lastColor = lastMilliseconds >= 40 ? "§c" : lastMilliseconds >= 20 ? "§e" : "§a";
                             string peakColor = peakMilliseconds >= 40 ? "§c" : peakMilliseconds >= 20 ? "§e" : "§a";
                             string gcColor = gcPauseMilliseconds >= 40 ? "§c" : gcPauseMilliseconds >= 20 ? "§e" : "§a";
+                            string phases = string.IsNullOrEmpty(peak.Breakdown)
+                                ? string.Empty
+                                : $"\n§8` §7Peak phases ({peak.Breakdown})§r";
                             Log.Warn(FormattableString.Invariant(
                                 $"""
                                 §6Server Performance§r
                                 §8` §7{clock} (§c{ticksPerSecond:F2}§7)  MSPT ({averageColor}{averageMilliseconds:F3}§7)§r
-                                §8` §7Tick ({lastColor}{lastMilliseconds:F3}§7 ms last, {peakColor}{peakMilliseconds:F3}§7 ms peak)§r
-                                §8` §7Peak phases ({peak.Breakdown})§r
+                                §8` §7Tick ({lastColor}{lastMilliseconds:F3}§7 ms last, {peakColor}{peakMilliseconds:F3}§7 ms peak)§r{phases}
                                 §8` §7GC ({gcColor}{gcPauseMilliseconds:F2}§7 ms pause, Gen0/1/2 {gen0CollectionsInSample}/{gen1CollectionsInSample}/{gen2CollectionsInSample})§r
                                 """
                             ));

@@ -112,7 +112,13 @@ internal sealed class EntityAiProfile {
         }
         if (components.Panic is { } panic) {
             float speed = ValidSpeed(panic.SpeedMultiplier, 1.25);
-            goals.Add(new PanicGoal(ValidPriority(panic.Priority, 1), order++, speed, panic.DamageSources, panic.PreferWater == true));
+            string[]? damageSources = panic.DamageSources;
+            if (type.Identifier is "minecraft:chicken" or "minecraft:pig" or "minecraft:cow" or "minecraft:sheep" &&
+                damageSources is { Length: > 0 } &&
+                !damageSources.AsSpan().Contains("entity_attack") && !damageSources.AsSpan().Contains("all"))
+                damageSources = [.. damageSources, "entity_attack"];
+
+            goals.Add(new PanicGoal(ValidPriority(panic.Priority, 1), order++, speed, damageSources, panic.PreferWater == true));
         }
         if (components.RandomLookAround is { } look)
             goals.Add(new RandomLookAroundGoal(ValidPriority(look.Priority, DefaultLookPriority), order++));

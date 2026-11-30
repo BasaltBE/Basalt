@@ -44,6 +44,9 @@ internal sealed class ChasePlayerGoal(
         state.DestinationY = target.Position.Y;
         if (flee) SetFleeDestination(entity, target, ref state);
         else state.DestinationZ = target.Position.Z;
+        state.PathTick = tick;
+        state.DirectPath = false;
+        state.PathLength = 0;
         state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, flee ? FleeSpeed : Speed);
         return state.Speed > 0;
     }
@@ -88,48 +91,13 @@ internal sealed class ChasePlayerGoal(
             return;
         }
 
-        if (movement.HorizontalCollision || tick >= state.PathTick + 10 || !state.DirectPath &&
-            (state.Path is null || state.PathLength > 0 && state.PathIndex >= state.PathLength)) {
+        bool missingRoute = !state.DirectPath && state.PathIndex >= state.PathLength;
+        if (tick >= state.PathTick && (movement.Grounded || missingRoute)) {
             EntityPathfinder.FindPath(entity, entity.SpawnedDimension!, state.DestinationX, state.DestinationY, state.DestinationZ, StopRangeSquared, ref state);
-            state.PathIndex = 0;
-            state.PathTick = tick;
+            state.PathTick = tick + 10;
         }
 
-        if (state.DirectPath) {
-            float moveX = flee ? state.DestinationX - entity.Position.X : targetDx;
-            float moveZ = flee ? state.DestinationZ - entity.Position.Z : targetDz;
-            if (flee && moveX * moveX + moveZ * moveZ < 0.0001f) { moveX = 1; moveZ = 0; }
-            float scale = state.Speed / MathF.Sqrt(moveX * moveX + moveZ * moveZ);
-            movement.AiMotionX = moveX * scale;
-            movement.AiMotionZ = moveZ * scale;
-            entity.Rotation.Y = MathF.Atan2(-moveX, moveZ) * (180 / MathF.PI);
-            entity.HeadRotation = entity.Rotation.Y;
-            return;
-        }
-
-        int x = (int)MathF.Floor(entity.Position.X);
-        int y = (int)MathF.Floor(entity.Position.Y);
-        int z = (int)MathF.Floor(entity.Position.Z);
-        while (state.Path is { } path && state.PathIndex < state.PathLength &&
-               DistanceSquared(entity.Position.X, entity.Position.Z, path[state.PathIndex].X + 0.5f, path[state.PathIndex].Z + 0.5f) < 0.16f)
-            state.PathIndex++;
-        (int X, int Y, int Z) next = state.Path is { } route && state.PathIndex < state.PathLength ? route[state.PathIndex] : (x, y, z);
-        int bestX = next.X;
-        int bestY = next.Y;
-        int bestZ = next.Z;
-
-        float dx = bestX + 0.5f - entity.Position.X;
-        float dz = bestZ + 0.5f - entity.Position.Z;
-        float lengthSquared = dx * dx + dz * dz;
-        if (lengthSquared > 0.04f) {
-            float scale = state.Speed / MathF.Sqrt(lengthSquared);
-            movement.AiMotionX = dx * scale;
-            movement.AiMotionZ = dz * scale;
-            entity.Rotation.Y = MathF.Atan2(-dx, dz) * (180 / MathF.PI);
-            entity.HeadRotation = entity.Rotation.Y;
-        }
-        if ((bestY > y || bestX == x && bestZ == z && movement.HorizontalCollision) && movement.Grounded)
-            movement.AiJump = true;
+        EntityPathfinder.FollowRoute(entity, movement, ref state);
     }
 
     void SetFleeDestination(Entity entity, Entity target, ref EntityGoalState state) {

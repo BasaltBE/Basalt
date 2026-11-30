@@ -332,8 +332,6 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         if (ignitionTicks > 0) Ignite(ignitionTicks, source);
         Entity.Attributes.SetCurrent(AttributeName, survived ? health.Maximum : current);
         Entity.PanicUntil = Entity.SimulationAge + 100;
-        Entity.PanicFromX = source?.Position.X ?? Entity.Position.X;
-        Entity.PanicFromZ = source?.Position.Z ?? Entity.Position.Z;
         Entity.PanicCause = cause is EntityDamageCause.Fire or EntityDamageCause.FireTick &&
             Entity.SpawnedDimension?.GetPermutation(
                 (int)MathF.Floor(Entity.Position.X),
