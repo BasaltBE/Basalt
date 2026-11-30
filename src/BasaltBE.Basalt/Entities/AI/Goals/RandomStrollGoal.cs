@@ -60,7 +60,8 @@ internal sealed class RandomStrollGoal(
         float distanceSquared = dx * dx + dz * dz;
         if (distanceSquared <= ArrivalRadiusSquared && MathF.Abs(entity.Position.Y - state.DestinationY) <= 0.25f)
             return false;
-        if (movement.Grounded && tick >= state.PathTick + 10) {
+        bool needsRepath = movement.HorizontalCollision || (!state.DirectPath && state.PathIndex >= state.PathLength);
+        if (movement.Grounded && needsRepath && tick >= state.PathTick + 10) {
             EntityPathfinder.FindPath(entity, dimension, state.DestinationX, state.DestinationY, state.DestinationZ, ArrivalRadiusSquared, ref state);
             state.PathTick = tick;
         }
@@ -74,6 +75,11 @@ internal sealed class RandomStrollGoal(
         int originX = (int)MathF.Floor(entity.Position.X);
         int originY = (int)MathF.Floor(entity.Position.Y);
         int originZ = (int)MathF.Floor(entity.Position.Z);
+        float width = entity.CollisionWidth;
+        float height = entity.GetCollisionHeight();
+        Chunk? cachedChunk = null;
+        int cachedChunkX = int.MinValue;
+        int cachedChunkZ = int.MinValue;
         for (int candidate = 0; candidate < CandidateLimit; candidate++) {
             int offsetX = (int)(NextRandom(ref state) * (distance * 2 + 1)) - distance;
             int offsetZ = (int)(NextRandom(ref state) * (distance * 2 + 1)) - distance;
@@ -86,7 +92,7 @@ internal sealed class RandomStrollGoal(
             bool found = false;
             for (int vertical = 0; vertical < verticalRange; vertical++) {
                 int destinationY = originY + (firstOffset + vertical) % verticalRange - yDistance;
-                if (!SafePosition(dimension, x, destinationY, z, entity.CollisionWidth, entity.GetCollisionHeight())) continue;
+                if (!SafePosition(dimension, x, destinationY, z, width, height, ref cachedChunk, ref cachedChunkX, ref cachedChunkZ)) continue;
 
                 state.DestinationY = destinationY;
                 found = true;
@@ -108,58 +114,99 @@ internal sealed class RandomStrollGoal(
     }
 
     internal static bool SafePosition(Dimension dimension, int x, int y, int z, float width, float height) {
+        Chunk? cachedChunk = null;
+        int cachedChunkX = int.MinValue;
+        int cachedChunkZ = int.MinValue;
+        return SafePosition(dimension, x, y, z, width, height, ref cachedChunk, ref cachedChunkX, ref cachedChunkZ);
+    }
+
+    internal static bool SafePosition(
+        Dimension dimension,
+        int x,
+        int y,
+        int z,
+        float width,
+        float height,
+        ref Chunk? cachedChunk,
+        ref int cachedChunkX,
+        ref int cachedChunkZ
+    ) {
+        if (y <= dimension.MinimumY || y + height > dimension.MaximumY + 1)
+            return false;
+
         int chunkX = x >> 4;
         int chunkZ = z >> 4;
-        if (y <= dimension.MinimumY || y + height > dimension.MaximumY + 1 ||
-            dimension.GetChunk(chunkX, chunkZ) is not { } chunk)
-            return false;
+        Chunk? chunk;
+        if (chunkX == cachedChunkX && chunkZ == cachedChunkZ) {
+            chunk = cachedChunk;
+        } else {
+            chunk = dimension.GetChunk(chunkX, chunkZ);
+            cachedChunk = chunk;
+            cachedChunkX = chunkX;
+            cachedChunkZ = chunkZ;
+        }
+        if (chunk is null) return false;
 
         BlockPermutation floor = chunk.GetPermutation(x & 15, y - 1, z & 15);
-        if (floor.Identifier is "minecraft:magma" or "minecraft:fire" or "minecraft:soul_fire" or "minecraft:cactus")
+        if ((floor.GetCollisionInfo().Flags & BlockCollisionFlags.SafeFloor) == 0)
             return false;
-        Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
-        int floorCount = floor.GetCollisionBoxes(boxes);
-        bool supported = false;
-        for (int index = 0; index < floorCount; index++) {
-            BlockCollisionBox box = boxes[index];
-            if (box.MaxY >= 1 - CollisionEpsilon &&
-                0.5f >= box.MinX && 0.5f <= box.MaxX &&
-                0.5f >= box.MinZ && 0.5f <= box.MaxZ) {
-                supported = true;
-                break;
-            }
-        }
-        if (!supported) return false;
 
         float halfWidth = width * 0.5f;
-        int minX = (int)MathF.Floor(x + 0.5f - halfWidth + CollisionEpsilon);
-        int maxX = (int)MathF.Floor(x + 0.5f + halfWidth - CollisionEpsilon);
-        int minZ = (int)MathF.Floor(z + 0.5f - halfWidth + CollisionEpsilon);
-        int maxZ = (int)MathF.Floor(z + 0.5f + halfWidth - CollisionEpsilon);
+        float centerX = x + 0.5f;
+        float centerZ = z + 0.5f;
+
+        float entityMinX = centerX - halfWidth;
+        float entityMaxX = centerX + halfWidth;
+        float entityMinZ = centerZ - halfWidth;
+        float entityMaxZ = centerZ + halfWidth;
+
+        int minX = (int)MathF.Floor(entityMinX + CollisionEpsilon);
+        int maxX = (int)MathF.Floor(entityMaxX - CollisionEpsilon);
+        int minZ = (int)MathF.Floor(entityMinZ + CollisionEpsilon);
+        int maxZ = (int)MathF.Floor(entityMaxZ - CollisionEpsilon);
         int maxY = (int)MathF.Ceiling(y + height - CollisionEpsilon);
+
         for (int blockX = minX; blockX <= maxX; blockX++) {
+            int columnChunkX = blockX >> 4;
+            int localX = blockX & 15;
             for (int blockZ = minZ; blockZ <= maxZ; blockZ++) {
-                int columnChunkX = blockX >> 4;
                 int columnChunkZ = blockZ >> 4;
-                Chunk? columnChunk = columnChunkX == chunkX && columnChunkZ == chunkZ
-                    ? chunk
-                    : dimension.GetChunk(columnChunkX, columnChunkZ);
+                Chunk? columnChunk;
+                if (columnChunkX == chunkX && columnChunkZ == chunkZ) {
+                    columnChunk = chunk;
+                } else if (columnChunkX == cachedChunkX && columnChunkZ == cachedChunkZ) {
+                    columnChunk = cachedChunk;
+                } else {
+                    columnChunk = dimension.GetChunk(columnChunkX, columnChunkZ);
+                    cachedChunk = columnChunk;
+                    cachedChunkX = columnChunkX;
+                    cachedChunkZ = columnChunkZ;
+                }
                 if (columnChunk is null) return false;
 
-                int localX = blockX & 15;
                 int localZ = blockZ & 15;
+                int column = BlockStorage.GetIndex(localX, 0, localZ);
+                SubChunk? section = null;
+                int sectionY = int.MinValue;
                 for (int blockY = y; blockY <= maxY; blockY++) {
-                    BlockPermutation block = columnChunk.GetPermutation(localX, blockY, localZ);
-                    if (block.Identifier is "minecraft:water" or "minecraft:flowing_water" or
-                        "minecraft:lava" or "minecraft:flowing_lava" or "minecraft:fire" or
-                        "minecraft:soul_fire" or "minecraft:magma" or "minecraft:cactus")
-                        return false;
+                    int subY = blockY >> 4;
+                    if (subY != sectionY) {
+                        sectionY = subY;
+                        section = columnChunk.GetSubChunk(subY);
+                    }
+                    if (section is null) continue;
 
-                    int count = block.GetCollisionBoxes(boxes);
-                    for (int boxIndex = 0; boxIndex < count; boxIndex++) {
+                    BlockPermutation block = section.GetPermutationAt(column + (blockY & 15));
+                    CachedCollision info = block.GetCollisionInfo();
+                    BlockCollisionFlags flags = info.Flags;
+                    if ((flags & BlockCollisionFlags.PathBodyHazard) != 0) return false;
+                    if ((flags & BlockCollisionFlags.Empty) != 0) continue;
+
+                    BlockCollisionBox[] boxes = info.Boxes;
+                    for (int boxIndex = 0; boxIndex < boxes.Length; boxIndex++) {
                         BlockCollisionBox box = boxes[boxIndex];
-                        if (blockX + box.MaxX <= x + 0.5f - halfWidth || blockX + box.MinX >= x + 0.5f + halfWidth ||
-                            blockZ + box.MaxZ <= z + 0.5f - halfWidth || blockZ + box.MinZ >= z + 0.5f + halfWidth ||
+                        if (blockX + box.MaxX <= entityMinX || blockX + box.MinX >= entityMaxX ||
+                            blockZ + box.MaxZ <= entityMinZ || blockZ + box.MinZ >= entityMaxZ ||
                             box.MaxY <= y - blockY || box.MinY >= y + height - blockY)
                             continue;
                         return false;

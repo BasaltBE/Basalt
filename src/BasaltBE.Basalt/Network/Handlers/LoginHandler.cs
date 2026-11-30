@@ -5,6 +5,7 @@ using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Network.Login;
 using BasaltBE.Basalt.Profiling;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Logging;
@@ -16,15 +17,24 @@ using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
+[Warmup]
 internal sealed class LoginHandler(NetworkManager network) {
     private const int MaximumConcurrentAuthentications = 4;
+    private readonly NetworkManager network = network;
     private readonly LoginAuthenticator authenticator = new();
     private readonly ConcurrentDictionary<NetworkPeer, byte> pending = [];
     private readonly ConcurrentQueue<LoginCompletion> completed = new();
     private int activeAuthentications;
     private int disposed;
 
-    private readonly record struct LoginCompletion(NetworkPeer Peer, AuthenticatedLogin? Login, Exception? Error);
+    private readonly record struct LoginCompletion(
+        NetworkPeer Peer,
+        AuthenticatedLogin? Login,
+        CompoundTag? PlayerData,
+        long PlayerDataVersion,
+        bool PlayerDataLoaded,
+        Exception? Error
+    );
 
     private sealed record AuthenticationRequest(LoginHandler Handler, NetworkPeer Peer, byte[] ConnectionRequest);
 
@@ -58,9 +68,16 @@ internal sealed class LoginHandler(NetworkManager network) {
         if (ThreadPool.QueueUserWorkItem(static request => {
             LoginHandler handler = request.Handler;
             AuthenticatedLogin? login = null;
+            CompoundTag? playerData = null;
+            long playerDataVersion = 0;
+            bool playerDataLoaded = false;
             Exception? error = null;
             try {
                 login = handler.authenticator.Authenticate(request.ConnectionRequest);
+                if (Volatile.Read(ref handler.disposed) == 0) {
+                    playerData = handler.network.Server.PlayerData.Load(login.Value.Xuid, out playerDataVersion);
+                    playerDataLoaded = true;
+                }
             } catch (Exception authenticationError) {
                 error = authenticationError;
             } finally {
@@ -73,7 +90,8 @@ internal sealed class LoginHandler(NetworkManager network) {
                 return;
             }
 
-            handler.completed.Enqueue(new LoginCompletion(request.Peer, login, error));
+            handler.completed.Enqueue(new LoginCompletion(
+                request.Peer, login, playerData, playerDataVersion, playerDataLoaded, error));
         }, work, preferLocal: false))
             return;
 
@@ -82,6 +100,8 @@ internal sealed class LoginHandler(NetworkManager network) {
         CryptographicOperations.ZeroMemory(request);
         throw new InvalidOperationException("Could not queue Bedrock login authentication.");
     }
+
+    internal bool HasCompletions => !completed.IsEmpty;
 
     internal void ProcessCompletions(World world) {
         if (completed.IsEmpty || !ReferenceEquals(world, network.Server.GetWorld())) return;
@@ -105,7 +125,7 @@ internal sealed class LoginHandler(NetworkManager network) {
             }
 
             try {
-                Complete(completion.Peer, completion.Login!.Value);
+                Complete(completion.Peer, completion.Login!.Value, completion.PlayerData, completion.PlayerDataVersion, completion.PlayerDataLoaded);
             } catch (Exception error) when (
                 error is InvalidDataException or InvalidOperationException or ArgumentException or ObjectDisposedException) {
                 Logger.Scoped("Network").Warn(
@@ -118,9 +138,18 @@ internal sealed class LoginHandler(NetworkManager network) {
 
     internal void Disconnected(NetworkPeer peer) => pending.TryRemove(peer, out _);
 
-    private void Complete(NetworkPeer peer, AuthenticatedLogin login) {
+    private void Complete(
+        NetworkPeer peer,
+        AuthenticatedLogin login,
+        CompoundTag? preloadedData,
+        long preloadedVersion,
+        bool hasPreloadedData
+    ) {
         long started = Stopwatch.GetTimestamp();
-        CompoundTag? playerData = network.Server.PlayerData.Load(login.Xuid);
+        CompoundTag? playerData = hasPreloadedData &&
+            network.Server.PlayerData.GetSaveVersion(login.Xuid) == preloadedVersion
+            ? preloadedData
+            : network.Server.PlayerData.Load(login.Xuid);
         long dataLoaded = Stopwatch.GetTimestamp();
         World world = network.Server.GetWorld();
         Dimension dimension = world.GetDimension(DimensionType.Overworld)
@@ -139,6 +168,7 @@ internal sealed class LoginHandler(NetworkManager network) {
                 break;
             }
         }
+        long beforePlayer = Stopwatch.GetTimestamp();
         Player player = new(
             network,
             world,
@@ -151,6 +181,7 @@ internal sealed class LoginHandler(NetworkManager network) {
             login.DeviceName,
             login.Skin
         );
+        long beforeRestore = Stopwatch.GetTimestamp();
         if (playerData is not null) player.LoadData(playerData, restoredLocation);
         long playerReady = Stopwatch.GetTimestamp();
 
@@ -164,12 +195,14 @@ internal sealed class LoginHandler(NetworkManager network) {
             Logger.Scoped("Network").Info($"Player {player.Username} Logged in.");
             if (Stopwatch.GetElapsedTime(started, completed).TotalMilliseconds >= 50) {
                 double load = Stopwatch.GetElapsedTime(started, dataLoaded).TotalMilliseconds;
-                double setup = Stopwatch.GetElapsedTime(dataLoaded, playerReady).TotalMilliseconds;
+                double location = Stopwatch.GetElapsedTime(dataLoaded, beforePlayer).TotalMilliseconds;
+                double setup = Stopwatch.GetElapsedTime(beforePlayer, beforeRestore).TotalMilliseconds;
+                double restore = Stopwatch.GetElapsedTime(beforeRestore, playerReady).TotalMilliseconds;
                 double admission = Stopwatch.GetElapsedTime(playerReady, registered).TotalMilliseconds;
                 double response = Stopwatch.GetElapsedTime(registered, loginSent).TotalMilliseconds;
                 double join = Stopwatch.GetElapsedTime(loginSent, completed).TotalMilliseconds;
                 Logger.Scoped("Network").Warn(FormattableString.Invariant(
-                    $"Slow login for {player.Username} (player data: {load:F3} ms, player setup: {setup:F3} ms, admission: {admission:F3} ms, login reply: {response:F3} ms, join event: {join:F3} ms)."
+                    $"Slow login for {player.Username} (player data: {load:F3} ms, location lookup: {location:F3} ms, player construction: {setup:F3} ms, state restore: {restore:F3} ms, admission: {admission:F3} ms, login reply: {response:F3} ms, join event: {join:F3} ms)."
                 ));
             }
         } catch {

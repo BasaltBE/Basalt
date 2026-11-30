@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Linq.Expressions;
 using BasaltBE.Basalt.Entities.AI;
 using BasaltBE.Basalt.Entities.Traits;
+using BasaltBE.Basalt.Warmup;
 
 namespace BasaltBE.Basalt.Entities.Types;
 
@@ -51,6 +52,14 @@ public static class EntityPalette {
         }
 
         Frozen = true;
+    }
+
+    [Warmup(Invoke = true)]
+    private static void WarmupTraits() {
+        foreach (TraitRegistration registration in TraitRegistrations) {
+            WarmupLoader.PrepareDelegate(registration.Factory);
+            WarmupLoader.PrepareType(registration.TraitType);
+        }
     }
 
     internal static EntityAiProfile GetAiProfile(EntityType type) => AiProfiles.GetValueOrDefault(type)

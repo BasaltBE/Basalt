@@ -8,6 +8,7 @@ using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Items.Enchantments;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Logging;
 using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
@@ -16,6 +17,7 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
+[Warmup]
 internal sealed class InventoryTransactionHandler {
     private const float BlockReachSquared = 6 * 6;
     [ThreadStatic]

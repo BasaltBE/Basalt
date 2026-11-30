@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using BasaltBE.Basalt.Commands.Types;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Logging;
 using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
@@ -12,6 +13,7 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Commands;
 
+[Warmup]
 public sealed class CommandRegistry(Server server) {
     public const int MaximumCommandLength = 2048;
     private const int MaximumPendingCommands = 1024;
@@ -118,29 +120,51 @@ public sealed class CommandRegistry(Server server) {
         }
     }
 
+    private const int MaximumCachedCatalogs = 64;
+    private readonly ConcurrentDictionary<string, CommandCatalog> filteredCatalogs = new(StringComparer.Ordinal);
+
     internal void Prepare() {
         Catalog = new CommandCatalog(server.Network, definitions);
         publicCatalog = new CommandCatalog(server.Network, definitions.Where(command => command.Permission.Length == 0));
+        filteredCatalogs.Clear();
+    }
+
+    [Warmup(Invoke = true)]
+    private static void WarmupCommands(Server server) {
+        foreach (Command command in server.Commands.definitions) {
+            WarmupLoader.PrepareMethods(command.GetType(), nameof(Command.Execute));
+        }
     }
 
     internal CommandCatalog GetCatalog(PlayerPermissions permissions) {
         if (permissions.Contains("basalt.operator")) return Catalog;
 
-        HashSet<Command>? restricted = null;
+        List<Command>? restricted = null;
+        StringBuilder? keyBuilder = null;
         int visibleCount = 0;
-        foreach (Command command in definitions) {
+        for (int index = 0; index < definitions.Count; index++) {
+            Command command = definitions[index];
             if (command.Permission.Length == 0) {
                 visibleCount++;
             } else if (permissions.Allows(command.Permission)) {
                 (restricted ??= []).Add(command);
+                (keyBuilder ??= new StringBuilder()).Append(index).Append(',');
                 visibleCount++;
             }
         }
 
         if (visibleCount == definitions.Count) return Catalog;
         if (restricted is null) return publicCatalog;
-        return new CommandCatalog(server.Network, definitions.Where(command =>
-            command.Permission.Length == 0 || restricted.Contains(command)));
+
+        string key = keyBuilder!.ToString();
+        if (filteredCatalogs.TryGetValue(key, out CommandCatalog? cached)) return cached;
+
+        HashSet<Command> allowed = [.. restricted];
+        CommandCatalog built = new(server.Network, definitions.Where(command =>
+            command.Permission.Length == 0 || allowed.Contains(command)));
+        if (filteredCatalogs.Count < MaximumCachedCatalogs)
+            return filteredCatalogs.GetOrAdd(key, built);
+        return built;
     }
 
     internal bool Enqueue(Player player, string command, CommandOriginData origin) {
@@ -177,6 +201,8 @@ public sealed class CommandRegistry(Server server) {
         pending.Enqueue(new QueuedCommand(executor, command, new CommandOriginData(), completed));
         return true;
     }
+
+    internal bool HasQueuedCommands => Volatile.Read(ref pendingCount) != 0;
 
     internal void Tick() {
         int count = Math.Min(16, Volatile.Read(ref pendingCount));

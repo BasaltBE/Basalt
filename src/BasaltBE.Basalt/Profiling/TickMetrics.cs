@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using BasaltBE.Basalt.Warmup;
 
 namespace BasaltBE.Basalt.Profiling;
 
+[Warmup]
 public sealed class TickMetrics {
     private const int Capacity = 100;
     private static readonly string[] PhaseNames = [
@@ -129,6 +131,7 @@ public sealed class TickMetrics {
         if (duration > largestGap.Duration) largestGap = new(duration, lastPhase, nextPhase);
     }
 
+    [Warmup]
     internal readonly struct TickScope(TickMetrics metrics) : IDisposable {
         public void Dispose() {
             current = metrics.parent;
@@ -136,6 +139,7 @@ public sealed class TickMetrics {
         }
     }
 
+    [Warmup]
     internal readonly struct PhaseScope(TickMetrics metrics, TickPhase phase, long start) : IDisposable {
         public void Dispose() {
             if (metrics is null) return;

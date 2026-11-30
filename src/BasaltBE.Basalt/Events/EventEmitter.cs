@@ -1,4 +1,5 @@
 using BasaltBE.Basalt.Events.Types;
+using BasaltBE.Basalt.Warmup;
 
 namespace BasaltBE.Basalt.Events;
 
@@ -41,6 +42,13 @@ public sealed class EventEmitter {
         object?[] current = Volatile.Read(ref channels);
         int id = EventType<TEvent>.Id;
         if (id < current.Length && Volatile.Read(ref current[id]) is EventChannel<TEvent> channel) channel.Emit(value);
+    }
+
+    [Warmup(Invoke = true)]
+    private static void WarmupSubscribers(BasaltBE.Basalt.Server server) {
+        foreach (object? entry in Volatile.Read(ref server.Events.channels)) {
+            if (entry is IEventChannel channel) channel.Warmup();
+        }
     }
 
     public void Clear() {

@@ -3,6 +3,7 @@ namespace BasaltBE.Basalt.Entities.AI;
 internal struct EntityGoalState {
     public ulong NextDecisionTick;
     public ulong NextTargetScanTick;
+    public ulong TargetEvaluatedStamp;
     public ulong? TargetLostSightTick;
     public ulong? TargetInvalidTick;
     public Entity? Target;

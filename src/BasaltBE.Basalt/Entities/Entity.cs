@@ -12,11 +12,13 @@ using BasaltBE.Protocol.Types;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Types;
 using BasaltBE.Basalt.Blocks.Traits;
+using BasaltBE.Basalt.Warmup;
 using System.Numerics;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 
 namespace BasaltBE.Basalt.Entities;
 
+[Warmup]
 public class Entity {
     private static long nextUniqueId;
     private static long nextRuntimeId = 0;

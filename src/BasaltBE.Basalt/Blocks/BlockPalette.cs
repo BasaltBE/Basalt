@@ -117,6 +117,8 @@ public static class BlockPalette {
 
     public static BlockType? FindType(string identifier) => ByIdentifier.GetValueOrDefault(identifier);
 
+    internal static bool IsCustomBlock(string identifier) => CustomBlocks.Count > 0 && CustomBlocks.ContainsKey(identifier);
+
     internal static string? GetStateType(string identifier) => StateTypes.GetValueOrDefault(identifier);
 
     public static BlockPermutation? FindDefaultPermutation(string identifier) => DefaultPermutations.GetValueOrDefault(identifier);

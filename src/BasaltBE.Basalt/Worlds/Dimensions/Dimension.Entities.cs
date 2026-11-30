@@ -47,13 +47,15 @@ public sealed partial class Dimension {
         }
     }
 
-    void LoadEntities(bool flush = false) {
+    void LoadEntities(bool flush = false) =>
+        LoadEntities(flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000, flush);
+
+    void LoadEntities(long deadline, bool flush = false) {
         if (entityLoads.Count == 0) return;
 
         using ProfilerZone profile = Profiler.Zone("Dimension.LoadEntities");
-        long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
         int remaining = flush ? int.MaxValue : 64;
-        while (remaining-- > 0 && Stopwatch.GetTimestamp() < deadline && entityLoads.TryPeek(out EntityLoad? batch)) {
+        while (remaining-- > 0 && (flush || Stopwatch.GetTimestamp() < deadline) && entityLoads.TryPeek(out EntityLoad? batch)) {
             EntityStorageRecord record = batch.Records[batch.Index++];
             ChunkStorageKey key = batch.Key;
             try {
@@ -101,15 +103,17 @@ public sealed partial class Dimension {
         vehicle.GetTrait<RideableTrait>()?.AttachRider(rider);
     }
 
-    void SaveEntities(bool flush = false) {
+    void SaveEntities(bool flush = false) =>
+        SaveEntities(flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000, flush);
+
+    void SaveEntities(long deadline, bool flush = false) {
         if (entitySaveQueue.Count == 0 || World?.Storage is not { SupportsEntities: true } storage) return;
 
         using ProfilerZone profile = Profiler.Zone("Dimension.SaveEntities");
-        long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
         int remaining = flush ? entitySaveQueue.Count : Math.Min(64, entitySaveQueue.Count);
         List<EntityStorageChange> changes = new(Math.Min(64, remaining));
         int bytes = 0;
-        while (remaining-- > 0 && Stopwatch.GetTimestamp() < deadline) {
+        while (remaining-- > 0 && (flush || Stopwatch.GetTimestamp() < deadline)) {
             long id = entitySaveQueue.Dequeue();
             if (!entitySaves.TryGetValue(id, out EntitySave? state)) continue;
             state.Queued = false;

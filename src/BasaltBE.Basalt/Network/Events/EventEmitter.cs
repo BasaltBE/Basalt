@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using Basalt.Binary;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Profiling;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Logging;
 using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
@@ -34,17 +35,40 @@ public sealed class EventEmitter {
         return true;
     }
 
+    [Warmup(Invoke = true)]
+    private static void WarmupHandlers(Server server) {
+        foreach (IPacketDispatcher dispatcher in server.Network.Events.dispatchers.Values) {
+            dispatcher.Warmup();
+        }
+    }
+
+    internal string PacketName(uint id) => dispatchers.TryGetValue(id, out IPacketDispatcher? dispatcher)
+        ? dispatcher.PacketType.Name
+        : "Unknown";
+
     private interface IPacketDispatcher {
+        Type PacketType { get; }
         void Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload);
+        void Warmup();
     }
 
     private sealed class PacketDispatcher<TPacket> : IPacketDispatcher where TPacket : DataPacket, new() {
+        public Type PacketType => typeof(TPacket);
         private readonly Lock sync = new();
         private Action<NetworkPeer, Player?, TPacket>[] subscribers = [];
 
         public void Subscribe(Action<NetworkPeer, Player?, TPacket> subscriber) {
             lock (sync)
                 Volatile.Write(ref subscribers, [.. subscribers, subscriber]);
+        }
+
+        public void Warmup() {
+            if (typeof(PacketDispatcher<TPacket>).GetMethod(nameof(Emit)) is { } emit) {
+                WarmupLoader.PrepareMethod(emit, typeof(TPacket).TypeHandle);
+            }
+            foreach (Action<NetworkPeer, Player?, TPacket> subscriber in Volatile.Read(ref subscribers)) {
+                WarmupLoader.PrepareDelegate(subscriber);
+            }
         }
 
         public void Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload) {

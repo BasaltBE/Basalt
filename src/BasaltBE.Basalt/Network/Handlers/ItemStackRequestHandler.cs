@@ -8,6 +8,7 @@ using BasaltBE.Basalt.Events.Types;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -16,6 +17,7 @@ using BasaltBE.Logging;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
+[Warmup]
 internal sealed class ItemStackRequestHandler {
     [ThreadStatic]
     private static RequestState? cachedState;
@@ -705,7 +707,9 @@ internal sealed class ItemStackRequestHandler {
         NetworkItemInstanceDescriptorData result = results.CraftResults[0];
         ItemNameDescriptorData? descriptor = result.ItemDescriptor as ItemNameDescriptorData;
         bool blockItem = BlockPalette.FindDefaultPermutation(recipe.Result.Identifier) is not null;
-        if (descriptor is null || descriptor.FullName != recipe.Result.Identifier || result.StackSize != reportedResultSize ||
+        bool resultSizeMatches = result.StackSize == reportedResultSize ||
+            state.AutoCraft && result.StackSize == recipe.ResultCount;
+        if (descriptor is null || descriptor.FullName != recipe.Result.Identifier || !resultSizeMatches ||
             !blockItem && descriptor.AuxValue != 0x7FFF && unchecked((uint)descriptor.AuxValue) != recipe.ResultMetadata) {
             string reportedItem = descriptor?.FullName ?? result.ItemDescriptor.DescriptorType.ToString();
             string reportedAux = descriptor?.AuxValue.ToString() ?? "n/a";
@@ -776,22 +780,6 @@ internal sealed class ItemStackRequestHandler {
         if (state.CreatedOutput is not { } output ||
             state.Staged.GetValueOrDefault(new SlotKey(output, 0)) is not null) {
             state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} left an invalid output slot";
-            return false;
-        }
-
-        if (state.CraftResults is not { } reported) return true;
-
-        NetworkItemInstanceDescriptorData result = reported.CraftResults[0];
-        ItemNameDescriptorData? descriptor = result.ItemDescriptor as ItemNameDescriptorData;
-        bool blockItem = BlockPalette.FindDefaultPermutation(recipe.Result.Identifier) is not null;
-        if (descriptor is null || descriptor.FullName != recipe.Result.Identifier ||
-            result.StackSize != recipe.ResultCount * reported.NumberOfCrafts ||
-            !blockItem && descriptor.AuxValue != 0x7FFF && unchecked((uint)descriptor.AuxValue) != recipe.ResultMetadata) {
-            string reportedItem = descriptor?.FullName ?? result.ItemDescriptor.DescriptorType.ToString();
-            string reportedAux = descriptor?.AuxValue.ToString() ?? "n/a";
-            state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} expected " +
-                $"{recipe.Result.Identifier} x{recipe.ResultCount * reported.NumberOfCrafts} aux {recipe.ResultMetadata}, " +
-                $"got {reportedItem} x{result.StackSize} aux {reportedAux}";
             return false;
         }
 

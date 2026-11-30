@@ -10,6 +10,7 @@ using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.LootTables;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Logging;
 using BasaltBE.Network.Types;
@@ -19,6 +20,7 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
+[Warmup]
 internal sealed class PlayerAuthInputHandler {
     private const float MaximumCoordinate = 30_000_000;
     private const ulong BreakToleranceTicks = 5;

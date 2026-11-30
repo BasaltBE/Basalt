@@ -87,12 +87,10 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     public override void OnDespawn() {
         Volatile.Write(ref spawnReady, 0);
         started = false;
-        foreach (long hash in loadedChunks) {
-            GetPosition(hash, out int x, out int z);
-            player.Dimension.RemoveChunkViewer(player, x, z);
+        if (loadedChunks.Count > 0) {
+            player.Dimension.RemoveChunkViewers(player, loadedChunks);
+            loadedChunks.Clear();
         }
-
-        loadedChunks.Clear();
         requestedChunks.Clear();
         pendingChunks.Clear();
         deferredChunks.Clear();

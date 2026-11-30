@@ -58,10 +58,7 @@ public sealed class HopperBlockActor : BlockActor {
     public override void OnRemove() => Container.CloseViewers();
 
     public override void Tick() {
-        if (TransferCooldown > 0) {
-            TransferCooldown--;
-            if (TransferCooldown == 0) MarkDirty();
-        }
+        if (TransferCooldown > 0) TransferCooldown--;
 
         bool? powered = Dimension.Redstone.BlockPowered(Dimension, Position.X, Position.Y, Position.Z);
         if (!powered.HasValue) return;
@@ -78,8 +75,6 @@ public sealed class HopperBlockActor : BlockActor {
         if (isPowered || TransferCooldown > 0) return;
 
         TransferCooldown = TransferDelay;
-        MarkDirty();
-
         if (PullFromAbove() || CollectItemsAbove() || PushForward()) return;
     }
 

@@ -7,7 +7,7 @@ using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.UI.Forms;
 using BasaltBE.Basalt.UI.Scoreboards;
-
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Network.Types;
@@ -18,6 +18,7 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Entities;
 
+[Warmup]
 public sealed class Player : Entity, IDisposable {
     public readonly Lock Sync = new();
     internal readonly Lock TickSync = new();

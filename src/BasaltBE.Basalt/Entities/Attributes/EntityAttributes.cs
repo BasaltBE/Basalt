@@ -1,8 +1,10 @@
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Entities.Attributes;
 
+[Warmup]
 public sealed class EntityAttributes {
     readonly Dictionary<string, EntityAttribute> values = new(StringComparer.Ordinal);
     HashSet<string>? dirty;

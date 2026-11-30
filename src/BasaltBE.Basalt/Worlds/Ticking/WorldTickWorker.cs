@@ -18,6 +18,10 @@ internal sealed class WorldTickWorker : IDisposable {
         this.server = server;
         this.worlds = worlds;
         thread = new Thread(Run) { IsBackground = true, Name = $"Basalt tick {index + 1}" };
+        try {
+            thread.Priority = ThreadPriority.AboveNormal;
+        } catch {
+        }
     }
 
     internal void Start() {

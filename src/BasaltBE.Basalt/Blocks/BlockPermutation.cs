@@ -6,6 +6,34 @@ using BinaryWriter = Basalt.Binary.BinaryWriter;
 
 namespace BasaltBE.Basalt.Blocks;
 
+[Flags]
+internal enum BlockCollisionFlags : byte {
+    None = 0,
+    Empty = 1 << 0,
+    FullCube = 1 << 1,
+    SafeFloor = 1 << 2,
+    PathBodyHazard = 1 << 3,
+    Water = 1 << 4,
+    Lava = 1 << 5,
+    Fire = 1 << 6,
+    SoulFire = 1 << 7,
+    FluidOrFire = Water | Lava | Fire
+}
+
+internal sealed class CachedCollision(
+    BlockCollisionBox[] boxes,
+    BlockCollisionFlags flags,
+    float surfaceFriction,
+    bool solid
+) {
+    internal static readonly BlockCollisionBox[] FullCubeBoxes = [new(0, 0, 0, 1, 1, 1)];
+
+    public readonly BlockCollisionBox[] Boxes = boxes;
+    public readonly BlockCollisionFlags Flags = flags;
+    public readonly float SurfaceFriction = surfaceFriction;
+    public readonly bool Solid = solid;
+}
+
 public sealed class BlockPermutation {
     [JsonInclude, JsonPropertyName("identifier")]
     public string Identifier = string.Empty;
@@ -19,16 +47,110 @@ public sealed class BlockPermutation {
     [JsonInclude, JsonPropertyName("state")]
     public BlockState State = new();
 
+    [JsonIgnore]
+    private CachedCollision? collisionCache;
+
+    internal CachedCollision GetCollisionInfo() {
+        if (collisionCache is { } cached) return cached;
+
+        CachedCollision info = ComputeCollisionInfo();
+        if (BlockPalette.Frozen || !BlockPalette.IsCustomBlock(Identifier))
+            collisionCache = info;
+        return info;
+    }
+
+    internal float GetSurfaceFriction() => GetCollisionInfo().SurfaceFriction;
+
+    internal bool IsFluidOrFire() => (GetCollisionInfo().Flags & BlockCollisionFlags.FluidOrFire) != 0;
+
     public int GetCollisionBoxes(Span<BlockCollisionBox> boxes) {
         if (boxes.Length < 5)
             throw new ArgumentException("Collision queries require space for five boxes.", nameof(boxes));
+
+        BlockCollisionBox[] cached = GetCollisionInfo().Boxes;
+        if (cached.Length == 0) return 0;
+        if (cached.Length == 1) {
+            boxes[0] = cached[0];
+            return 1;
+        }
+        cached.AsSpan().CopyTo(boxes);
+        return cached.Length;
+    }
+
+    private CachedCollision ComputeCollisionInfo() {
+        Span<BlockCollisionBox> buffer = stackalloc BlockCollisionBox[5];
+        BlockType? type = BlockPalette.FindType(Identifier);
+        int count = ComputeCollisionBoxes(buffer, type);
+
+        BlockCollisionBox[] boxes;
+        BlockCollisionFlags flags = BlockCollisionFlags.None;
+        if (count == 0) {
+            boxes = [];
+            flags |= BlockCollisionFlags.Empty;
+        } else if (count == 1 && buffer[0] is { MinX: 0, MinY: 0, MinZ: 0, MaxX: 1, MaxY: 1, MaxZ: 1 }) {
+            boxes = CachedCollision.FullCubeBoxes;
+            flags |= BlockCollisionFlags.FullCube;
+        } else {
+            boxes = buffer[..count].ToArray();
+        }
+
+        switch (Identifier) {
+            case "minecraft:water":
+            case "minecraft:flowing_water":
+                flags |= BlockCollisionFlags.Water | BlockCollisionFlags.PathBodyHazard;
+                break;
+
+            case "minecraft:lava":
+            case "minecraft:flowing_lava":
+                flags |= BlockCollisionFlags.Lava | BlockCollisionFlags.PathBodyHazard;
+                break;
+
+            case "minecraft:fire":
+                flags |= BlockCollisionFlags.Fire | BlockCollisionFlags.PathBodyHazard;
+                break;
+
+            case "minecraft:soul_fire":
+                flags |= BlockCollisionFlags.Fire | BlockCollisionFlags.SoulFire | BlockCollisionFlags.PathBodyHazard;
+                break;
+
+            case "minecraft:magma":
+            case "minecraft:cactus":
+                flags |= BlockCollisionFlags.PathBodyHazard;
+                break;
+        }
+
+        bool unsafeFloor = Identifier is
+            "minecraft:magma" or
+            "minecraft:fire" or
+            "minecraft:soul_fire" or
+            "minecraft:cactus";
+
+        if (!unsafeFloor) {
+            for (int index = 0; index < count; index++) {
+                BlockCollisionBox box = buffer[index];
+                bool reachesTop = box.MaxY >= 1 - 0.001f;
+                bool coversCenter = 0.5f >= box.MinX && 0.5f <= box.MaxX && 0.5f >= box.MinZ && 0.5f <= box.MaxZ;
+                if (reachesTop && coversCenter) {
+                    flags |= BlockCollisionFlags.SafeFloor;
+                    break;
+                }
+            }
+        }
+
+        bool solid = type?.Solid == true;
+        float surfaceFriction = solid && float.IsFinite(type!.Friction)
+            ? Math.Clamp(type.Friction, 0.6f, 0.99f)
+            : 0.6f;
+
+        return new CachedCollision(boxes, flags, surfaceFriction, solid);
+    }
+
+    private int ComputeCollisionBoxes(Span<BlockCollisionBox> boxes, BlockType? type) {
         if (Identifier is "minecraft:air" or "minecraft:cave_air" or "minecraft:void_air" or
             "minecraft:water" or "minecraft:flowing_water" or "minecraft:lava" or "minecraft:flowing_lava")
             return 0;
 
-        BlockType? type = BlockPalette.FindType(Identifier);
-        if (type?.CollisionBoxes is { } customBoxes)
-        {
+        if (type?.CollisionBoxes is { } customBoxes) {
             customBoxes.AsSpan().CopyTo(boxes);
             return customBoxes.Length;
         }

@@ -7,6 +7,7 @@ using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Entities.Types.Components;
 using BasaltBE.Basalt.Worlds.Dimensions;
+using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Protocol.Types;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Enums;
@@ -47,6 +48,11 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     public const float ExtraKnockbackVertical = 0.1f;
     internal bool Grounded;
     bool smallEntity;
+    Chunk? restingChunk;
+    long restingChunkRevision;
+    Vector3 restingPosition;
+    float restingWidth;
+    float restingHeight;
     public bool Jumping;
     public bool HorizontalCollision;
     public bool VerticalCollision;
@@ -56,6 +62,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         if (Entity is Player) return;
         Grounded = tag.Get<ByteTag>("OnGround") is { Value: not 0 };
         VerticalCollision = Grounded;
+        restingChunk = null;
     }
 
     public override void Write(CompoundTag tag) {
@@ -67,6 +74,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         AiMotionX = 0;
         AiMotionZ = 0;
         AiJump = false;
+        restingChunk = null;
         BroadcastPosition = new Vector3(Entity.Position.X, Entity.Position.Y, Entity.Position.Z);
         BroadcastRotation = new Vector2(Entity.Rotation.X, Entity.Rotation.Y);
         BroadcastHeadRotation = Entity.HeadRotation;
@@ -81,6 +89,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         AiMotionZ = 0;
         AiJump = false;
         Grounded = false;
+        restingChunk = null;
         Jumping = false;
         HorizontalCollision = false;
         VerticalCollision = false;
@@ -142,12 +151,26 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         bool aiJump = !noAi && AiJump && Grounded && !water && !lava;
         AiJump = false;
         bool gravity = Entity.Flags.Get(ActorFlag.HasGravity);
-        if (!gravity && Motion.X == 0 && Motion.Y == 0 && Motion.Z == 0 &&
-            aiMotionX == 0 && aiMotionZ == 0 && !aiJump && !water && !lava)
-            return;
+        bool stationary = Motion.X == 0 && Motion.Y == 0 && Motion.Z == 0 &&
+            aiMotionX == 0 && aiMotionZ == 0 && !aiJump && !water && !lava;
+        if (!gravity && stationary) return;
 
         float width = Entity.CollisionWidth;
         float height = Entity.GetCollisionHeight();
+        if (Grounded && stationary && gravity && Gravity > 0 &&
+            restingChunk is { } cached &&
+            restingPosition.X == Entity.Position.X &&
+            restingPosition.Y == Entity.Position.Y &&
+            restingPosition.Z == Entity.Position.Z &&
+            restingWidth == width &&
+            restingHeight == height &&
+            cached.Revision == restingChunkRevision &&
+            dimension.GetChunk(cached.X, cached.Z) == cached) {
+            HorizontalCollision = false;
+            VerticalCollision = true;
+            return;
+        }
+
         bool living = !smallEntity && (Entity.Type?.PropertiesPayload?.Components.Health is not null ||
             Entity.GetTrait<EntityHealthTrait>() is not null);
         float drag = Math.Clamp(Drag, 0, 1);
@@ -157,10 +180,7 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             int blockX = (int)MathF.Floor(Entity.Position.X);
             int blockY = (int)MathF.Floor(Entity.Position.Y - CollisionEpsilon);
             int blockZ = (int)MathF.Floor(Entity.Position.Z);
-            BlockType? surface = BlockPalette.FindType(dimension.GetPermutation(blockX, blockY, blockZ).Identifier);
-            horizontalDrag *= surface is { Solid: true } && float.IsFinite(surface.Friction)
-                ? Math.Clamp(surface.Friction, 0.6f, 0.99f)
-                : 0.6f;
+            horizontalDrag *= dimension.GetPermutation(blockX, blockY, blockZ).GetSurfaceFriction();
         }
 
         Vector3 velocity = new(Motion.X, Motion.Y, Motion.Z);
@@ -225,7 +245,29 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             Entity.Position.X += moved.X;
             Entity.Position.Y += moved.Y;
             Entity.Position.Z += moved.Z;
+            restingChunk = null;
             Entity.OnMove();
+        } else if (Grounded && gravity && Gravity > 0 &&
+            Motion.X == 0 && Motion.Y == 0 && Motion.Z == 0 && !water && !lava) {
+            float halfWidth = width * 0.5f;
+
+            int minChunkX = (int)MathF.Floor(position.X - halfWidth + CollisionEpsilon) >> 4;
+            int maxChunkX = (int)MathF.Floor(position.X + halfWidth - CollisionEpsilon) >> 4;
+            int minChunkZ = (int)MathF.Floor(position.Z - halfWidth + CollisionEpsilon) >> 4;
+            int maxChunkZ = (int)MathF.Floor(position.Z + halfWidth - CollisionEpsilon) >> 4;
+
+            if (minChunkX == maxChunkX && minChunkZ == maxChunkZ &&
+                dimension.GetChunk(minChunkX, minChunkZ) is { } chunk) {
+                restingChunk = chunk;
+                restingChunkRevision = chunk.Revision;
+                restingPosition = position;
+                restingWidth = width;
+                restingHeight = height;
+            } else {
+                restingChunk = null;
+            }
+        } else {
+            restingChunk = null;
         }
     }
 
@@ -233,9 +275,8 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         using ProfilerZone profile = Profiler.Zone("EntityMovement.ClipMotion");
         Vector3 minimum = new(position.X - width * 0.5f, position.Y, position.Z - width * 0.5f);
         Vector3 maximum = new(position.X + width * 0.5f, position.Y + height, position.Z + width * 0.5f);
-        Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
         BlockPermutation? previous = null;
-        int previousCount = 0;
+        BlockCollisionBox[] previousBoxes = [];
         for (int pass = 0; pass < 3; pass++) {
             int axis = pass == 0 ? 1 : pass == 1 ? 0 : 2;
             float delta = motion[axis];
@@ -253,26 +294,43 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             int maxY = Math.Min(dimension.MaximumY, (int)MathF.Floor(sweptMaximum.Y - CollisionEpsilon));
             int minZ = (int)MathF.Floor(sweptMinimum.Z + CollisionEpsilon);
             int maxZ = (int)MathF.Floor(sweptMaximum.Z - CollisionEpsilon);
+            Chunk? cachedChunk = null;
+            int cachedChunkX = int.MinValue;
+            int cachedChunkZ = int.MinValue;
             for (int x = minX; x <= maxX && delta != 0; x++) {
+                int chunkX = x >> 4;
+                int localX = x & 15;
                 for (int z = minZ; z <= maxZ && delta != 0; z++) {
-                    var chunk = dimension.GetChunk(x >> 4, z >> 4);
-                    int localX = x & 15;
+                    int chunkZ = z >> 4;
+                    if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
+                        cachedChunk = dimension.GetChunk(chunkX, chunkZ);
+                        cachedChunkX = chunkX;
+                        cachedChunkZ = chunkZ;
+                    }
+                    Chunk? chunk = cachedChunk;
                     int localZ = z & 15;
+                    int column = BlockStorage.GetIndex(localX, 0, localZ);
+                    SubChunk? section = null;
+                    int sectionY = int.MinValue;
                     for (int y = minY; y <= maxY && delta != 0; y++) {
-                        int count;
+                        BlockCollisionBox[] boxes;
                         if (chunk is not null) {
-                            BlockPermutation permutation = chunk.GetPermutation(localX, y, localZ);
+                            int subY = y >> 4;
+                            if (subY != sectionY) {
+                                sectionY = subY;
+                                section = chunk.GetSubChunk(subY);
+                            }
+                            if (section is null) continue;
+                            BlockPermutation permutation = section.GetPermutationAt(column + (y & 15));
                             if (permutation != previous) {
                                 previous = permutation;
-                                previousCount = permutation.GetCollisionBoxes(boxes);
+                                previousBoxes = permutation.GetCollisionInfo().Boxes;
                             }
-                            count = previousCount;
+                            boxes = previousBoxes;
                         } else {
-                            previous = null;
-                            boxes[0] = new(0, 0, 0, 1, 1, 1);
-                            count = 1;
+                            boxes = CachedCollision.FullCubeBoxes;
                         }
-                        for (int boxIndex = 0; boxIndex < count; boxIndex++) {
+                        for (int boxIndex = 0; boxIndex < boxes.Length; boxIndex++) {
                             BlockCollisionBox box = boxes[boxIndex];
                             Vector3 blockMin = new(x + box.MinX, y + box.MinY, z + box.MinZ);
                             Vector3 blockMax = new(x + box.MaxX, y + box.MaxY, z + box.MaxZ);

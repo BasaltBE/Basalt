@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime;
 using BasaltBE.Basalt;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.BlockActors;
@@ -232,6 +233,8 @@ internal static class Program {
             plugins.Enable();
 
             server.Start();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
             Log.Info(FormattableString.Invariant($"Server started in {Stopwatch.GetElapsedTime(startupStarted).TotalMilliseconds:F3} ms."));
 
             #region Console Input
@@ -261,24 +264,35 @@ internal static class Program {
 
             #region Tick Loop
 
+            try {
+                Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+            } catch {
+            }
+
             long tickDuration = Stopwatch.Frequency / TickRate;
-            long nextTick = Stopwatch.GetTimestamp();
             long reportStart = 0;
             long reportedServerPeak = 0;
             long reportedWorldPeak = 0;
+            long maxWakeDelay = 0;
+            int skippedTicks = 0;
             double tickBudgetMilliseconds = 1000.0 / TickRate;
-            using TickTimer timer = new(shutdown, server.Poll);
+            bool worldTicking = properties.Ticking == "world";
+            using TickTimer timer = new(shutdown, worldTicking ? server.Poll : null);
             int ticks = 0;
             TimeSpan lastGcPauseDuration = GC.GetTotalPauseDuration();
             int lastGen0CollectionCount = GC.CollectionCount(0);
             int lastGen1CollectionCount = GC.CollectionCount(1);
             int lastGen2CollectionCount = GC.CollectionCount(2);
+            long nextTick = Stopwatch.GetTimestamp();
 
             while (!shutdown.IsSet && !server.Stopping) {
                 if (!timer.Wait(nextTick)) break;
 
                 long tickStart = Stopwatch.GetTimestamp();
                 if (server.Stopping) break;
+
+                long wakeDelay = tickStart - nextTick;
+                if (wakeDelay > maxWakeDelay) maxWakeDelay = wakeDelay;
 
                 server.Tick();
 
@@ -305,7 +319,6 @@ internal static class Program {
                         lastGen0CollectionCount = gen0Collections;
                         lastGen1CollectionCount = gen1Collections;
                         lastGen2CollectionCount = gen2Collections;
-                        bool worldTicking = properties.Ticking == "world";
                         if (worldTicking) {
                             World? slowestWorld = null;
                             double slowestTick = 0;
@@ -337,6 +350,7 @@ internal static class Program {
                             double averageMilliseconds = server.Ticks.AverageMilliseconds;
                             double lastMilliseconds = server.Ticks.LastMilliseconds;
                             double peakMilliseconds = peak.Milliseconds;
+                            double wakeDelayMilliseconds = maxWakeDelay * 1000.0 / Stopwatch.Frequency;
                             reportedServerPeak = Math.Max(reportedServerPeak, peak.Start);
                             string clock = worldTicking ? "Control TPS" : "TPS";
                             string averageColor = averageMilliseconds >= 40 ? "§c" : averageMilliseconds >= 20 ? "§e" : "§a";
@@ -346,11 +360,14 @@ internal static class Program {
                             string phases = string.IsNullOrEmpty(peak.Breakdown)
                                 ? string.Empty
                                 : $"\n§8` §7Peak phases ({peak.Breakdown})§r";
+                            string schedule = wakeDelayMilliseconds >= 5 || skippedTicks > 0
+                                ? FormattableString.Invariant($"\n§8` §7Schedule ({wakeDelayMilliseconds:F3} ms max wakeup delay, {skippedTicks} skipped)§r")
+                                : string.Empty;
                             Log.Warn(FormattableString.Invariant(
                                 $"""
                                 §6Server Performance§r
                                 §8` §7{clock} (§c{ticksPerSecond:F2}§7)  MSPT ({averageColor}{averageMilliseconds:F3}§7)§r
-                                §8` §7Tick ({lastColor}{lastMilliseconds:F3}§7 ms last, {peakColor}{peakMilliseconds:F3}§7 ms peak)§r{phases}
+                                §8` §7Tick ({lastColor}{lastMilliseconds:F3}§7 ms last, {peakColor}{peakMilliseconds:F3}§7 ms peak)§r{phases}{schedule}
                                 §8` §7GC ({gcColor}{gcPauseMilliseconds:F2}§7 ms pause, Gen0/1/2 {gen0CollectionsInSample}/{gen1CollectionsInSample}/{gen2CollectionsInSample})§r
                                 """
                             ));
@@ -358,13 +375,17 @@ internal static class Program {
 
                         ticks = 1;
                         reportStart = tickStart;
+                        maxWakeDelay = 0;
+                        skippedTicks = 0;
                     }
                 }
 
                 nextTick += tickDuration;
                 long now = Stopwatch.GetTimestamp();
                 if (nextTick <= now) {
-                    nextTick += ((now - nextTick) / tickDuration + 1) * tickDuration;
+                    long skipped = (now - nextTick) / tickDuration + 1;
+                    skippedTicks += (int)Math.Min(skipped, int.MaxValue - skippedTicks);
+                    nextTick += skipped * tickDuration;
                 }
             }
 

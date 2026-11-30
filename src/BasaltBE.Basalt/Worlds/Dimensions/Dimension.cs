@@ -8,6 +8,7 @@ using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Events;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Profiling;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Basalt.Worlds.Types;
 using BasaltBE.Logging;
@@ -19,6 +20,7 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Worlds.Dimensions;
 
+[Warmup]
 public sealed partial class Dimension : IDisposable {
     const float BroadcastRadius = 65;
     internal const int ChunkSendBudgetMilliseconds = 4;
@@ -45,6 +47,7 @@ public sealed partial class Dimension : IDisposable {
     readonly List<Entity> simulation = [];
     internal ulong TickValue;
     internal long ChunkSendBudgetRemaining;
+    internal long PathfindBudgetDeadline;
     internal int SimulationRadius = 4;
     internal bool PrimaryStorageDimension;
     internal readonly RedstoneController Redstone = new();
@@ -205,21 +208,30 @@ public sealed partial class Dimension : IDisposable {
 
     internal void RemoveChunkViewer(Player player, int chunkX, int chunkZ) {
         lock (playersSync) {
-            long key = GetKey(chunkX, chunkZ);
-            if (!chunkViewers.TryGetValue(key, out Player[]? current)) return;
-
-            int index = Array.IndexOf(current, player);
-            if (index < 0) return;
-            if (current.Length == 1) {
-                chunkViewers.Remove(key);
-                return;
-            }
-
-            Player[] reduced = new Player[current.Length - 1];
-            current.AsSpan(0, index).CopyTo(reduced);
-            current.AsSpan(index + 1).CopyTo(reduced.AsSpan(index));
-            chunkViewers[key] = reduced;
+            RemoveChunkViewerLocked(player, GetKey(chunkX, chunkZ));
         }
+    }
+
+    internal void RemoveChunkViewers(Player player, HashSet<long> chunkKeys) {
+        lock (playersSync) {
+            foreach (long key in chunkKeys) RemoveChunkViewerLocked(player, key);
+        }
+    }
+
+    void RemoveChunkViewerLocked(Player player, long key) {
+        if (!chunkViewers.TryGetValue(key, out Player[]? current)) return;
+
+        int index = Array.IndexOf(current, player);
+        if (index < 0) return;
+        if (current.Length == 1) {
+            chunkViewers.Remove(key);
+            return;
+        }
+
+        Player[] reduced = new Player[current.Length - 1];
+        current.AsSpan(0, index).CopyTo(reduced);
+        current.AsSpan(index + 1).CopyTo(reduced.AsSpan(index));
+        chunkViewers[key] = reduced;
     }
 
     public Entity? GetEntity(ulong runtimeId) {
@@ -772,11 +784,12 @@ public sealed partial class Dimension : IDisposable {
         if (World is null) ChunkSendBudgetRemaining = Stopwatch.Frequency * ChunkSendBudgetMilliseconds / 1000;
 
         TickValue++;
-        using (TickMetrics.Measure(TickPhase.ChunkLoading)) {
-            TickStorageCompletions();
-            LoadEntities();
-            long generationDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * StorageCompletionBudgetMilliseconds / 1000;
-            DrainGeneratedChunks(generationDeadline);
+        if (!CompletedStorage.IsEmpty || entityLoads.Count != 0 || !completed.IsEmpty) {
+            using TickMetrics.PhaseScope loading = TickMetrics.Measure(TickPhase.ChunkLoading);
+            long loadingDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * StorageCompletionBudgetMilliseconds / 1000;
+            TickStorageCompletions(loadingDeadline);
+            if (Stopwatch.GetTimestamp() < loadingDeadline) LoadEntities(loadingDeadline);
+            if (Stopwatch.GetTimestamp() < loadingDeadline) DrainGeneratedChunks(loadingDeadline);
         }
 
         ReadOnlySpan<Player> areaPlayers = GetPlayers();
@@ -940,35 +953,42 @@ public sealed partial class Dimension : IDisposable {
                 }
             }
 
-            foreach (Entity entity in simulation) {
-                if (entity is Player || entity.SpawnedDimension != this) continue;
+            PathfindBudgetDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 4 / 1000;
+            try {
+                foreach (Entity entity in simulation) {
+                    if (entity is Player || entity.SpawnedDimension != this) continue;
 
-                if (GetChunk((int)(entity.SpatialChunk >> 32), (int)entity.SpatialChunk) is null) {
-                    Request((int)(entity.SpatialChunk >> 32), (int)entity.SpatialChunk);
-                    continue;
+                    if (GetChunk((int)(entity.SpatialChunk >> 32), (int)entity.SpatialChunk) is null) {
+                        Request((int)(entity.SpatialChunk >> 32), (int)entity.SpatialChunk);
+                        continue;
+                    }
+
+                    if (entity.Dead) {
+                        if (++entity.SimulationAge >= entity.DeathDespawnTick) RemoveEntity(entity);
+                        continue;
+                    }
+
+                    EntityIndex.Deferred = true;
+
+                    try {
+                        entity.Tick();
+                    } finally {
+                        EntityIndex.Flush();
+                    }
+
+                    if (entity.SpawnedDimension == this) EntityIndex.Update(entity);
                 }
-
-                if (entity.Dead) {
-                    if (++entity.SimulationAge >= entity.DeathDespawnTick) RemoveEntity(entity);
-                    continue;
-                }
-
-                EntityIndex.Deferred = true;
-
-                try {
-                    entity.Tick();
-                } finally {
-                    EntityIndex.Flush();
-                }
-
-                if (entity.SpawnedDimension == this) EntityIndex.Update(entity);
+            } finally {
+                PathfindBudgetDeadline = 0;
+                simulation.Clear();
             }
-            simulation.Clear();
         }
 
-        using (TickMetrics.Measure(TickPhase.PlayerRoster)) World?.Server?.Network.Tick(this);
-
         ReadOnlySpan<Player> currentPlayers = GetPlayers();
+        if (!currentPlayers.IsEmpty || !RemovedPlayers.IsEmpty) {
+            using (TickMetrics.Measure(TickPhase.PlayerRoster)) World?.Server?.Network.Tick(this);
+            currentPlayers = GetPlayers();
+        }
         int startPlayer = currentPlayers.IsEmpty ? 0 : nextPlayerTick % currentPlayers.Length;
         if (!currentPlayers.IsEmpty) {
             using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.Players);
@@ -988,7 +1008,9 @@ public sealed partial class Dimension : IDisposable {
             nextPlayerTick = (startPlayer + 1) % currentPlayers.Length;
         }
 
-        using (TickMetrics.Measure(TickPhase.Redstone)) Redstone.Update(this);
+        if (Redstone.HasPendingUpdates) {
+            using (TickMetrics.Measure(TickPhase.Redstone)) Redstone.Update(this);
+        }
 
         if (!currentPlayers.IsEmpty) {
             using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.ChunkSends);
@@ -1012,9 +1034,11 @@ public sealed partial class Dimension : IDisposable {
             } while (sentChunk && (World?.ChunkSendBudgetRemaining ?? ChunkSendBudgetRemaining) > 0);
         }
 
-        using (TickMetrics.Measure(TickPhase.StorageSaves)) {
-            TickStorageSaves();
-            SaveEntities();
+        if (dirtyQueue.Count != 0 || saveGroups.Count != 0 || entitySaveQueue.Count != 0) {
+            using TickMetrics.PhaseScope saving = TickMetrics.Measure(TickPhase.StorageSaves);
+            long saveDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ChunkStorageSaveBudgetMilliseconds / 1000;
+            TickStorageSaves(saveDeadline);
+            if (Stopwatch.GetTimestamp() < saveDeadline) SaveEntities(saveDeadline);
         }
 
         if (!currentPlayers.IsEmpty) {

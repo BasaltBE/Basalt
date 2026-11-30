@@ -75,11 +75,16 @@ public sealed partial class Dimension {
         return false;
     }
 
-    void TickStorageCompletions(bool flush = false) {
+    void TickStorageCompletions(bool flush = false) =>
+        TickStorageCompletions(
+            flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency * StorageCompletionBudgetMilliseconds / 1000,
+            flush
+        );
+
+    void TickStorageCompletions(long deadline, bool flush = false) {
         if (!CompletedStorage.TryDequeue(out WorldStorageCompletion completion)) return;
 
         using ProfilerZone profile = Profiler.Zone("Dimension.TickStorageCompletions");
-        long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency * StorageCompletionBudgetMilliseconds / 1000;
         int processed = 0;
         do {
             long key = GetKey(completion.Key.X, completion.Key.Z);
@@ -256,12 +261,11 @@ public sealed partial class Dimension {
         return true;
     }
 
-    void TickStorageSaves() {
+    void TickStorageSaves(long deadline) {
         if ((dirtyQueue.Count == 0 && saveGroups.Count == 0) || World?.Storage is not { } storage) return;
 
         using ProfilerZone profile = Profiler.Zone("Dimension.TickStorageSaves");
 
-        long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ChunkStorageSaveBudgetMilliseconds / 1000;
         if (snapshotGroupId != 0 && saveGroups.TryGetValue(snapshotGroupId, out ChunkSaveGroup? activeGroup)) {
             QueueSaveGroup(storage, activeGroup, deadline);
         }

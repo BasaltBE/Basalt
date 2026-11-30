@@ -7,10 +7,12 @@ using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 using BasaltBE.Basalt.Entities.Types;
+using BasaltBE.Basalt.Warmup;
 using System.Numerics;
 
 namespace BasaltBE.Basalt.Blocks.Traits;
 
+[Warmup(RunStaticConstructor = true)]
 [BlockTraitAppliesTo(
     "minecraft:water",
     "minecraft:flowing_water",
@@ -49,19 +51,23 @@ public sealed class FluidTrait : BlockTrait {
                     int layerCount = section?.LayerCount ?? 0;
                     for (int layer = 0; layer < layerCount; layer++) {
                         BlockPermutation block = section!.GetPermutationAt(column + cellY, layer);
-                        bool water = block.Identifier is "minecraft:water" or "minecraft:flowing_water";
-                        bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+                        BlockCollisionFlags flags = block.GetCollisionInfo().Flags;
+                        if ((flags & BlockCollisionFlags.FluidOrFire) == 0) continue;
+
+                        bool water = (flags & BlockCollisionFlags.Water) != 0;
+                        bool lava = (flags & BlockCollisionFlags.Lava) != 0;
                         if (!water && !lava) {
-                            result.Fire |= block.Identifier is "minecraft:fire" or "minecraft:soul_fire";
-                            result.SoulFire |= block.Identifier == "minecraft:soul_fire";
+                            result.Fire = true;
+                            result.SoulFire |= (flags & BlockCollisionFlags.SoulFire) != 0;
                             continue;
                         }
                         float surface = y + SurfaceHeight(block);
                         BlockPermutation above = cellY == 15
                             ? chunk.GetPermutation(localX, y + 1, localZ, layer)
                             : section.GetPermutationAt(column + cellY + 1, layer);
-                        if (water ? above.Identifier is "minecraft:water" or "minecraft:flowing_water"
-                            : above.Identifier is "minecraft:lava" or "minecraft:flowing_lava")
+                        BlockCollisionFlags aboveFlags = above.GetCollisionInfo().Flags;
+                        if (water ? (aboveFlags & BlockCollisionFlags.Water) != 0
+                            : (aboveFlags & BlockCollisionFlags.Lava) != 0)
                             surface = y + 1;
                         float depth = surface - position.Y;
                         if (depth <= 0.001f) continue;
@@ -141,10 +147,13 @@ public sealed class FluidTrait : BlockTrait {
     static readonly BlockPermutation LavaSource = BlockPalette.FindDefaultPermutation("minecraft:lava")!;
 
     static FluidTrait() {
-        foreach (BlockPermutation permutation in BlockPalette.Permutations) {
-            if (permutation.State.Values.GetValueOrDefault("liquid_depth") is not int level || (uint)level >= 16) continue;
-            if (permutation.Identifier == "minecraft:flowing_water") WaterLevels[level] = permutation;
-            else if (permutation.Identifier == "minecraft:flowing_lava") LavaLevels[level] = permutation;
+        if (BlockPalette.FindDefaultPermutation("minecraft:flowing_water") is { } flowingWater) {
+            for (int level = 0; level < 16; level++)
+                WaterLevels[level] = BlockPalette.Find("minecraft:flowing_water", flowingWater.State, "liquid_depth", level);
+        }
+        if (BlockPalette.FindDefaultPermutation("minecraft:flowing_lava") is { } flowingLava) {
+            for (int level = 0; level < 16; level++)
+                LavaLevels[level] = BlockPalette.Find("minecraft:flowing_lava", flowingLava.State, "liquid_depth", level);
         }
     }
 

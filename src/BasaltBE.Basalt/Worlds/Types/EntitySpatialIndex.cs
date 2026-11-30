@@ -1,8 +1,10 @@
 using System.Runtime.InteropServices;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Warmup;
 
 namespace BasaltBE.Basalt.Worlds.Types;
 
+[Warmup]
 internal sealed class EntitySpatialIndex {
     private readonly Dictionary<long, List<Entity>> chunks = new(ChunkKeyComparer.Instance);
     private readonly Dictionary<long, List<Entity>> cells = new(ChunkKeyComparer.Instance);

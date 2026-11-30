@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using BasaltBE.Basalt.Warmup;
 using Microsoft.Win32.SafeHandles;
 
 namespace BasaltBE.Basalt.Worlds.Ticking;
 
+[Warmup]
 public sealed class TickTimer : IDisposable {
     private readonly ManualResetEventSlim stop;
     private readonly Action? poll;

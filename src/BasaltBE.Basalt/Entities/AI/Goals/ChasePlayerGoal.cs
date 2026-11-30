@@ -31,6 +31,7 @@ internal sealed class ChasePlayerGoal(
     private const float Speed = 0.15f;
     private const float FleeSpeed = 0.35f;
     private const float PanicRange = 16;
+    private readonly bool playersOnly = temptingItems is { Length: > 0 } || targets is null || targets.Length == 0;
 
     public override EntityGoalControl Controls => EntityGoalControl.Move | EntityGoalControl.Jump;
 
@@ -111,6 +112,13 @@ internal sealed class ChasePlayerGoal(
     }
 
     Entity? FindTarget(Entity entity, Dimension dimension, ref EntityGoalState state, ulong tick) {
+        ulong evaluatedStamp = tick + 1;
+        if (state.TargetEvaluatedStamp == evaluatedStamp) {
+            Entity? sameTick = state.Target;
+            if (sameTick is null || (!sameTick.Dead && sameTick.SpawnedDimension == dimension))
+                return sameTick;
+        }
+
         using ProfilerZone profile = Profiler.Zone("ChasePlayer.FindTarget");
         if (state.Target is { } cached) {
             if (cached.Dead || cached.SpawnedDimension != dimension) {
@@ -125,6 +133,7 @@ internal sealed class ChasePlayerGoal(
                     state.TargetInvalidTick = null;
                     if (tick < state.NextTargetScanTick || !reselectTargets) {
                         state.NextTargetScanTick = tick + scanInterval;
+                        state.TargetEvaluatedStamp = evaluatedStamp;
                         return cached;
                     }
                 } else {
@@ -134,7 +143,10 @@ internal sealed class ChasePlayerGoal(
 
                     bool sightGrace = state.TargetLostSightTick is ulong lostSight && tick - lostSight < mustSeeForgetDuration;
                     bool persist = state.TargetInvalidTick is ulong invalid && tick - invalid < persistDuration;
-                    if (sightGrace || persist) return cached;
+                    if (sightGrace || persist) {
+                        state.TargetEvaluatedStamp = evaluatedStamp;
+                        return cached;
+                    }
 
                     state.Target = null;
                     state.TargetLostSightTick = null;
@@ -147,32 +159,40 @@ internal sealed class ChasePlayerGoal(
         float rangeSquared = detectionRange * detectionRange;
         float nearest = rangeSquared;
         foreach (Player player in dimension.GetPlayers()) {
-            if (!player.Spawned || player.Disposed || player.Dead || player.SpawnedDimension != dimension || !MatchesTarget(player) ||
-                MathF.Abs(player.Position.Y - entity.Position.Y) > targetSearchHeight ||
-                RequiresSight(player) && !CanSee(entity, player, dimension)) continue;
+            if (!player.Spawned || player.Disposed || player.Dead || player.SpawnedDimension != dimension ||
+                MathF.Abs(player.Position.Y - entity.Position.Y) > targetSearchHeight) continue;
             float distance = DistanceSquared(entity.Position.X, entity.Position.Z, player.Position.X, player.Position.Z);
-            if (distance > TargetRangeSquared(player)) continue;
-            if (distance < nearest) { nearest = distance; target = player; }
+            if (distance >= nearest || !MatchesTarget(player) || distance > TargetRangeSquared(player) ||
+                (RequiresSight(player) && !CanSee(entity, player, dimension))) continue;
+            nearest = distance;
+            target = player;
         }
 
-        int cellX = (int)MathF.Floor(entity.Position.X) >> 3;
-        int cellZ = (int)MathF.Floor(entity.Position.Z) >> 3;
-        int cellRange = (int)MathF.Ceiling(MathF.Sqrt(rangeSquared) / 8);
-        for (int x = cellX - cellRange; x <= cellX + cellRange; x++) {
-            for (int z = cellZ - cellRange; z <= cellZ + cellRange; z++) {
-                foreach (Entity candidate in dimension.EntityIndex.GetCellEntities(x, z)) {
-                    if (candidate == entity || candidate is Player || candidate.Dead || candidate.SpawnedDimension != dimension ||
-                        !MatchesTarget(candidate) || MathF.Abs(candidate.Position.Y - entity.Position.Y) > targetSearchHeight ||
-                        RequiresSight(candidate) && !CanSee(entity, candidate, dimension)) continue;
-                    float distance = DistanceSquared(entity.Position.X, entity.Position.Z, candidate.Position.X, candidate.Position.Z);
-                    if (distance > TargetRangeSquared(candidate)) continue;
-                    if (distance < nearest) { nearest = distance; target = candidate; }
+        if (!playersOnly) {
+            int cellX = (int)MathF.Floor(entity.Position.X) >> 3;
+            int cellZ = (int)MathF.Floor(entity.Position.Z) >> 3;
+            int cellRange = (int)MathF.Ceiling(MathF.Sqrt(rangeSquared) / 8);
+            for (int x = cellX - cellRange; x <= cellX + cellRange; x++) {
+                for (int z = cellZ - cellRange; z <= cellZ + cellRange; z++) {
+                    foreach (Entity candidate in dimension.EntityIndex.GetCellEntities(x, z)) {
+                        if (candidate == entity || candidate is Player || candidate.Dead || candidate.SpawnedDimension != dimension ||
+                            MathF.Abs(candidate.Position.Y - entity.Position.Y) > targetSearchHeight) continue;
+
+                        float distance = DistanceSquared(entity.Position.X, entity.Position.Z, candidate.Position.X, candidate.Position.Z);
+
+                        if (distance >= nearest || !MatchesTarget(candidate) || distance > TargetRangeSquared(candidate) ||
+                            (RequiresSight(candidate) && !CanSee(entity, candidate, dimension))) continue;
+                        nearest = distance;
+                        target = candidate;
+                    }
                 }
             }
         }
+
         state.Target = target;
         state.TargetLostSightTick = null;
         state.TargetInvalidTick = null;
+        state.TargetEvaluatedStamp = evaluatedStamp;
         return target;
     }
 

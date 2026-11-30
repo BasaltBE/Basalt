@@ -472,10 +472,10 @@ internal sealed partial class RedstoneController {
         MarkPowerChanged(dimension, x, y, z);
     }
 
+    internal bool HasPendingUpdates => pendingGraph is not null || dirty.Count != 0 || connectionDirty.Count != 0 ||
+        dirtyComponents.Count != 0 || invalidComponents.Count != 0 || updates.Count != 0;
+
     internal void Update(Dimension dimension) {
-        if (pendingGraph is null && dirty.Count == 0 && connectionDirty.Count == 0 && dirtyComponents.Count == 0 &&
-            invalidComponents.Count == 0 && updates.Count == 0)
-            return;
 
         using ProfilerZone profile = Profiler.Zone("Redstone.Update");
 

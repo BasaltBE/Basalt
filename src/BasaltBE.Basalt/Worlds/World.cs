@@ -6,6 +6,7 @@ using BasaltBE.Network.Enums;
 using BasaltBE.Network.Types;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Profiling;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Events;
 using BasaltBE.Basalt.Events.Worlds;
 using BasaltBE.Basalt.LootTables;
@@ -20,6 +21,7 @@ using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Worlds;
 
+[Warmup]
 public sealed class World : IDisposable {
     internal long ChunkSendBudgetRemaining;
     readonly Lock playersSync = new();
@@ -35,6 +37,8 @@ public sealed class World : IDisposable {
     internal bool Started;
     internal long GameTime;
     readonly ConcurrentQueue<(NetworkEvent Message, byte[]? Buffer)> inbound = new();
+    readonly Dictionary<uint, (int Count, long Total, long Maximum)> inboundPackets = [];
+    internal long InboundDecompression;
     long queuedBytes;
     int queuedMessages;
     Player[] autosavePlayers = [];
@@ -249,6 +253,12 @@ public sealed class World : IDisposable {
             throw new InvalidOperationException("Gameplay state belongs to another tick thread.");
     }
 
+    internal void RecordInboundPacket(uint id, long elapsed) {
+        if (!inboundPackets.TryGetValue(id, out var timing) && inboundPackets.Count >= 128) return;
+
+        inboundPackets[id] = (timing.Count + 1, timing.Total + elapsed, Math.Max(timing.Maximum, elapsed));
+    }
+
     public void Tick() {
         CheckOwnership();
 
@@ -257,18 +267,29 @@ public sealed class World : IDisposable {
         using ProfilerZone zone = Profiler.Zone("World.Tick");
         TickValue++;
         if (GameTime < long.MaxValue) GameTime++;
-        using (TickMetrics.Measure(TickPhase.Login)) Server?.Network.Login.ProcessCompletions(this);
+        if (Server?.Network.Login is { HasCompletions: true } login) {
+            using (TickMetrics.Measure(TickPhase.Login)) login.ProcessCompletions(this);
+        }
 
         if (!inbound.IsEmpty) {
             using TickMetrics.PhaseScope inboundTiming = TickMetrics.Measure(TickPhase.Inbound);
             using ProfilerZone inboundProfile = Profiler.Zone("World.ProcessInbound");
+            long inboundStarted = Stopwatch.GetTimestamp();
             long ingressDeadline = start + Stopwatch.Frequency / 250;
+            inboundPackets.Clear();
+            InboundDecompression = 0;
+            int batches = 0;
+            long disconnectTime = 0;
             for (int count = 0;
                  count < 256 && Stopwatch.GetTimestamp() < ingressDeadline && inbound.TryDequeue(out var entry);
                  count++) {
+                batches++;
+                bool disconnected = entry.Message.Type == NetworkEventType.Disconnected;
+                long disconnectStarted = disconnected ? Stopwatch.GetTimestamp() : 0;
                 try {
                     Server!.Network.ProcessMessage(entry.Message, this);
                 } finally {
+                    if (disconnected) disconnectTime += Stopwatch.GetTimestamp() - disconnectStarted;
                     if (entry.Buffer is not null) {
                         Server!.Network.ReleaseInbound(entry.Message);
                         Interlocked.Add(ref queuedBytes, -entry.Message.Payload.Length);
@@ -276,6 +297,20 @@ public sealed class World : IDisposable {
                         ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: true);
                     }
                 }
+            }
+
+            double elapsed = Stopwatch.GetElapsedTime(inboundStarted).TotalMilliseconds;
+            if (elapsed >= 20) {
+                double scale = 1000.0 / Stopwatch.Frequency;
+                var packets = inboundPackets.OrderByDescending(entry => entry.Value.Total).Take(5);
+                string breakdown = string.Join(", ", packets.Select(entry => FormattableString.Invariant(
+                    $"{Server!.Network.Events.PacketName(entry.Key)} (0x{entry.Key:X}, count: {entry.Value.Count}, total: {entry.Value.Total * scale:F3} ms, max: {entry.Value.Maximum * scale:F3} ms)"
+                )));
+                long packetTime = inboundPackets.Values.Sum(packet => packet.Total);
+                double other = Math.Max(0, elapsed - (packetTime + InboundDecompression + disconnectTime) * scale);
+                Logger.Scoped("Network").Warn(FormattableString.Invariant(
+                    $"Slow inbound tick in {Identifier} ({elapsed:F3} ms, batches: {batches}, decompress: {InboundDecompression * scale:F3} ms, disconnect: {disconnectTime * scale:F3} ms, other: {other:F3} ms)"
+                    ) + (breakdown.Length == 0 ? "" : $"\n  Packets by total time ({breakdown})"));
             }
         }
 

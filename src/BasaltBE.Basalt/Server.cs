@@ -19,6 +19,7 @@ using BasaltBE.Basalt.Entities.Permissions;
 using BasaltBE.Basalt.PlayerData;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Properties;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Ticking;
 using BasaltBE.Basalt.Worlds.Dimensions;
@@ -271,6 +272,8 @@ public sealed class Server : IDisposable {
             Logger.Scoped("Ticking").Info($"World ticking uses {workers.Length} persistent worker(s).");
         }
 
+        WarmupLoader.Run(this);
+
         Network.Start();
     }
 
@@ -305,6 +308,7 @@ public sealed class Server : IDisposable {
         return queued;
     }
 
+    [Warmup]
     public void Tick() {
         if (Started && Environment.CurrentManagedThreadId != coordinatorThread)
             throw new InvalidOperationException("Server.Tick must run on the server thread.");
@@ -322,7 +326,9 @@ public sealed class Server : IDisposable {
             foreach (World world in autosaveWorlds) Volatile.Write(ref world.AutosaveRequested, autosaveRequest);
         }
         if (workers.Length == 0) {
-            using (TickMetrics.Measure(TickPhase.Commands)) Commands.Tick();
+            if (Commands.HasQueuedCommands) {
+                using (TickMetrics.Measure(TickPhase.Commands)) Commands.Tick();
+            }
             IReadOnlyList<World> snapshot = Worlds;
             for (int index = 0; index < snapshot.Count; index++) snapshot[index].Tick();
         } else {

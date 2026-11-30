@@ -24,6 +24,11 @@ public static class Profiler {
         return zone;
     }
 
+    private const int ThreadCacheMask = 255;
+
+    [ThreadStatic]
+    private static CachedLocation[]? threadCache;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ProfilerZone Zone(
         string? zoneName = null,
@@ -34,24 +39,72 @@ public static class Profiler {
     ) {
         if (!Enabled) return default;
 
-        nint address = GetSourceLocation(new(zoneName, filePath, memberName, lineNumber, color));
+        nint address = GetSourceLocation(zoneName, filePath, memberName, lineNumber, color);
         return new ProfilerZone(TracyBindings.BeginZone(address, 1));
     }
 
-    private static nint GetSourceLocation(SourceLocation sourceLocation) =>
-        SourceCache.Locations.GetOrAdd(sourceLocation, static location => new Lazy<nint>(() => {
-            TracyBindings.SourceLocation data = new() {
-                Name = GetUtf8Pointer(location.Name),
-                Function = GetUtf8Pointer(location.MemberName),
-                File = GetUtf8Pointer(location.FilePath),
-                Line = location.LineNumber,
-                Color = location.Color
-            };
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static nint GetSourceLocation(
+        string? zoneName,
+        string? filePath,
+        string? memberName,
+        uint lineNumber,
+        uint color
+    ) {
+        CachedLocation[] cache = threadCache ??= new CachedLocation[ThreadCacheMask + 1];
+        int slotIndex = (unchecked((int)lineNumber * 31) ^
+            RuntimeHelpers.GetHashCode(filePath) ^
+            RuntimeHelpers.GetHashCode(zoneName)) & ThreadCacheMask;
+        ref CachedLocation slot = ref cache[slotIndex];
+        if (slot.Address != 0 &&
+            slot.LineNumber == lineNumber &&
+            slot.Color == color &&
+            ReferenceEquals(slot.Name, zoneName) &&
+            ReferenceEquals(slot.FilePath, filePath) &&
+            ReferenceEquals(slot.MemberName, memberName)) {
+            return slot.Address;
+        }
 
-            nint pointer = Marshal.AllocHGlobal(Marshal.SizeOf<TracyBindings.SourceLocation>());
-            Marshal.StructureToPtr(data, pointer, false);
-            return pointer;
-        })).Value;
+        return GetSourceLocationSlow(ref slot, zoneName, filePath, memberName, lineNumber, color);
+    }
+
+    private static nint GetSourceLocationSlow(
+        ref CachedLocation slot,
+        string? zoneName,
+        string? filePath,
+        string? memberName,
+        uint lineNumber,
+        uint color
+    ) {
+        SourceLocation key = new(zoneName, filePath, memberName, lineNumber, color);
+        if (!SourceCache.Locations.TryGetValue(key, out nint address)) {
+            lock (SourceCache.Sync) {
+                if (!SourceCache.Locations.TryGetValue(key, out address)) {
+                    TracyBindings.SourceLocation data = new() {
+                        Name = GetUtf8Pointer(key.Name),
+                        Function = GetUtf8Pointer(key.MemberName),
+                        File = GetUtf8Pointer(key.FilePath),
+                        Line = key.LineNumber,
+                        Color = key.Color
+                    };
+
+                    address = Marshal.AllocHGlobal(Marshal.SizeOf<TracyBindings.SourceLocation>());
+                    Marshal.StructureToPtr(data, address, false);
+                    SourceCache.Locations.TryAdd(key, address);
+                }
+            }
+        }
+
+        slot = new CachedLocation {
+            Name = zoneName,
+            FilePath = filePath,
+            MemberName = memberName,
+            LineNumber = lineNumber,
+            Color = color,
+            Address = address
+        };
+        return address;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void FrameMark() {
@@ -60,20 +113,44 @@ public static class Profiler {
         TracyBindings.FrameMark(0);
     }
 
+    private static int prelinked;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void SetThreadName(string name) {
         if (!Enabled) return;
 
+        if (Interlocked.Exchange(ref prelinked, 1) == 0) {
+            Marshal.PrelinkAll(typeof(TracyBindings));
+        }
+
         TracyBindings.SetThreadName(GetUtf8Pointer(name));
     }
 
-    private static nint GetUtf8Pointer(string? value) =>
-        value is null ? 0 : SourceCache.Strings.GetOrAdd(value, static item =>
-            new Lazy<nint>(() => Marshal.StringToCoTaskMemUTF8(item))).Value;
+    private static nint GetUtf8Pointer(string? value) {
+        if (value is null) return 0;
+        if (SourceCache.Strings.TryGetValue(value, out nint pointer)) return pointer;
+        lock (SourceCache.Sync) {
+            if (!SourceCache.Strings.TryGetValue(value, out pointer)) {
+                pointer = Marshal.StringToCoTaskMemUTF8(value);
+                SourceCache.Strings.TryAdd(value, pointer);
+            }
+        }
+        return pointer;
+    }
 
     private static class SourceCache {
-        internal static readonly ConcurrentDictionary<string, Lazy<nint>> Strings = new(StringComparer.Ordinal);
-        internal static readonly ConcurrentDictionary<SourceLocation, Lazy<nint>> Locations = new();
+        internal static readonly Lock Sync = new();
+        internal static readonly ConcurrentDictionary<string, nint> Strings = new(StringComparer.Ordinal);
+        internal static readonly ConcurrentDictionary<SourceLocation, nint> Locations = new();
+    }
+
+    private struct CachedLocation {
+        public string? Name;
+        public string? FilePath;
+        public string? MemberName;
+        public uint LineNumber;
+        public uint Color;
+        public nint Address;
     }
 
     private readonly record struct SourceLocation(

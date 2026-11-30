@@ -115,7 +115,7 @@ public class MobSpawnerBlockActor : BlockActor {
 
         if (!active) return;
         if (delay > 0) {
-            SetDelay((short)(delay - 1));
+            delay--;
             return;
         }
         if (delay < 0) {
@@ -174,25 +174,31 @@ public class MobSpawnerBlockActor : BlockActor {
 
     protected bool FreeSpace(float x, int y, float z, float width, float height, bool aquatic) {
         if (y < Dimension.MinimumY || y + height > Dimension.MaximumY + 1) return false;
-        if (aquatic && Dimension.GetLoadedPermutation((int)MathF.Floor(x), y, (int)MathF.Floor(z))?.Identifier
-            is not ("minecraft:water" or "minecraft:flowing_water"))
-            return false;
+        if (aquatic) {
+            BlockPermutation? center = Dimension.GetLoadedPermutation((int)MathF.Floor(x), y, (int)MathF.Floor(z));
+            if (center is null || (center.GetCollisionInfo().Flags & BlockCollisionFlags.Water) == 0)
+                return false;
+        }
 
         float left = x - width * 0.5f;
         float right = x + width * 0.5f;
         float front = z - width * 0.5f;
         float back = z + width * 0.5f;
-        Span<BlockCollisionBox> boxes = stackalloc BlockCollisionBox[5];
         for (int bx = (int)MathF.Floor(left); bx < right; bx++) {
             for (int bz = (int)MathF.Floor(front); bz < back; bz++) {
                 for (int by = y; by < y + height; by++) {
                     BlockPermutation? block = Dimension.GetLoadedPermutation(bx, by, bz);
-                    if (block is null || block.Identifier is "minecraft:lava" or "minecraft:flowing_lava" or "minecraft:fire" or "minecraft:soul_fire" ||
-                        (!aquatic && block.Identifier is ("minecraft:water" or "minecraft:flowing_water")))
-                        return false;
+                    if (block is null) return false;
 
-                    int count = block.GetCollisionBoxes(boxes);
-                    for (int i = 0; i < count; i++) {
+                    CachedCollision info = block.GetCollisionInfo();
+                    BlockCollisionFlags flags = info.Flags;
+                    if ((flags & (BlockCollisionFlags.Lava | BlockCollisionFlags.Fire)) != 0 ||
+                        (!aquatic && (flags & BlockCollisionFlags.Water) != 0))
+                        return false;
+                    if ((flags & BlockCollisionFlags.Empty) != 0) continue;
+
+                    BlockCollisionBox[] boxes = info.Boxes;
+                    for (int i = 0; i < boxes.Length; i++) {
                         BlockCollisionBox box = boxes[i];
                         if (bx + box.MaxX > left && bx + box.MinX < right &&
                             by + box.MaxY > y && by + box.MinY < y + height &&

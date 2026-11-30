@@ -1,6 +1,13 @@
+using System.Reflection;
+using BasaltBE.Basalt.Warmup;
+
 namespace BasaltBE.Basalt.Events.Types;
 
-internal sealed class EventChannel<TEvent> where TEvent : Event {
+internal interface IEventChannel {
+    void Warmup();
+}
+
+internal sealed class EventChannel<TEvent> : IEventChannel where TEvent : Event {
     private readonly Lock sync = new();
     private EventSubscription<TEvent>[] subscribers = [];
 
@@ -31,5 +38,14 @@ internal sealed class EventChannel<TEvent> where TEvent : Event {
 
     internal void Emit(TEvent value) {
         foreach (EventSubscription<TEvent> subscriber in Volatile.Read(ref subscribers)) subscriber.Handler(value);
+    }
+
+    public void Warmup() {
+        if (typeof(EventChannel<TEvent>).GetMethod(nameof(Emit), BindingFlags.Instance | BindingFlags.NonPublic) is { } emit) {
+            WarmupLoader.PrepareMethod(emit, typeof(TEvent).TypeHandle);
+        }
+        foreach (EventSubscription<TEvent> subscriber in Volatile.Read(ref subscribers)) {
+            WarmupLoader.PrepareDelegate(subscriber.Handler);
+        }
     }
 }

@@ -1,4 +1,5 @@
 using BasaltBE.Basalt.Entities.Enums;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -6,6 +7,7 @@ using BasaltBE.Nbt.Types;
 
 namespace BasaltBE.Basalt.Entities;
 
+[Warmup]
 public sealed class ActorFlags {
     private static readonly (string Name, ActorFlag Flag)[] persistentFlags = [
         ("IsBaby", ActorFlag.Baby),
