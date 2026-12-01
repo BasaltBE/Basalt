@@ -24,6 +24,8 @@ public sealed class PlayerInventoryTrait : EntityTrait {
     internal ulong BowStartTick;
     internal int BowSlot = -1;
     internal ulong NextLungeTick;
+    internal FishingHookTrait? FishingHook;
+    internal ulong NextFishingUseTick;
 
     internal void StartBow(int slot) {
         BowStartTick = Entity.SimulationAge;
@@ -56,6 +58,11 @@ public sealed class PlayerInventoryTrait : EntityTrait {
     public override void Tick() {
         using ProfilerZone profile = Profiler.Zone("PlayerInventory.Tick");
         Player player = (Player)Entity;
+        if (FishingHook is { } hook && !hook.Active(this)) {
+            FishingHook = null;
+            hook.Entity.Despawn();
+        }
+
         for (int i = 0; i < 64; i++) {
             (
                 InventoryTransactionData Transaction,
@@ -84,6 +91,9 @@ public sealed class PlayerInventoryTrait : EntityTrait {
         lock (transactions) transactions.Clear();
 
         StopBow();
+        FishingHook?.Entity.Despawn();
+        FishingHook = null;
+        NextFishingUseTick = 0;
     }
 
     internal bool MatchesItem(int slot, NetworkItemStackDescriptor descriptor, out ItemStack? item) {

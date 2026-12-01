@@ -24,6 +24,7 @@ public sealed class ItemEntity : Entity {
     private ulong nextMergeTick = MergeDelayTicks;
 
     public readonly ItemStack Item;
+    internal bool FromFishing;
 
     internal ItemEntity(ItemStack item) : base(ItemType) {
         ArgumentNullException.ThrowIfNull(item);

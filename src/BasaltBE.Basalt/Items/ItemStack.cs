@@ -95,6 +95,7 @@ public sealed class ItemStack {
             DurabilityCause.Ignite => UnbreakingEnchantment.OnIgnite(context),
             DurabilityCause.ModifyBlock => UnbreakingEnchantment.OnModifyBlock(context),
             DurabilityCause.SoulSpeed => UnbreakingEnchantment.OnSoulSpeed(context),
+            DurabilityCause.ReelIn => UnbreakingEnchantment.OnReelIn(context),
             _ => UnbreakingEnchantment.RollWear(context, false)
         };
         int damage = Damage;

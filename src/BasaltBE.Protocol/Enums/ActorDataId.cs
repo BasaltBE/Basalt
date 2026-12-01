@@ -5,6 +5,7 @@ public enum ActorDataId : uint
     Reserved0 = 0,
     Variant = 2,
     NameTag = 4,
+    Owner = 5,
     AirSupply = 7,
     Value = 15,
     Scale = 38,

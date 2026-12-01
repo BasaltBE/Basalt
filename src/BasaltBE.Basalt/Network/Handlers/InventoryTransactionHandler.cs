@@ -122,6 +122,14 @@ internal sealed class InventoryTransactionHandler {
 
             switch (transaction) {
                 case ItemUseInventoryTransaction use:
+                    if (item?.Type.Identifier == "minecraft:fishing_rod" &&
+                        (use.ActionType == ItemUseInventoryTransactionActionType.Use ||
+                         use.ActionType == ItemUseInventoryTransactionActionType.Destroy && use.Face == byte.MaxValue ||
+                         use.ActionType == ItemUseInventoryTransactionActionType.Place && use.Face > 5)) {
+                        UseFishingRod(player, inventory, item);
+                        break;
+                    }
+
                     if (use.ActionType == ItemUseInventoryTransactionActionType.Destroy && use.Face == byte.MaxValue &&
                         item is not null && ThrowProjectile(player, inventory, item, slot))
                         break;
@@ -461,7 +469,8 @@ internal sealed class InventoryTransactionHandler {
 
     internal static void QueueProjectileUse(Player player, PlayerInventoryTrait inventory) {
         int slot = inventory.SelectedSlot;
-        if (inventory.Inventory.GetItem(slot) is not { } item || ProjectileIdentifier(item) is null) return;
+        if (inventory.Inventory.GetItem(slot) is not { } item ||
+            item.Type.Identifier != "minecraft:fishing_rod" && ProjectileIdentifier(item) is null) return;
 
         inventory.QueueTransaction(new ItemUseInventoryTransaction {
             ActionType = ItemUseInventoryTransactionActionType.Use,
@@ -471,6 +480,53 @@ internal sealed class InventoryTransactionHandler {
             Item = item.ToNetworkStackDescriptor(),
             FromPosition = player.GetHeadPosition()
         }, 0);
+    }
+
+    private static void UseFishingRod(Player player, PlayerInventoryTrait inventory, ItemStack rod) {
+        if (player.Dead || player.Disposed || player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative) ||
+            !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), rod) ||
+            player.SimulationAge < inventory.NextFishingUseTick)
+            return;
+
+        inventory.NextFishingUseTick = player.SimulationAge + 3;
+        if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+            PlayerItemUseEvent use = new(player, rod, PlayerItemUseAction.Use, 0);
+            player.Network.Server.Events.Emit(use);
+            if (use.IsCanceled() || player.Dead || player.Disposed ||
+                !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), rod))
+                return;
+        }
+
+        if (inventory.FishingHook is { } hook) {
+            inventory.FishingHook = null;
+            if (hook.Active(inventory)) {
+                int wear = hook.ReelIn();
+                if (!player.Abilities.Get(PlayerAbility.InstantBuild)) rod.DamageDurability(wear, DurabilityCause.ReelIn);
+                return;
+            }
+            hook.Entity.Despawn();
+        }
+
+        Vec3 direction = player.GetLookDirection();
+        Entity bobber = new("minecraft:fishing_hook") { Persistent = false };
+        bobber.Position.X = player.Position.X + direction.X * 0.3f;
+        bobber.Position.Y = player.Position.Y + player.HeadOffset - 0.1f;
+        bobber.Position.Z = player.Position.Z + direction.Z * 0.3f;
+        EntityMovementTrait movement = new(bobber) { Gravity = 0.03f };
+        movement.Motion.X = direction.X * 0.9f;
+        movement.Motion.Y = direction.Y * 0.9f;
+        movement.Motion.Z = direction.Z * 0.9f;
+        FishingHookTrait fishing = new(bobber, player, rod, movement);
+        bobber.AddTrait(movement);
+        bobber.AddTrait(fishing);
+        bobber.Spawn(player.Dimension);
+        inventory.FishingHook = fishing;
+        player.Dimension.Broadcast(new LevelSoundEventPacket {
+            SoundEvent = "throw",
+            Position = player.Position,
+            ActorIdentifier = "minecraft:player",
+            ActorUniqueId = player.UniqueId
+        }, player);
     }
 
     private static bool ThrowProjectile(Player player, PlayerInventoryTrait inventory, ItemStack item, int slot) {
@@ -841,6 +897,10 @@ internal sealed class InventoryTransactionHandler {
                 if (itemUse.IsCanceled()) return false;
             }
             player.OnUseItemOnBlock(item, clicked, use.Position, use.Face, use.ClickPosition);
+            if (item?.Type.Identifier == "minecraft:fishing_rod") {
+                UseFishingRod(player, inventory, item);
+                return true;
+            }
             return item is not null && ThrowProjectile(player, inventory, item, use.Slot);
         }
 

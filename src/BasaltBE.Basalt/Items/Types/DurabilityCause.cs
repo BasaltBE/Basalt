@@ -9,5 +9,6 @@ internal enum DurabilityCause {
     ShearEntity,
     Ignite,
     ModifyBlock,
-    SoulSpeed
+    SoulSpeed,
+    ReelIn
 }

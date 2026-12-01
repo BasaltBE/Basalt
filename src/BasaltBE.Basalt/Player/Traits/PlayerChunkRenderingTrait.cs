@@ -194,7 +194,8 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                         Item = item.Item.ToNetworkStackDescriptor(),
                         Position = item.Position,
                         Velocity = item.GetTrait<EntityMovementTrait>()?.Motion ?? new Vec3(),
-                        ActorData = item.Flags.CreateSnapshot()
+                        ActorData = item.Flags.CreateSnapshot(),
+                        IsFromFishing = item.FromFishing
                     });
                 } else {
                     PrimedTntTrait? primedTnt = entity.GetTrait<PrimedTntTrait>();
@@ -222,6 +223,8 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                                 FallingBlockEntity fallingBlock => [.. entity.Flags.CreateSnapshot(), fallingBlock.CreateBlockVariant()],
                                 _ when entity.GetTrait<ExperienceOrbTrait>() is { } experienceOrb =>
                                     [.. entity.Flags.CreateSnapshot(), experienceOrb.CreateExperienceValue()],
+                                _ when entity.GetTrait<FishingHookTrait>() is { } fishingHook =>
+                                    [.. entity.Flags.CreateSnapshot(), fishingHook.CreateOwnerData()],
                                 _ when entity.GetTrait<EntityRidingTrait>() is { } riding =>
                                     [.. entity.Flags.CreateSnapshot(), riding.CreateSeatPositionData()],
                                 _ => entity.Flags.CreateSnapshot()

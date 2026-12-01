@@ -28,6 +28,9 @@ internal sealed class UnbreakingEnchantment() : Enchantment(
     internal static int OnSoulSpeed(EnchantDurabilityContext context) =>
         RollWear(context, context.Item.Type.ArmorSlot == ArmorSlot.Feet);
 
+    internal static int OnReelIn(EnchantDurabilityContext context) =>
+        RollWear(context, EnchantmentPalette.IsFishingRod(context.Item.Type));
+
     internal static int OnShootBow(EnchantDurabilityContext context) =>
         RollWear(context, context.Item.Type.Identifier == "minecraft:bow");
 

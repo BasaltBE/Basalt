@@ -33,13 +33,9 @@ internal static class EnchantmentPalette {
     public static readonly InfinityEnchantment Infinity = new();
     public static readonly KnockbackEnchantment Knockback = new();
     public static readonly LootingEnchantment Looting = new();
-    public static readonly Enchantment LuckOfTheSea = new(
-        "minecraft:luck_of_the_sea", 3, IsFishingRod, (short)EnchantType.LuckOfTheSea, 2
-    );
+    public static readonly LuckOfTheSeaEnchantment LuckOfTheSea = new();
     public static readonly LungeEnchantment Lunge = new();
-    public static readonly Enchantment Lure = new(
-        "minecraft:lure", 3, IsFishingRod, (short)EnchantType.Lure, 2
-    );
+    public static readonly LureEnchantment Lure = new();
     public static readonly MendingEnchantment Mending = new();
     public static readonly Enchantment Multishot = new(
         "minecraft:multishot", 1, IsCrossbow, (short)EnchantType.Multishot, 4, "minecraft:piercing"
@@ -99,7 +95,7 @@ internal static class EnchantmentPalette {
     private static bool IsMace(ItemType item) => item.Identifier == "minecraft:mace";
     internal static bool IsBow(ItemType item) => item.Identifier == "minecraft:bow";
     private static bool IsCrossbow(ItemType item) => item.Identifier == "minecraft:crossbow";
-    private static bool IsFishingRod(ItemType item) => item.Identifier == "minecraft:fishing_rod";
+    internal static bool IsFishingRod(ItemType item) => item.Identifier == "minecraft:fishing_rod";
     internal static bool IsTrident(ItemType item) => item.Identifier == "minecraft:trident";
     internal static bool IsSpear(ItemType item) => Array.IndexOf(item.Tags, "minecraft:is_spear") >= 0;
     internal static bool IsEnchantable(ItemType item) =>
