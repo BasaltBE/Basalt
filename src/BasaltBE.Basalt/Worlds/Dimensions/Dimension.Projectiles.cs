@@ -43,6 +43,7 @@ public sealed partial class Dimension {
         projectile.Position.Y = position.Y;
         projectile.Position.Z = position.Z;
         trait.Launch(owner, velocity, launch.Damage, launch.Knockback, launch.FireTicks, launch.Critical);
+        trait.Pickup = launch.Pickup;
         projectile.Spawn(this);
         return projectile;
     }

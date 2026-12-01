@@ -5,4 +5,5 @@ public sealed class ProjectileLaunchOptions {
     public int Knockback;
     public int FireTicks;
     public bool Critical;
+    public bool Pickup = true;
 }

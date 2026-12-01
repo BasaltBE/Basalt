@@ -1,6 +1,7 @@
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Enchantments;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Nbt.Types;
 
 namespace BasaltBE.Basalt.Entities.Traits;
@@ -78,9 +79,7 @@ public sealed class PlayerExperienceTrait(Entity entity) : EntityTrait(entity) {
                 if (inventory is not null) {
                     for (int slot = 0; slot < inventory.Inventory.ContainerSize; slot++) {
                         ItemStack? item = inventory.Inventory.GetItem(slot);
-                        if (item is null || item.Damage == 0 ||
-                            item.GetEnchantmentLevel(EnchantmentPalette.Mending) == 0)
-                            continue;
+                        if (item is null || !EnchantmentPalette.Mending.CanRepair(item)) continue;
                         if (Random.Shared.Next(++candidates) == 0) selected = item;
                     }
                 }
@@ -88,19 +87,14 @@ public sealed class PlayerExperienceTrait(Entity entity) : EntityTrait(entity) {
                 if (armor is not null) {
                     for (int slot = 0; slot < armor.Armor.ContainerSize; slot++) {
                         ItemStack? item = armor.Armor.GetItem(slot);
-                        if (item is null || item.Damage == 0 ||
-                            item.GetEnchantmentLevel(EnchantmentPalette.Mending) == 0)
-                            continue;
+                        if (item is null || !EnchantmentPalette.Mending.CanRepair(item)) continue;
                         if (Random.Shared.Next(++candidates) == 0) selected = item;
                     }
                 }
 
                 if (selected is null) break;
 
-                long repairCapacity = (long)amount * 2;
-                int repair = (int)Math.Min(repairCapacity, selected.Damage);
-                selected.SetDamage(selected.Damage - repair);
-                amount -= (int)(repair * (long)amount / repairCapacity);
+                amount = MendingEnchantment.OnXpPickUp(new(selected, amount));
             }
         }
 

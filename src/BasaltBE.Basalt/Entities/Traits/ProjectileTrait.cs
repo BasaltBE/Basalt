@@ -5,6 +5,7 @@ using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Geometry;
 using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Nbt.Types;
@@ -37,7 +38,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     private float eyeLaunchY;
     private bool inGround;
     private bool critical;
-    private bool pickup = true;
+    internal bool Pickup = true;
     private float damage = 2;
     private float knockback;
     private int ignitionTicks;
@@ -70,7 +71,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         life = Math.Clamp((int)(tag.Get<ShortTag>("life")?.Value ?? 0), 0, MaximumLifeTicks);
         inGround = tag.Get<ByteTag>("inGround") is { Value: not 0 };
         critical = tag.Get<ByteTag>("IsCritical") is { Value: not 0 };
-        pickup = tag.Get<ByteTag>("pickup") is not { Value: 0 };
+        Pickup = tag.Get<ByteTag>("pickup") is not { Value: 0 };
 
         float savedDamage = tag.Get<FloatTag>("damage")?.Value ?? 2;
         damage = float.IsFinite(savedDamage) ? Math.Clamp(savedDamage, 0, 1000) : 2;
@@ -87,7 +88,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         tag.Add("life", new ShortTag { Value = checked((short)Math.Min(life, short.MaxValue)) });
         tag.Add("inGround", new ByteTag { Value = inGround ? (byte)1 : (byte)0 });
         tag.Add("IsCritical", new ByteTag { Value = critical ? (byte)1 : (byte)0 });
-        tag.Add("pickup", new ByteTag { Value = pickup ? (byte)1 : (byte)0 });
+        tag.Add("pickup", new ByteTag { Value = Pickup ? (byte)1 : (byte)0 });
         tag.Add("damage", new FloatTag { Value = damage });
 
         if (knockback > 0) tag.Add("Punch", new ByteTag { Value = (byte)Math.Min(knockback, byte.MaxValue) });
@@ -341,20 +342,10 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             int arrowDamage = (int)MathF.Ceiling(velocity.Length() * damage);
             if (critical) arrowDamage += Random.Shared.Next(arrowDamage / 2 + 2);
             Entity source = owner?.SpawnedDimension == dimension ? owner : Entity;
-            target.GetTrait<EntityHealthTrait>()?.ApplyDamage(
-                arrowDamage, EntityDamageCause.Entity, source, ignitionTicks, source == Entity ? null : velocity
-            );
-            if (knockback > 0 && target.GetTrait<EntityMovementTrait>() is { } targetMovement) {
-                float length = MathF.Sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z);
-                if (length > 0) {
-                    float scale = knockback * 0.6f / length;
-                    Vector3 previous = targetMovement.CombatMotion;
-                    targetMovement.ApplyCombatMotion(dimension, new SetActorMotionPacket {
-                        TargetRuntimeId = target.RuntimeId,
-                        Motion = new Vec3 { X = previous.X + velocity.X * scale, Y = previous.Y + 0.1f, Z = previous.Z + velocity.Z * scale }
-                    });
-                }
-            }
+            if (target.GetTrait<EntityHealthTrait>()?.ApplyDamage(
+                arrowDamage, EntityDamageCause.Projectile, source, ignitionTicks, source == Entity ? null : velocity
+            ) == true)
+                PunchEnchantment.OnArrowHit(dimension, target, velocity, knockback);
             ProjectileSound(dimension, "projectile.hit");
             Remove();
         } else {
@@ -383,7 +374,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     }
 
     private void PickUp(Dimension dimension) {
-        if (!pickup) return;
+        if (!Pickup) return;
         if (ItemPalette.Find("minecraft:arrow") is not { } arrow) return;
 
         foreach (Player player in dimension.GetPlayers()) {

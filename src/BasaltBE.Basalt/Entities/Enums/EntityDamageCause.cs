@@ -11,5 +11,8 @@ public enum EntityDamageCause {
     Starvation,
     Unknown,
     Explosion,
-    FireTick
+    FireTick,
+    Projectile,
+    Thorns,
+    Magma
 }

@@ -8,6 +8,8 @@ using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Items.Enchantments;
+using BasaltBE.Basalt.Items.Enchantments.Types;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.Warmup;
 using BasaltBE.Logging;
 using BasaltBE.Network.Types;
@@ -230,7 +232,7 @@ internal sealed class InventoryTransactionHandler {
                             player.Network.Server.Events.Emit(itemUse);
                             durabilityDamage = itemUse.DurabilityDamage;
                             if (itemUse.IsCanceled()) {
-                                if (damageItems) item?.DamageDurability(durabilityDamage);
+                                if (damageItems) item?.DamageDurability(durabilityDamage, DurabilityCause.AttackEntity);
                                 break;
                             }
                         }
@@ -263,25 +265,28 @@ internal sealed class InventoryTransactionHandler {
     private static void PerformMeleeAttack(Player player, Entity target, ItemStack? item, int durabilityDamage, bool damageItems) {
         player.OnAttack(target, item);
         if (player.Dead) return;
+        if (item is not null) LungeEnchantment.OnJab(player, item);
 
         if (target.GetTrait<EntityHealthTrait>() is not { } health) {
-            if (damageItems) item?.DamageDurability(durabilityDamage);
+            if (damageItems) item?.DamageDurability(durabilityDamage, DurabilityCause.AttackEntity);
             return;
         }
 
         float baseDamage = (player.Attributes.Get("minecraft:attack_damage")?.Current ?? 1) + (item?.Type.AttackDamageBonus ?? 0);
-        int sharpness = item?.GetEnchantmentLevel(EnchantmentPalette.Sharpness) ?? 0;
-        int smite = item?.GetEnchantmentLevel(EnchantmentPalette.Smite) ?? 0;
-        int bane = item?.GetEnchantmentLevel(EnchantmentPalette.BaneOfArthropods) ?? 0;
-        int impaling = item?.GetEnchantmentLevel(EnchantmentPalette.Impaling) ?? 0;
-        int fireAspect = item?.GetEnchantmentLevel(EnchantmentPalette.FireAspect) ?? 0;
-        int knockback = item?.GetEnchantmentLevel(EnchantmentPalette.Knockback) ?? 0;
+        EnchantAttackEntityContext enchantments = default;
+        if (item is not null) {
+            enchantments = new(item, target);
+            SharpnessEnchantment.OnAttackEntity(ref enchantments);
+            FireAspectEnchantment.OnAttackEntity(ref enchantments);
+            SmiteEnchantment.OnAttackEntity(ref enchantments);
+            BaneOfArthropodsEnchantment.OnAttackEntity(ref enchantments);
+            ImpalingEnchantment.OnAttackEntity(ref enchantments);
+            KnockbackEnchantment.OnAttackEntity(ref enchantments);
+        }
+
         int breach = item?.GetEnchantmentLevel(EnchantmentPalette.Breach) ?? 0;
 
-        float sharpnessBonus = sharpness * 1.25f;
-        float smiteBonus = smite > 0 && HasFamily(target, "undead") ? smite * 2.5f : 0;
-        float baneBonus = bane > 0 && HasFamily(target, "arthropod") ? bane * 2.5f : 0;
-        float impalingBonus = impaling > 0 && target.GetFluidContact().WaterDepth > 0 ? impaling * 2.5f : 0;
+        float sharpnessBonus = enchantments.DamageBonus;
 
         EntityMovementTrait? attackerMovement = player.GetTrait<EntityMovementTrait>();
         EntityHealthTrait? attackerHealth = player.GetTrait<EntityHealthTrait>();
@@ -305,17 +310,17 @@ internal sealed class InventoryTransactionHandler {
         bool critical = IsCriticalHit(player, attackerMovement, attackerHealth);
         float damage = baseDamage + smashBonus + densityBonus + sharpnessBonus;
         if (critical) damage *= 1.5f;
-        damage += smiteBonus + baneBonus + impalingBonus;
+        damage += enchantments.TargetDamageBonus;
 
         bool sprinting = player.Flags.Get(ActorFlag.Sprinting);
-        int extraKnockback = knockback + (sprinting ? 1 : 0);
+        int extraKnockback = enchantments.Knockback + (sprinting ? 1 : 0);
         var targetDimension = target.SpawnedDimension;
 
         if (!health.ApplyDamage(
             damage,
             EntityDamageCause.Entity,
             player,
-            ignitionTicks: fireAspect * 80,
+            ignitionTicks: enchantments.IgnitionTicks,
             projectileMotion: null,
             extraKnockback: extraKnockback,
             breachLevel: breach
@@ -339,7 +344,7 @@ internal sealed class InventoryTransactionHandler {
                     TargetActorRuntimeId = target.RuntimeId
                 }, target);
             }
-            if (sharpnessBonus + smiteBonus + baneBonus + impalingBonus + densityBonus > 0) {
+            if (sharpnessBonus + enchantments.TargetDamageBonus + densityBonus > 0) {
                 targetDimension.Broadcast(new AnimatePacket {
                     Action = AnimateAction.MagicCriticalHit,
                     TargetActorRuntimeId = target.RuntimeId
@@ -347,7 +352,7 @@ internal sealed class InventoryTransactionHandler {
             }
         }
 
-        if (damageItems) item?.DamageDurability(durabilityDamage);
+        if (damageItems) item?.DamageDurability(durabilityDamage, DurabilityCause.AttackEntity);
     }
 
     private static bool IsCriticalHit(Player player, EntityMovementTrait? movement, EntityHealthTrait? health) {
@@ -374,14 +379,6 @@ internal sealed class InventoryTransactionHandler {
             "minecraft:ladder" or "minecraft:vine" or "minecraft:scaffolding" or
             "minecraft:weeping_vines" or "minecraft:twisting_vines" or "minecraft:cave_vines" or
             "minecraft:cave_vines_body_with_berries" or "minecraft:cave_vines_head_with_berries";
-    }
-
-    private static bool HasFamily(Entity entity, string family) {
-        if (entity.Type?.Families is not { Length: > 0 } families) return false;
-        foreach (string value in families) {
-            if (string.Equals(value, family, StringComparison.Ordinal)) return true;
-        }
-        return false;
     }
 
     private static void ReleaseItem(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {
@@ -417,7 +414,6 @@ internal sealed class InventoryTransactionHandler {
             break;
         }
         bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
-        bool infinity = bow.GetEnchantmentLevel(EnchantmentPalette.Infinity) > 0;
         if (arrowSlot < 0 && !creative) return;
 
         int durabilityDamage = 1;
@@ -426,15 +422,19 @@ internal sealed class InventoryTransactionHandler {
             player.Network.Server.Events.Emit(itemUse);
             durabilityDamage = itemUse.DurabilityDamage;
             if (itemUse.IsCanceled()) {
-                if (!creative) bow.DamageDurability(durabilityDamage);
+                if (!creative) bow.DamageDurability(durabilityDamage, DurabilityCause.ShootBow);
                 return;
             }
         }
 
         Vec3 direction = player.GetLookDirection();
         float velocity = power * 3;
-        int powerLevel = bow.GetEnchantmentLevel(EnchantmentPalette.Power);
-        float damage = 2 + (powerLevel > 0 ? powerLevel * 0.5f + 0.5f : 0);
+        ProjectileLaunchOptions launch = new() { Critical = charge >= 1, Pickup = !creative };
+        EnchantShootBowContext enchantments = new(bow, arrowSlot >= 0 ? inventory.Inventory.GetItem(arrowSlot) : null, launch);
+        PowerEnchantment.OnShootBow(ref enchantments);
+        PunchEnchantment.OnShootBow(ref enchantments);
+        FlameEnchantment.OnShootBow(ref enchantments);
+        InfinityEnchantment.OnShootBow(ref enchantments);
 
         player.Dimension.LaunchProjectile(
             "minecraft:arrow",
@@ -445,16 +445,11 @@ internal sealed class InventoryTransactionHandler {
                 Z = player.Position.Z + direction.Z * 0.16f
             },
             new Vec3 { X = direction.X * velocity, Y = direction.Y * velocity, Z = direction.Z * velocity },
-            new ProjectileLaunchOptions {
-                Damage = damage,
-                Knockback = bow.GetEnchantmentLevel(EnchantmentPalette.Punch),
-                FireTicks = bow.GetEnchantmentLevel(EnchantmentPalette.Flame) > 0 ? 100 : 0,
-                Critical = charge >= 1
-            }
+            launch
         );
-        if (!creative && !(infinity && arrowSlot >= 0))
+        if (!creative && enchantments.ConsumeArrow)
             inventory.Inventory.GetItem(arrowSlot)?.DecrementStack();
-        if (!creative) bow.DamageDurability(durabilityDamage);
+        if (!creative) bow.DamageDurability(durabilityDamage, DurabilityCause.ShootBow);
 
         player.Dimension.Broadcast(new LevelSoundEventPacket {
             SoundEvent = "bow.shoot",
@@ -558,15 +553,13 @@ internal sealed class InventoryTransactionHandler {
         InventoryAction action = actions[0];
         ItemStack? item = inventory.Inventory.GetItem(transaction.Slot);
         ItemStack? equipped = armor.Armor.GetItem(armorSlot);
-        NetworkItemStackDescriptor empty = new();
-        NetworkItemStackDescriptor replaced = equipped?.ToNetworkStackDescriptor() ?? empty;
         bool valid = action.Source.Type == InventorySourceType.ContainerInventory &&
             action.Source.ContainerId == (sbyte)inventory.Inventory.ContainerId &&
             action.Slot == (uint)transaction.Slot && item?.Type.ArmorSlot == (ArmorSlot)armorSlot &&
             inventory.MatchesItem(transaction.Slot, transaction.Item, out ItemStack? usedItem) &&
             ReferenceEquals(item, usedItem) &&
-            MatchesStack(action.FromItem, item.ToNetworkStackDescriptor()) &&
-            MatchesStack(action.ToItem, replaced) &&
+            MatchesArmorStack(action.FromItem, item) &&
+            (MatchesArmorStack(action.ToItem, null) || MatchesArmorStack(action.ToItem, equipped)) &&
             transaction.Item.Id == item.Type.NetworkId && transaction.Item.StackSize == item.StackSize;
 
         if (!valid || !armor.Equip(inventory, transaction.Slot)) return Reject();
@@ -641,13 +634,11 @@ internal sealed class InventoryTransactionHandler {
             int armorSlot = (int)armorAction!.Slot;
             ItemStack? item = inventory.Inventory.GetItem(inventorySlot);
             ItemStack? equipped = armor!.Armor.GetItem(armorSlot);
-            NetworkItemStackDescriptor empty = new();
-
             valid = item?.Type.ArmorSlot == (ArmorSlot)armorSlot &&
-                MatchesStack(inventoryAction.FromItem, item?.ToNetworkStackDescriptor() ?? empty) &&
-                MatchesStack(inventoryAction.ToItem, equipped?.ToNetworkStackDescriptor() ?? empty) &&
-                MatchesStack(armorAction.FromItem, equipped?.ToNetworkStackDescriptor() ?? empty) &&
-                MatchesStack(armorAction.ToItem, item?.ToNetworkStackDescriptor() ?? empty);
+                MatchesArmorStack(inventoryAction.FromItem, item) &&
+                MatchesArmorStack(inventoryAction.ToItem, equipped) &&
+                MatchesArmorStack(armorAction.FromItem, equipped) &&
+                MatchesArmorStack(armorAction.ToItem, item);
 
             if (valid) valid = armor.Equip(inventory, inventorySlot);
         }
@@ -660,10 +651,10 @@ internal sealed class InventoryTransactionHandler {
         return true;
     }
 
-    private static bool MatchesStack(NetworkItemStackDescriptor actual, NetworkItemStackDescriptor expected) =>
-        actual.Id == expected.Id && actual.StackSize == expected.StackSize &&
-        actual.AuxValue == expected.AuxValue && actual.BlockRuntimeId == expected.BlockRuntimeId &&
-        actual.UserData == expected.UserData;
+    private static bool MatchesArmorStack(NetworkItemStackDescriptor descriptor, ItemStack? item) =>
+        item is null
+            ? descriptor.Id == 0 && descriptor.StackSize == 0
+            : descriptor.Id == item.Type.NetworkId && descriptor.StackSize == item.StackSize && descriptor.AuxValue == item.Metadata;
 
     private static void DropWorldItem(Player player, PlayerInventoryTrait inventory, InventoryAction[] actions, int legacyRequestId) {
         InventoryAction? worldAction = null;

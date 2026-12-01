@@ -7,6 +7,7 @@ using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Items.Enchantments;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.LootTables;
 using BasaltBE.Basalt.Worlds.Types;
 using BasaltBE.Basalt.Entities.Types;
@@ -148,12 +149,9 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         if (Entity.Dead || Entity.Flags.Get(ActorFlag.FireImmune) ||
             Entity is Player player && player.Abilities.Get(PlayerAbility.Invulnerable))
             return false;
-        int protection = 0;
-        if (Entity.GetTrait<EntityArmorTrait>() is { } armor) {
-            for (int slot = 0; slot < armor.Armor.ContainerSize; slot++)
-                protection = Math.Max(protection, armor.Armor.GetItem(slot)?.GetEnchantmentLevel(EnchantmentPalette.FireProtection) ?? 0);
-        }
-        ticks = (int)(Math.Min(ticks, short.MaxValue) * Math.Max(0, 1 - protection * 0.15));
+        ticks = Math.Min(ticks, short.MaxValue);
+        if (Entity.GetTrait<EntityArmorTrait>() is { } armor)
+            ticks = FireProtectionEnchantment.OnIgnite(armor.Armor, ticks);
         if (ticks <= fireTicks) return false;
         fireTicks = ticks;
         fireSource = source is not null && ReferenceEquals(source.SpawnedDimension, Entity.SpawnedDimension) ? source.RuntimeId : null;
@@ -180,17 +178,29 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         if (breathing) {
             airSupply = Math.Min(maximumAirSupply, airSupply + airRecovery);
             drowningTicks = 0;
-        } else if (airSupply > 0) {
-            airSupply--;
-        } else if (++drowningTicks >= drowningInterval) {
-            drowningTicks = 0;
-            ApplyDamage(2, EntityDamageCause.Drowning);
+        } else if (!contact.HeadInWater ||
+            Entity.GetTrait<EntityArmorTrait>()?.Armor.GetItem((int)ArmorSlot.Head) is not { } helmet ||
+            RespirationEnchantment.OnAirLoss(helmet)) {
+            if (airSupply > 0) airSupply--;
+            else if (++drowningTicks >= drowningInterval) {
+                drowningTicks = 0;
+                ApplyDamage(2, EntityDamageCause.Drowning);
+            }
         }
         if (sentAirSupply < 0 || airSupply != sentAirSupply &&
             (airSupply == 0 || airSupply == maximumAirSupply || Entity.SimulationAge % 10 == 0)) {
             sentAirSupply = airSupply;
             Entity.Flags.SetAirSupply((short)airSupply, (short)maximumAirSupply);
         }
+        if (Entity.Dead) return;
+
+        if (!invulnerable && Entity.SimulationAge % 10 == 0 && !Entity.Flags.Get(ActorFlag.Sneaking) &&
+            Entity.GetTrait<EntityMovementTrait>() is { } movement &&
+            (Entity is Player ? movement.VerticalCollision && movement.Motion.Y <= 0 : movement.Grounded) &&
+            dimension.GetLoadedPermutation(
+                (int)MathF.Floor(Entity.Position.X), (int)MathF.Floor(Entity.Position.Y - 0.001f), (int)MathF.Floor(Entity.Position.Z)
+            ) is { Identifier: "minecraft:magma" })
+            ApplyDamage(1, EntityDamageCause.Magma);
         if (Entity.Dead) return;
 
         if (Entity.Flags.Get(ActorFlag.FireImmune) || invulnerable) {
@@ -300,11 +310,15 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             cause != EntityDamageCause.Void)
             return false;
 
-        if (cause is EntityDamageCause.Fire or EntityDamageCause.FireTick or EntityDamageCause.Lava &&
+        if (cause is EntityDamageCause.Fire or EntityDamageCause.FireTick or EntityDamageCause.Lava or EntityDamageCause.Magma &&
             Entity.Flags.Get(ActorFlag.FireImmune))
             return false;
+        if (cause == EntityDamageCause.Magma &&
+            Entity.GetTrait<EntityArmorTrait>()?.Armor.GetItem((int)ArmorSlot.Feet) is { } boots &&
+            FrostWalkerEnchantment.PreventsMagmaDamage(boots))
+            return false;
 
-        bool entityHit = cause == EntityDamageCause.Entity;
+        bool entityHit = cause is EntityDamageCause.Entity or EntityDamageCause.Projectile;
         ulong currentTick = Entity.SimulationAge;
         bool inAttackCooldown = entityHit && lastAttackTick is ulong previousTick &&
             currentTick >= previousTick && currentTick - previousTick < AttackCooldownTicks;
@@ -342,6 +356,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 : cause switch {
             EntityDamageCause.FireTick => "fire_tick",
             EntityDamageCause.Entity => "entity_attack",
+            EntityDamageCause.Projectile => "projectile",
             _ => cause.ToString().ToLowerInvariant()
         };
         if (Entity is Player) Entity.GetTrait<PlayerHungerTrait>()?.AddExhaustion(damage * 0.1f);
@@ -354,7 +369,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             dimension.Broadcast(new ActorEventPacket {
                 TargetRuntimeId = Entity.RuntimeId,
                 Event = ActorEvent.Hurt,
-                Data = (int)(cause == EntityDamageCause.Entity
+                Data = (int)(entityHit
                     ? ActorDamageCause.EntityAttack
                     : ActorDamageCause.None)
             }, Entity);
@@ -364,7 +379,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 ActorIdentifier = Entity.Type?.Identifier ?? string.Empty,
                 ActorUniqueId = unchecked((long)Entity.RuntimeId)
             }, Entity);
-            if (cause == EntityDamageCause.Entity && source is not null) {
+            if (entityHit && source is not null) {
                 dimension.Broadcast(new LevelSoundEventPacket {
                     SoundEvent = "attack",
                     Position = source.Position,
@@ -402,7 +417,8 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                         foreach (Container container in containers) {
                             for (int slot = 0; slot < container.ContainerSize; slot++) {
                                 if (container.GetItem(slot) is { } item &&
-                                    container.TakeItem(slot, item.StackSize) is { } dropped)
+                                    container.TakeItem(slot, item.StackSize) is { } dropped &&
+                                    !VanishingEnchantment.PreventsDeathDrop(dropped))
                                     new ItemEntity(dropped, player).Spawn(playerDimension);
                             }
                         }
@@ -428,7 +444,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                     killer.GetTrait<PlayerInventoryTrait>() is { } killerInventory
                     ? killerInventory.Inventory.GetItem(killerInventory.SelectedSlot)
                     : null;
-                int lootingLevel = Math.Clamp(killerItem?.GetEnchantmentLevel(EnchantmentPalette.Looting) ?? 0, 0, 3);
+                int lootingLevel = LootingEnchantment.OnKill(killerItem);
                 int fireAspectLevel = Burning
                     ? Math.Clamp(Math.Max(1, killerItem?.GetEnchantmentLevel(EnchantmentPalette.FireAspect) ?? 0), 1, 2)
                     : 0;

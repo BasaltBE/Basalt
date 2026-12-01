@@ -7,7 +7,8 @@ using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items;
-using BasaltBE.Basalt.Items.Enchantments;
+using BasaltBE.Basalt.Items.Enchantments.Types;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.LootTables;
 using BasaltBE.Basalt.Warmup;
@@ -215,6 +216,10 @@ internal sealed class PlayerAuthInputHandler {
         player.HeadRotation = headYaw;
         player.SetFlag(ActorFlag.Moving, moved);
 
+        if (inputs[(int)PlayerAuthInputData.MissedSwing] &&
+            playerInventory?.Inventory.GetItem(playerInventory.SelectedSlot) is { } swungItem)
+            LungeEnchantment.OnJab(player, swungItem);
+
         float broadcastX = player.Position.X - movement.BroadcastPosition.X;
         float broadcastY = player.Position.Y - movement.BroadcastPosition.Y;
         float broadcastZ = player.Position.Z - movement.BroadcastPosition.Z;
@@ -349,11 +354,18 @@ internal sealed class PlayerAuthInputHandler {
         float miningSpeed = effectiveTool
             ? tool!.Type.MiningSpeed
             : 1;
-        if (miningSpeed > 1 && tool is not null) {
-            int efficiency = tool.GetEnchantmentLevel(EnchantmentPalette.Efficiency);
-            miningSpeed += efficiency * efficiency + 1;
+        EnchantMiningContext mining = new(miningSpeed);
+        if (tool is not null) EfficiencyEnchantment.OnMineBlock(tool, ref mining);
+        if (player.GetFluidContact().HeadInWater) {
+            if (player.GetTrait<EntityArmorTrait>()?.Armor.GetItem((int)ArmorSlot.Head) is { } helmet)
+                AquaAffinityEnchantment.OnMineBlock(helmet, ref mining);
+            mining.Speed *= mining.SubmergedMultiplier;
         }
-        uint duration = BreakDurationTicks(type.Hardness, miningSpeed, canHarvest);
+        if (player.GetTrait<EntityMovementTrait>() is { } movement &&
+            (!movement.VerticalCollision || movement.Motion.Y > 0))
+            mining.Speed *= 0.2f;
+
+        uint duration = BreakDurationTicks(type.Hardness, mining.Speed, canHarvest);
         if (duration == 0) return;
 
         player.BreakingBlock = new BlockPos { X = position.X, Y = position.Y, Z = position.Z };
@@ -443,7 +455,7 @@ internal sealed class PlayerAuthInputHandler {
             player.Network.Server.Events.Emit(itemUse);
             durabilityDamage = itemUse.DurabilityDamage;
             if (itemUse.IsCanceled()) {
-                tool?.DamageDurability(durabilityDamage);
+                tool?.DamageDurability(durabilityDamage, DurabilityCause.BreakBlock);
                 SendBlockUpdate(player, position.X, position.Y, position.Z);
                 return false;
             }
@@ -520,13 +532,19 @@ internal sealed class PlayerAuthInputHandler {
 
         player.Dimension.UpdateNeighbors(x, y, z);
 
+        EnchantBlockBreakContext enchantments = default;
+        if (dropItems && !upperDoor && tool is not null) {
+            enchantments = new(tool);
+            FortuneEnchantment.OnBreakBlock(ref enchantments);
+            SilkTouchEnchantment.OnBreakBlock(ref enchantments);
+        }
+
         if (actorDrop is not null) {
             ItemEntity item = new(actorDrop, player, x, y, z);
             item.Spawn(player.Dimension);
         } else if (dropItems && !upperDoor) {
-            int fortune = tool?.GetEnchantmentLevel(EnchantmentPalette.Fortune) ?? 0;
-            bool silkTouch = tool?.GetEnchantmentLevel(EnchantmentPalette.SilkTouch) > 0;
-            ReadOnlySpan<BlockDrop> drops = player.Network.Server.LootTables.Get(block, tool, fortune, silkTouch);
+            ReadOnlySpan<BlockDrop> drops = player.Network.Server.LootTables.Get(
+                block, tool, enchantments.FortuneLevel, enchantments.SilkTouch);
             foreach (BlockDrop drop in drops) {
                 ItemType? itemType = ItemPalette.Find(drop.Identifier);
                 if (itemType is null || itemType.NetworkId == 0 || itemType.MaxAmount is <= 0 or > ushort.MaxValue) continue;
@@ -543,7 +561,7 @@ internal sealed class PlayerAuthInputHandler {
             }
         }
 
-        if (dropItems && !upperDoor && (tool?.GetEnchantmentLevel(EnchantmentPalette.SilkTouch) ?? 0) == 0 &&
+        if (dropItems && !upperDoor && !enchantments.SilkTouch &&
             player.Network.Server.LootTables.CanHarvest(block.Identifier, tool)) {
             int experience = player.Network.Server.ExperienceDrops.GetBlockExperience(block.Identifier);
             player.Network.Server.ExperienceDrops.Drop(
@@ -553,7 +571,7 @@ internal sealed class PlayerAuthInputHandler {
             );
         }
 
-        tool?.DamageDurability(durabilityDamage);
+        tool?.DamageDurability(durabilityDamage, DurabilityCause.BreakBlock);
         return true;
     }
 

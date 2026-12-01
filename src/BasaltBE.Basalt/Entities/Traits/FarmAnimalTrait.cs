@@ -74,7 +74,7 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
         if (animal == "minecraft:sheep" && item.Type.Identifier == "minecraft:shears" &&
             !Entity.Flags.Get(ActorFlag.Baby) && !Entity.Flags.Get(ActorFlag.Sheared)) {
             Entity.SetFlag(ActorFlag.Sheared, true);
-            if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DamageDurability(1);
+            if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DamageDurability(1, DurabilityCause.ShearEntity);
             dimension.Broadcast(new LevelSoundEventPacket {
                 SoundEvent = "mob.sheep.shear",
                 Position = new Vec3 { X = Entity.Position.X, Y = Entity.Position.Y, Z = Entity.Position.Z },

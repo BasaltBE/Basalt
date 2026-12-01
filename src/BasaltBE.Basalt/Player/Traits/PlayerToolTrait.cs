@@ -46,7 +46,7 @@ public sealed class PlayerToolTrait(Entity entity) : EntityTrait(entity) {
             player.Network.Server.Events.Emit(itemUse);
             durabilityDamage = itemUse.DurabilityDamage;
             if (itemUse.IsCanceled()) {
-                if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DamageDurability(durabilityDamage);
+                if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DamageDurability(durabilityDamage, DurabilityCause.ModifyBlock);
                 return;
             }
         }
@@ -63,7 +63,7 @@ public sealed class PlayerToolTrait(Entity entity) : EntityTrait(entity) {
             ActorUniqueId = -1
         });
         player.Dimension.UpdateNeighbors(position.X, position.Y, position.Z);
-        if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DamageDurability(durabilityDamage);
+        if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DamageDurability(durabilityDamage, DurabilityCause.ModifyBlock);
     }
 
 }

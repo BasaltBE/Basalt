@@ -124,7 +124,7 @@ public class DispenserBlockActor : BlockActor {
 
             if (TntTrait.Prime(Dimension, targetX, targetY, targetZ)) {
                 if (stored.Type.Identifier == "minecraft:fire_charge") Container.TakeItem(slot);
-                else stored.DamageDurability();
+                else stored.DamageDurability(1, DurabilityCause.Ignite);
                 return true;
             }
         }

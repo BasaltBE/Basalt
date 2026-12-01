@@ -2,6 +2,7 @@ using BasaltBE.Basalt.Blocks.Traits.Types;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Protocol.Enums;
@@ -22,7 +23,7 @@ public sealed class TntTrait : BlockTrait {
 
         if (player.GameType != GameType.Creative) {
             if (item.Type.Identifier == "minecraft:fire_charge") inventory.Inventory.TakeItem(inventory.SelectedSlot);
-            else item.DamageDurability();
+            else item.DamageDurability(1, DurabilityCause.Ignite);
         }
 
         return true;

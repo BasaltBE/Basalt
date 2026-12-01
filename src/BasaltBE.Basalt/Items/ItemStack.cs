@@ -1,6 +1,8 @@
 using Basalt.Binary;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Enchantments;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
+using BasaltBE.Basalt.Items.Enchantments.Types;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Nbt.Enums;
 using BasaltBE.Nbt.Types;
@@ -78,37 +80,24 @@ public sealed class ItemStack {
         RefreshNetId();
     }
 
-    public bool DamageDurability(int amount = 1) {
+    public bool DamageDurability(int amount = 1) => DamageDurability(amount, DurabilityCause.Unspecified);
+
+    internal bool DamageDurability(int amount, DurabilityCause cause) {
         if (amount <= 0 || Type.MaxDurability <= 0 || stackSize == 0) return false;
 
-        int minimumChance = Type.DurabilityDamageChanceMinimum;
-        int maximumChance = Type.DurabilityDamageChanceMaximum;
-        int unbreaking = GetEnchantmentLevel(EnchantmentPalette.Unbreaking);
-        if (unbreaking == 0) {
-            int chance = minimumChance == maximumChance
-                ? minimumChance
-                : Random.Shared.Next(minimumChance, maximumChance + 1);
-            if (chance < 100 && Random.Shared.Next(100) >= chance) return false;
-        }
-
+        EnchantDurabilityContext context = new(this, amount);
+        int applied = cause switch {
+            DurabilityCause.AttackEntity => UnbreakingEnchantment.OnAttackEntity(context),
+            DurabilityCause.BreakBlock => UnbreakingEnchantment.OnBreakBlock(context),
+            DurabilityCause.Hurt => UnbreakingEnchantment.OnHurt(context),
+            DurabilityCause.ShootBow => UnbreakingEnchantment.OnShootBow(context),
+            DurabilityCause.ShearEntity => UnbreakingEnchantment.OnShearEntity(context),
+            DurabilityCause.Ignite => UnbreakingEnchantment.OnIgnite(context),
+            DurabilityCause.ModifyBlock => UnbreakingEnchantment.OnModifyBlock(context),
+            DurabilityCause.SoulSpeed => UnbreakingEnchantment.OnSoulSpeed(context),
+            _ => UnbreakingEnchantment.RollWear(context, false)
+        };
         int damage = Damage;
-        int applied = 0;
-        for (int i = 0; i < amount; i++) {
-            if (unbreaking > 0) {
-                int chance = minimumChance == maximumChance
-                    ? minimumChance
-                    : Random.Shared.Next(minimumChance, maximumChance + 1);
-                if (chance < 100 && Random.Shared.Next(100) >= chance) continue;
-
-                bool wears = Type.ArmorSlot is not null
-                    ? Random.Shared.Next(100) < 60 || Random.Shared.Next(unbreaking + 1) == 0
-                    : Random.Shared.Next(unbreaking + 1) == 0;
-                if (!wears) continue;
-            }
-
-            applied++;
-        }
-
         if (applied == 0) return false;
         if (applied >= Type.MaxDurability - damage) {
             SetStackSize(0);

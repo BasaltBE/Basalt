@@ -23,6 +23,7 @@ public sealed class PlayerInventoryTrait : EntityTrait {
     )> transactions = new(64);
     internal ulong BowStartTick;
     internal int BowSlot = -1;
+    internal ulong NextLungeTick;
 
     internal void StartBow(int slot) {
         BowStartTick = Entity.SimulationAge;

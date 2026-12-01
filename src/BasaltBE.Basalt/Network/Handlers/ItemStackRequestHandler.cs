@@ -6,6 +6,7 @@ using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Events.Containers;
 using BasaltBE.Basalt.Events.Types;
 using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Warmup;
@@ -224,8 +225,16 @@ internal sealed class ItemStackRequestHandler {
 
             EntityArmorTrait? armor = inventoryTrait?.Entity.GetTrait<EntityArmorTrait>();
             foreach (SlotKey key in state.ChangedSlots) {
-                if (!ReferenceEquals(key.Container, armor?.Armor) || state.Staged[key] is not { } item) continue;
-                if (item.Type.ArmorSlot != (ArmorSlot)key.Slot) {
+                if (!ReferenceEquals(key.Container, armor?.Armor)) continue;
+
+                ItemStack? item = state.Staged[key];
+                if (inventoryTrait?.Entity is Player armorPlayer && key.Container.GetItem(key.Slot) is { } equipped &&
+                    !ReferenceEquals(equipped, item) && BindingEnchantment.PreventsUnequip(armorPlayer, equipped)) {
+                    failureReason = "equipped item has Curse of Binding";
+                    return ErrorResponse(request.ClientRequestId);
+                }
+
+                if (item is not null && item.Type.ArmorSlot != (ArmorSlot)key.Slot) {
                     failureReason = "item does not fit armor slot";
                     return ErrorResponse(request.ClientRequestId);
                 }

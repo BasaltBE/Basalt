@@ -106,6 +106,7 @@ internal static class Program {
             BlockPalette.RegisterTrait<BambooTrait>();
             BlockPalette.RegisterTrait<RedstoneWireTrait>();
             BlockPalette.RegisterTrait<FluidTrait>();
+            BlockPalette.RegisterTrait<FrostedIceTrait>();
             BlockPalette.RegisterTrait<RedstoneTorchTrait>();
             BlockPalette.RegisterTrait<RedstoneDeviceTrait>();
             BlockPalette.RegisterTrait<ObserverTrait>();

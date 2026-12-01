@@ -7,6 +7,7 @@ using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.LootTables;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
@@ -304,6 +305,10 @@ public sealed partial class Dimension {
 
                     entity.GetTrait<EntityHealthTrait>()?.ApplyDamage((impact * impact + impact) * 0.5f * 7 * power + 1, EntityDamageCause.Explosion, tnt);
                     if (entity.GetTrait<EntityMovementTrait>() is not { } movement) continue;
+
+                    if (entity.GetTrait<EntityArmorTrait>() is { } armor)
+                        impact = BlastProtectionEnchantment.OnExplosionKnockback(armor.Armor, impact);
+                    if (impact <= 0) continue;
 
                     float inverseDistance = 1 / distance;
                     SetActorMotionPacket motion = new() {
