@@ -39,6 +39,9 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     private bool inGround;
     private bool critical;
     internal bool Pickup = true;
+    internal int Piercing;
+    private int piercedCount;
+    private HashSet<ulong>? piercedEntities;
     private float damage = 2;
     private float knockback;
     private int ignitionTicks;
@@ -73,6 +76,9 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         critical = tag.Get<ByteTag>("IsCritical") is { Value: not 0 };
         Pickup = tag.Get<ByteTag>("pickup") is not { Value: 0 };
 
+        Piercing = tag.Get<ByteTag>("PiercingLevel")?.Value ?? 0;
+        piercedCount = Math.Min(Piercing, tag.Get<ByteTag>("PiercedCount")?.Value ?? 0);
+
         float savedDamage = tag.Get<FloatTag>("damage")?.Value ?? 2;
         damage = float.IsFinite(savedDamage) ? Math.Clamp(savedDamage, 0, 1000) : 2;
 
@@ -89,6 +95,8 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         tag.Add("inGround", new ByteTag { Value = inGround ? (byte)1 : (byte)0 });
         tag.Add("IsCritical", new ByteTag { Value = critical ? (byte)1 : (byte)0 });
         tag.Add("pickup", new ByteTag { Value = Pickup ? (byte)1 : (byte)0 });
+        if (Piercing > 0) tag.Add("PiercingLevel", new ByteTag { Value = (byte)Piercing });
+        if (piercedCount > 0) tag.Add("PiercedCount", new ByteTag { Value = (byte)piercedCount });
         tag.Add("damage", new FloatTag { Value = damage });
 
         if (knockback > 0) tag.Add("Punch", new ByteTag { Value = (byte)Math.Min(knockback, byte.MaxValue) });
@@ -172,14 +180,12 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         Vector3 start = new(Entity.Position.X, Entity.Position.Y + Entity.CollisionHeight * 0.5f, Entity.Position.Z);
         Vector3 end = start + velocity;
         float? blockTime = FindBlockHit(dimension, start, end);
-        Entity? target = FindEntityHit(dimension, start, end, blockTime, out float entityTime);
-        if (target is not null) {
+        while (FindEntityHit(dimension, start, end, blockTime, out float entityTime) is { } target) {
             Entity.Position.X = start.X + velocity.X * entityTime;
             Entity.Position.Y = start.Y + velocity.Y * entityTime - Entity.CollisionHeight * 0.5f;
             Entity.Position.Z = start.Z + velocity.Z * entityTime;
             Entity.OnMove();
-            HitEntity(dimension, target, velocity);
-            return;
+            if (!HitEntity(dimension, target, velocity)) return;
         }
 
         if (blockTime is { } hitTime) {
@@ -191,9 +197,9 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             return;
         }
 
-        Entity.Position.X += velocity.X;
-        Entity.Position.Y += velocity.Y;
-        Entity.Position.Z += velocity.Z;
+        Entity.Position.X = end.X;
+        Entity.Position.Y = end.Y - Entity.CollisionHeight * 0.5f;
+        Entity.Position.Z = end.Z;
         FaceMotion(velocity);
         Entity.OnMove();
 
@@ -302,6 +308,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
                 foreach (Entity other in dimension.EntityIndex.GetCellEntities(x, z)) {
                     if (ReferenceEquals(other, Entity) ||
                         ReferenceEquals(other, owner) && ownerGraceTicks > 0 ||
+                        piercedEntities?.Contains(other.RuntimeId) == true ||
                         other.Dead || other.Type is null || other is ItemEntity ||
                         other.GetTrait<ProjectileTrait>() is not null ||
                         other is Player player && (!player.Spawned || player.Disposed))
@@ -333,7 +340,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         return closest;
     }
 
-    private void HitEntity(Dimension dimension, Entity target, Vector3 velocity) {
+    private bool HitEntity(Dimension dimension, Entity target, Vector3 velocity) {
         if (Entity.Type?.Identifier == "minecraft:ender_pearl") {
             TeleportOwner(dimension);
         } else if (Entity.Type?.Identifier == "minecraft:wind_charge_projectile") {
@@ -342,17 +349,24 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             int arrowDamage = (int)MathF.Ceiling(velocity.Length() * damage);
             if (critical) arrowDamage += Random.Shared.Next(arrowDamage / 2 + 2);
             Entity source = owner?.SpawnedDimension == dimension ? owner : Entity;
-            if (target.GetTrait<EntityHealthTrait>()?.ApplyDamage(
-                arrowDamage, EntityDamageCause.Projectile, source, ignitionTicks, velocity
-            ) == true)
-                PunchEnchantment.OnArrowHit(dimension, target, velocity, knockback);
+            bool damaged = target.GetTrait<EntityHealthTrait>()?.ApplyDamage(
+                arrowDamage, EntityDamageCause.Projectile, source, ignitionTicks, velocity, bypassShield: Piercing > 0
+            ) == true;
+            if (damaged) PunchEnchantment.OnArrowHit(dimension, target, velocity, knockback);
             ProjectileSound(dimension, "projectile.hit");
+            if (damaged && piercedCount < Piercing) {
+                piercedCount++;
+                (piercedEntities ??= []).Add(target.RuntimeId);
+                return true;
+            }
+
             Remove();
         } else {
             ProjectileSound(dimension, "projectile.hit");
             if (Entity.Type?.Identifier == "minecraft:egg") Hatch(dimension);
             Remove();
         }
+        return false;
     }
 
     private void HitBlock(Dimension dimension) {
@@ -519,8 +533,10 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         float y = velocity.Y / scale;
         float z = velocity.Z / scale;
         float horizontal = MathF.Sqrt(x * x + z * z);
-        Entity.Rotation.X = -MathF.Atan2(y, horizontal) * (180 / MathF.PI);
-        Entity.Rotation.Y = MathF.Atan2(-x, z) * (180 / MathF.PI);
+
+        float rotationScale = Entity.Type?.Identifier == "minecraft:arrow" ? 180 / MathF.PI : -180 / MathF.PI;
+        Entity.Rotation.X = MathF.Atan2(y, horizontal) * rotationScale;
+        Entity.Rotation.Y = MathF.Atan2(x, z) * rotationScale;
         Entity.HeadRotation = Entity.Rotation.Y;
     }
 

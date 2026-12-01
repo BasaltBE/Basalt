@@ -37,18 +37,12 @@ internal static class EnchantmentPalette {
     public static readonly LungeEnchantment Lunge = new();
     public static readonly LureEnchantment Lure = new();
     public static readonly MendingEnchantment Mending = new();
-    public static readonly Enchantment Multishot = new(
-        "minecraft:multishot", 1, IsCrossbow, (short)EnchantType.Multishot, 4, "minecraft:piercing"
-    );
-    public static readonly Enchantment Piercing = new(
-        "minecraft:piercing", 4, IsCrossbow, (short)EnchantType.Piercing, 1, "minecraft:multishot"
-    );
+    public static readonly MultishotEnchantment Multishot = new();
+    public static readonly PiercingEnchantment Piercing = new();
     public static readonly ProjectileProtectionEnchantment ProjectileProtection = new();
     public static readonly PowerEnchantment Power = new();
     public static readonly PunchEnchantment Punch = new();
-    public static readonly Enchantment QuickCharge = new(
-        "minecraft:quick_charge", 3, IsCrossbow, (short)EnchantType.QuickCharge, 2
-    );
+    public static readonly QuickChargeEnchantment QuickCharge = new();
     public static readonly RespirationEnchantment Respiration = new();
     public static readonly Enchantment Riptide = new(
         "minecraft:riptide", 3, IsTrident, (short)EnchantType.Riptide, 4,
@@ -94,7 +88,7 @@ internal static class EnchantmentPalette {
     internal static bool IsMeleeWeapon(ItemType item) => IsSword(item) || item.Identifier.EndsWith("_axe", StringComparison.Ordinal);
     private static bool IsMace(ItemType item) => item.Identifier == "minecraft:mace";
     internal static bool IsBow(ItemType item) => item.Identifier == "minecraft:bow";
-    private static bool IsCrossbow(ItemType item) => item.Identifier == "minecraft:crossbow";
+    internal static bool IsCrossbow(ItemType item) => item.Identifier == "minecraft:crossbow";
     internal static bool IsFishingRod(ItemType item) => item.Identifier == "minecraft:fishing_rod";
     internal static bool IsTrident(ItemType item) => item.Identifier == "minecraft:trident";
     internal static bool IsSpear(ItemType item) => Array.IndexOf(item.Tags, "minecraft:is_spear") >= 0;

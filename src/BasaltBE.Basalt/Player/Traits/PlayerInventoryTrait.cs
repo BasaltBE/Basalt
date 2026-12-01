@@ -1,6 +1,7 @@
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Enums;
+using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
@@ -15,7 +16,7 @@ using BasaltBE.Protocol.Types;
 namespace BasaltBE.Basalt.Entities.Traits;
 
 [EntityTraitAppliesTo(Identifiers = ["minecraft:player"])]
-public sealed class PlayerInventoryTrait : EntityTrait {
+public sealed partial class PlayerInventoryTrait : EntityTrait {
     private readonly Dictionary<(Container Container, int Slot), SlotPrediction> slotPredictions = [];
     private readonly Queue<(
         InventoryTransactionData Transaction,
@@ -23,20 +24,32 @@ public sealed class PlayerInventoryTrait : EntityTrait {
         LegacySetSlot[]? LegacySetItemSlots
     )> transactions = new(64);
     internal ulong BowStartTick;
-    internal int BowSlot = -1;
+    internal ItemStack? ChargingBow;
     internal ulong NextLungeTick;
     internal FishingHookTrait? FishingHook;
     internal ulong NextFishingUseTick;
 
-    internal void StartBow(int slot) {
+    internal void StartBow(Player player, ItemStack bow) {
+        if (ChargingBow is not null || player.Dead ||
+            player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative) ||
+            !player.Abilities.Get(PlayerAbility.InstantBuild) && Offhand.GetItem(Arrow) is null && Inventory.GetItem(Arrow) is null)
+            return;
+
+        if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+            PlayerItemUseEvent use = new(player, bow, PlayerItemUseAction.Use, 0);
+            player.Network.Server.Events.Emit(use);
+            if (use.IsCanceled() || player.Dead || player.Disposed || !ReferenceEquals(Inventory.GetItem(SelectedSlot), bow))
+                return;
+        }
+
         BowStartTick = Entity.SimulationAge;
-        BowSlot = slot;
+        ChargingBow = bow;
         Entity.SetFlag(ActorFlag.UsingItem, true);
     }
 
     internal void StopBow() {
         BowStartTick = 0;
-        BowSlot = -1;
+        ChargingBow = null;
         Entity.SetFlag(ActorFlag.UsingItem, false);
     }
 
@@ -89,6 +102,16 @@ public sealed class PlayerInventoryTrait : EntityTrait {
                 return;
             }
         }
+        if (ChargingBow is { } bow && (player.Dead || !ReferenceEquals(Inventory.GetItem(SelectedSlot), bow)))
+            StopBow();
+
+        if (chargingCrossbow is { } crossbow) {
+            if (player.Dead || !ReferenceEquals(Inventory.GetItem(SelectedSlot), crossbow))
+                StopCrossbow();
+            else if (player.SimulationAge >= crossbowReadyTick)
+                LoadCrossbow(player, crossbow);
+        }
+
         UpdateShield();
         int? currentOffhandNetId = Offhand.GetItem(0)?.NetId;
         if (offhandNetId != currentOffhandNetId) {
@@ -152,6 +175,7 @@ public sealed class PlayerInventoryTrait : EntityTrait {
         lock (transactions) transactions.Clear();
 
         StopBow();
+        StopCrossbow();
         FishingHook?.Entity.Despawn();
         FishingHook = null;
         NextFishingUseTick = 0;

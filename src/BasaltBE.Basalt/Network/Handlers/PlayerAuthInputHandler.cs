@@ -112,15 +112,13 @@ internal sealed class PlayerAuthInputHandler {
 
         if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
             playerInventory is { } bowInventory &&
-            bowInventory.Inventory.GetItem(bowInventory.SelectedSlot) is { Type.Identifier: "minecraft:bow" } bow) {
-            bool drawCanceled = false;
-            if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
-                PlayerItemUseEvent itemUse = new(player, bow, PlayerItemUseAction.Use, 0);
-                player.Network.Server.Events.Emit(itemUse);
-                drawCanceled = itemUse.IsCanceled();
-            }
-            if (!drawCanceled) bowInventory.StartBow(bowInventory.SelectedSlot);
-        }
+            bowInventory.Inventory.GetItem(bowInventory.SelectedSlot) is { Type.Identifier: "minecraft:bow" } bow)
+            bowInventory.StartBow(player, bow);
+
+        if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
+            playerInventory is { } crossbowInventory &&
+            crossbowInventory.Inventory.GetItem(crossbowInventory.SelectedSlot) is { Type.Identifier: "minecraft:crossbow" } crossbow)
+            crossbowInventory.StartCrossbow(player, crossbow);
 
         if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
             packet.ItemUseTransaction is null &&
@@ -292,6 +290,11 @@ internal sealed class PlayerAuthInputHandler {
 
     private static void HandleBlockAction(Player player, PlayerBlockActionData action, ulong tick, ref bool blockDestroyed) {
         switch (action.PlayerActionType) {
+            case PlayerActionType.StartUsingItem:
+                if (player.GetTrait<PlayerInventoryTrait>() is { } inventory &&
+                    inventory.Inventory.GetItem(inventory.SelectedSlot) is { Type.Identifier: "minecraft:crossbow" } crossbow)
+                    inventory.StartCrossbow(player, crossbow);
+                break;
             case PlayerActionType.StartDestroyBlock:
             case PlayerActionType.CrackBlock:
                 StartBlockBreak(player, action.Position, tick);

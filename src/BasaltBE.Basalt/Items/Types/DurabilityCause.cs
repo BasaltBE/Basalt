@@ -11,5 +11,6 @@ internal enum DurabilityCause {
     ModifyBlock,
     SoulSpeed,
     BlockWithShield,
-    ReelIn
+    ReelIn,
+    ShootCrossbow
 }

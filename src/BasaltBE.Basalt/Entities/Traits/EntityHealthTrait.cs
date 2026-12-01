@@ -296,7 +296,8 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         int ignitionTicks,
         Vector3? projectileMotion,
         int extraKnockback = 0,
-        int breachLevel = 0
+        int breachLevel = 0,
+        bool bypassShield = false
     ) {
         Entity.SpawnedDimension?.World?.CheckOwnership();
         ArgumentOutOfRangeException.ThrowIfNegative(ignitionTicks);
@@ -319,7 +320,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             return false;
 
         bool entityHit = cause is EntityDamageCause.Entity or EntityDamageCause.Projectile;
-        if (entityHit && Entity.GetTrait<PlayerInventoryTrait>() is { } shieldInventory) {
+        if (entityHit && !bypassShield && Entity.GetTrait<PlayerInventoryTrait>() is { } shieldInventory) {
             float sourceX = source is null ? 0 : source.Position.X - Entity.Position.X;
             float sourceZ = source is null ? 0 : source.Position.Z - Entity.Position.Z;
             if (cause == EntityDamageCause.Projectile && projectileMotion is { } incoming) {

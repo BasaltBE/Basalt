@@ -35,6 +35,9 @@ public sealed partial class Dimension {
         if (launch.FireTicks < 0 || launch.FireTicks > short.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "Fire ticks must be between 0 and 32767.");
 
+        if (launch.Piercing < 0 || launch.Piercing > byte.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(options), "Piercing must be between 0 and 255.");
+
         Entity projectile = new(identifier);
         if (projectile.GetTrait<ProjectileTrait>() is not { } trait)
             throw new ArgumentException($"Entity type '{identifier}' is not a projectile.", nameof(identifier));
@@ -44,6 +47,7 @@ public sealed partial class Dimension {
         projectile.Position.Z = position.Z;
         trait.Launch(owner, velocity, launch.Damage, launch.Knockback, launch.FireTicks, launch.Critical);
         trait.Pickup = launch.Pickup;
+        trait.Piercing = launch.Piercing;
         projectile.Spawn(this);
         return projectile;
     }

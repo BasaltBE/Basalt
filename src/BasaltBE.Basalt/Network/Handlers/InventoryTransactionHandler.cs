@@ -30,6 +30,7 @@ internal sealed class InventoryTransactionHandler {
         using Lock.Scope tickSync = player.TickSync.EnterScope();
         if (player.Disposed || !player.Spawned) return;
 
+
         player.GetTrait<PlayerInventoryTrait>()?.QueueTransaction(
             packet.Transaction,
             packet.LegacyRequestId,
@@ -110,6 +111,45 @@ internal sealed class InventoryTransactionHandler {
 
                 return;
             }
+            if (transaction is ItemUseInventoryTransaction crossbowUse &&
+                (crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Use ||
+                 crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Destroy && crossbowUse.Face == byte.MaxValue ||
+                 crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Place && crossbowUse.Face > 5) &&
+                inventory.Inventory.GetItem(slot) is { Type.Identifier: "minecraft:crossbow" } crossbow) {
+                bool legacyAirUse = crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Destroy;
+                bool fire = !legacyAirUse || Array.Exists(crossbowUse.Actions.Actions, action =>
+                    action.Source.Type == InventorySourceType.ContainerInventory &&
+                    action.Source.ContainerId == (sbyte)ContainerId.Inventory &&
+                    action.Slot == slot && action.FromItem.Id == descriptor.Id &&
+                    (action.ToItem.Id == 0 || action.ToItem.Id == descriptor.Id &&
+                     action.FromItem.UserData != action.ToItem.UserData));
+
+                bool fired = descriptor.Id == crossbow.Type.NetworkId && descriptor.StackSize == crossbow.StackSize &&
+                    inventory.UseCrossbow(player, crossbow, crossbowUse.TriggerType, fire, legacyAirUse);
+                if (legacyRequestId != 0) {
+                    ItemStack? remaining = inventory.Inventory.GetItem(slot);
+                    player.SendPacket(new ItemStackResponsePacket {
+                        Responses = [new ItemStackResponseInfo {
+                            ClientRequestId = legacyRequestId,
+                            Result = fired ? ItemStackNetResult.Success : ItemStackNetResult.Error,
+                            Containers = fired ? [new ItemStackResponseContainerInfo {
+                                ContainerName = inventory.Inventory.GetFullContainerName(),
+                                Slots = [new ItemStackResponseSlotInfo {
+                                    RequestedSlot = (byte)slot,
+                                    Slot = (byte)slot,
+                                    Amount = (byte)(remaining?.StackSize ?? 0),
+                                    ItemStackNetId = remaining?.NetId,
+                                    DurabilityCorrection = remaining?.Damage ?? 0
+                                }]
+                            }] : null
+                        }]
+                    });
+                    if (!fired) inventory.Inventory.UpdateSlot(slot);
+                }
+
+                return;
+            }
+
             ItemStack? item;
             if (attack) {
                 item = inventory.Inventory.GetItem(slot);
@@ -140,12 +180,7 @@ internal sealed class InventoryTransactionHandler {
 
                     if (use.ActionType == ItemUseInventoryTransactionActionType.Use) {
                         if (item?.Type.Identifier == "minecraft:bow") {
-                            if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
-                                PlayerItemUseEvent itemUse = new(player, item, PlayerItemUseAction.Use, 0);
-                                player.Network.Server.Events.Emit(itemUse);
-                                if (itemUse.IsCanceled()) break;
-                            }
-                            inventory.StartBow(slot);
+                            inventory.StartBow(player, item);
                             break;
                         }
 
@@ -391,21 +426,26 @@ internal sealed class InventoryTransactionHandler {
     private static void ReleaseItem(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {
         if (release.ActionType is not (ItemReleaseInventoryTransactionActionType.Release or ItemReleaseInventoryTransactionActionType.Use) ||
             release.Hand != HandSlot.Mainhand || (uint)release.Slot >= 9 ||
-            release.Slot != inventory.SelectedSlot ||
-            !inventory.MatchesItem(release.Slot, release.Item, out ItemStack? item) || item is null)
+            release.Slot != inventory.SelectedSlot)
             return;
 
-        if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release && item.Type.Identifier == "minecraft:bow")
+        if (inventory.Inventory.GetItem(release.Slot) is { Type.Identifier: "minecraft:crossbow" } crossbow) {
+            inventory.ReleaseCrossbow(crossbow, player.SimulationAge, release.ActionType == ItemReleaseInventoryTransactionActionType.Use);
+
+            return;
+        }
+
+        if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release &&
+            inventory.MatchesItem(release.Slot, release.Item, out ItemStack? item) &&
+            item?.Type.Identifier == "minecraft:bow")
             ReleaseBow(player, inventory, release);
     }
 
     private static void ReleaseBow(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {
-        int slot = inventory.BowSlot;
+        ItemStack? bow = inventory.ChargingBow;
         ulong startTick = inventory.BowStartTick;
         inventory.StopBow();
-        if (release.Hand != HandSlot.Mainhand || slot < 0 || slot >= 9 || release.Slot != slot ||
-            slot != inventory.SelectedSlot || inventory.Inventory.GetItem(slot) is not { Type.Identifier: "minecraft:bow" } bow ||
-            !inventory.MatchesItem(slot, release.Item, out _) ||
+        if (bow is null || player.Dead || !ReferenceEquals(inventory.Inventory.GetItem(release.Slot), bow) ||
             player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative))
             return;
 
@@ -414,19 +454,18 @@ internal sealed class InventoryTransactionHandler {
         float power = Math.Clamp((charge * charge + charge * 2) / 3, 0, 1);
         if (power < 0.1f) return;
 
-        int arrowSlot = -1;
-        for (int index = 0; index < inventory.Inventory.ContainerSize; index++) {
-            if (inventory.Inventory.GetItem(index)?.Type.Identifier != "minecraft:arrow") continue;
-            arrowSlot = index;
-            break;
-        }
+        ItemStack? arrow = inventory.Offhand.GetItem("minecraft:arrow") ?? inventory.Inventory.GetItem("minecraft:arrow");
         bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
-        if (arrowSlot < 0 && !creative) return;
+        if (arrow is null && !creative) return;
 
         int durabilityDamage = 1;
         if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
             PlayerItemUseEvent itemUse = new(player, bow, PlayerItemUseAction.Release, durabilityDamage);
             player.Network.Server.Events.Emit(itemUse);
+            if (player.Dead || player.Disposed || !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), bow) ||
+                !creative && !ReferenceEquals(arrow?.Container, inventory.Inventory) && !ReferenceEquals(arrow?.Container, inventory.Offhand))
+                return;
+
             durabilityDamage = itemUse.DurabilityDamage;
             if (itemUse.IsCanceled()) {
                 if (!creative) bow.DamageDurability(durabilityDamage, DurabilityCause.ShootBow);
@@ -437,7 +476,7 @@ internal sealed class InventoryTransactionHandler {
         Vec3 direction = player.GetLookDirection();
         float velocity = power * 3;
         ProjectileLaunchOptions launch = new() { Critical = charge >= 1, Pickup = !creative };
-        EnchantShootBowContext enchantments = new(bow, arrowSlot >= 0 ? inventory.Inventory.GetItem(arrowSlot) : null, launch);
+        EnchantShootBowContext enchantments = new(bow, arrow, launch);
         PowerEnchantment.OnShootBow(ref enchantments);
         PunchEnchantment.OnShootBow(ref enchantments);
         FlameEnchantment.OnShootBow(ref enchantments);
@@ -454,8 +493,7 @@ internal sealed class InventoryTransactionHandler {
             new Vec3 { X = direction.X * velocity, Y = direction.Y * velocity, Z = direction.Z * velocity },
             launch
         );
-        if (!creative && enchantments.ConsumeArrow)
-            inventory.Inventory.GetItem(arrowSlot)?.DecrementStack();
+        if (!creative && enchantments.ConsumeArrow) arrow?.DecrementStack();
         if (!creative) bow.DamageDurability(durabilityDamage, DurabilityCause.ShootBow);
 
         player.Dimension.Broadcast(new LevelSoundEventPacket {

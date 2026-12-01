@@ -20,7 +20,10 @@ internal sealed class MobEquipmentHandler {
             PlayerInventoryTrait? inventory = player.GetTrait<PlayerInventoryTrait>();
             if (inventory is null || !inventory.MatchesItem(packet.SelectedSlot, packet.Item, out var item)) return;
 
-            if (inventory.SelectedSlot != packet.SelectedSlot) inventory.StopBow();
+            if (inventory.SelectedSlot != packet.SelectedSlot) {
+                inventory.StopBow();
+                inventory.StopCrossbow();
+            }
             inventory.SelectedSlot = packet.SelectedSlot;
             player.Dimension.Broadcast(new MobEquipmentPacket {
                 TargetRuntimeId = player.RuntimeId,
