@@ -292,6 +292,7 @@ internal sealed class ItemStackRequestHandler {
                 ItemStack? item = state.Staged[responseKey.SlotKey];
                 byte slot = responseKey.ContainerName switch {
                     ContainerEnumName.CreatedOutput => 50,
+                    ContainerEnumName.Offhand => state.OffhandRequestSlot,
                     _ => checked((byte)responseKey.SlotKey.Container.GetNetworkSlot(responseKey.SlotKey.Slot))
                 };
                 slots.Add(new ItemStackResponseSlotInfo {
@@ -1066,6 +1067,11 @@ internal sealed class ItemStackRequestHandler {
         bool anvilOutput = info.ContainerName.ContainerName == ContainerEnumName.CreatedOutput &&
             state.AnvilCrafted && ReferenceEquals(container, state.Anvil);
         int localSlot = createdOutputCursor ? 0 : grindstoneOutput || anvilOutput ? 2 : container.GetLocalSlot(info.Slot);
+        if (info.ContainerName.ContainerName == ContainerEnumName.Offhand) {
+            state.OffhandRequestSlot = info.Slot;
+            localSlot = 0;
+        }
+
         if (state.OpenedContainer is { Type: ContainerType.Furnace or ContainerType.BlastFurnace or ContainerType.Smoker } furnace &&
             (info.ContainerName.ContainerName is ContainerEnumName.FurnaceFuel or ContainerEnumName.FurnaceIngredient or ContainerEnumName.FurnaceResult or
                 ContainerEnumName.BlastFurnaceIngredient or ContainerEnumName.SmokerIngredient)) {
@@ -1202,6 +1208,7 @@ internal sealed class ItemStackRequestHandler {
         container = name.ContainerName switch {
             ContainerEnumName.Inventory or ContainerEnumName.Hotbar or ContainerEnumName.CombinedHotbarAndInventory => state.Inventory,
             ContainerEnumName.Cursor => state.Cursor,
+            ContainerEnumName.Offhand => state.InventoryTrait?.Offhand,
             ContainerEnumName.Armor => state.InventoryTrait?.Entity.GetTrait<EntityArmorTrait>()?.Armor,
             _ => null
         };
@@ -1312,6 +1319,7 @@ internal sealed class ItemStackRequestHandler {
         internal readonly List<ResponseSlotKey> ResponseSlots = [];
         internal readonly HashSet<ResponseSlotKey> ResponseSlotSet = [];
         internal readonly List<PendingDrop> DroppedItems = [];
+        internal byte OffhandRequestSlot;
         internal string? FailureReason;
     }
 

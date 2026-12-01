@@ -185,6 +185,7 @@ internal sealed class PlayerAuthInputHandler {
             }
         }
         player.SetFlag(ActorFlag.Sneaking, sneaking);
+        player.GetTrait<PlayerInventoryTrait>()?.UpdateShield();
         if (inputs[(int)PlayerAuthInputData.StartSprinting] != inputs[(int)PlayerAuthInputData.StopSprinting])
             player.SetFlag(ActorFlag.Sprinting, inputs[(int)PlayerAuthInputData.StartSprinting]);
         if (inputs[(int)PlayerAuthInputData.StartSwimming] || inputs[(int)PlayerAuthInputData.StopSwimming])

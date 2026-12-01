@@ -180,6 +180,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                         Abilities = abilities,
                         BuildPlatform = (BuildPlatform)other.DeviceOS
                     });
+                    if (inventory?.Offhand.GetItem(0) is not null) send(inventory.CreateOffhandEquipment());
                     if (other.GetTrait<EntityArmorTrait>() is { } armor) send(armor.CreateEquipmentPacket());
                     send(new UpdateAbilitiesPacket { Data = abilities });
                     send(new SetActorDataPacket {

@@ -315,12 +315,11 @@ internal sealed class InventoryTransactionHandler {
             if (density > 0) densityBonus = density * 0.5f * fallDistance;
         }
 
-        bool critical = IsCriticalHit(player, attackerMovement, attackerHealth);
-        float damage = baseDamage + smashBonus + densityBonus + sharpnessBonus;
-        if (critical) damage *= 1.5f;
-        damage += enchantments.TargetDamageBonus;
-
         bool sprinting = player.Flags.Get(ActorFlag.Sprinting);
+        bool critical = !sprinting && IsCriticalHit(player, attackerMovement, attackerHealth);
+        float damage = (baseDamage + smashBonus) * (critical ? 1.5f : 1);
+        damage += sharpnessBonus + densityBonus + enchantments.TargetDamageBonus;
+
         int extraKnockback = enchantments.Knockback + (sprinting ? 1 : 0);
         var targetDimension = target.SpawnedDimension;
 
@@ -368,8 +367,8 @@ internal sealed class InventoryTransactionHandler {
             player.Abilities.Get(PlayerAbility.Flying) ||
             player.Flags.Get(ActorFlag.Swimming) ||
             player.Flags.Get(ActorFlag.Gliding) ||
+            player.Flags.Get(ActorFlag.Sleeping) ||
             player.Flags.Get(ActorFlag.Riding) ||
-            player.GetTrait<EntityRidingTrait>() is not null ||
             player.GetFluidContact().WaterDepth > 0 ||
             IsClimbing(player))
             return false;

@@ -319,6 +319,21 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             return false;
 
         bool entityHit = cause is EntityDamageCause.Entity or EntityDamageCause.Projectile;
+        if (entityHit && Entity.GetTrait<PlayerInventoryTrait>() is { } shieldInventory) {
+            float sourceX = source is null ? 0 : source.Position.X - Entity.Position.X;
+            float sourceZ = source is null ? 0 : source.Position.Z - Entity.Position.Z;
+            if (cause == EntityDamageCause.Projectile && projectileMotion is { } incoming) {
+                sourceX = -incoming.X;
+                sourceZ = -incoming.Z;
+            }
+            if (shieldInventory.BlockDamage(amount, sourceX, sourceZ)) {
+                if (cause == EntityDamageCause.Entity)
+                    source?.GetTrait<EntityHealthTrait>()?.ApplyKnockback(Entity, null, 0);
+
+                return false;
+            }
+        }
+
         ulong currentTick = Entity.SimulationAge;
         bool inAttackCooldown = entityHit && lastAttackTick is ulong previousTick &&
             currentTick >= previousTick && currentTick - previousTick < AttackCooldownTicks;
@@ -374,10 +389,11 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                     : ActorDamageCause.None)
             }, Entity);
             dimension.Broadcast(new LevelSoundEventPacket {
-                SoundEvent = "hurt",
+                SoundEvent = death is not null && !survived && Entity is not Player ? "death" : "hurt",
                 Position = Entity.Position,
                 ActorIdentifier = Entity.Type?.Identifier ?? string.Empty,
-                ActorUniqueId = unchecked((long)Entity.RuntimeId)
+                IsBaby = Entity.Flags.Get(ActorFlag.Baby),
+                ActorUniqueId = Entity.UniqueId
             }, Entity);
             if (entityHit && source is not null) {
                 dimension.Broadcast(new LevelSoundEventPacket {
@@ -411,7 +427,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                     playerDimension.World?.GameRules.Get(GameRule.KeepInventory) != true) {
                     player.OpenedContainer?.Close(player);
                     if (player.GetTrait<PlayerInventoryTrait>() is { } inventory) {
-                        Container[] containers = [inventory.Inventory, inventory.CraftingGrid, inventory.Cursor];
+                        Container[] containers = [inventory.Inventory, inventory.Offhand, inventory.CraftingGrid, inventory.Cursor];
                         if (player.GetTrait<EntityArmorTrait>() is { } armor) containers = [.. containers, armor.Armor];
 
                         foreach (Container container in containers) {
@@ -482,6 +498,9 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 else deadDimension.RemoveEntity(Entity);
             }
         } else if (entityHit && !inAttackCooldown && source is not null) {
+            if (cause == EntityDamageCause.Projectile && source.GetTrait<ProjectileTrait>() is not null)
+                projectileMotion = null;
+
             ApplyKnockback(source, projectileMotion, extraKnockback);
         }
 

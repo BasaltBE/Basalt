@@ -312,6 +312,17 @@ public class Container {
         if (recipients.Length == 0) return;
 
         NetworkItemStackDescriptor descriptor = item?.ToNetworkStackDescriptor() ?? new NetworkItemStackDescriptor();
+        if (ContainerId == ContainerId.Offhand) {
+            InventoryContentPacket content = new() {
+                ContainerId = (uint)ContainerId.Offhand,
+                Slots = [descriptor],
+                FullContainerName = GetFullContainerName(),
+                StorageItem = new NetworkItemStackDescriptor()
+            };
+            foreach (Player player in recipients) player.SendPacket(content);
+            return;
+        }
+
         InventorySlotPacket packet = new() {
             ContainerId = unchecked((byte)(sbyte)(SlotOffset > 0 ? ContainerId.PlayerOnlyUi : ContainerId)),
             Slot = checked((uint)GetNetworkSlot(slot)),

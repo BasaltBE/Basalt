@@ -343,7 +343,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             if (critical) arrowDamage += Random.Shared.Next(arrowDamage / 2 + 2);
             Entity source = owner?.SpawnedDimension == dimension ? owner : Entity;
             if (target.GetTrait<EntityHealthTrait>()?.ApplyDamage(
-                arrowDamage, EntityDamageCause.Projectile, source, ignitionTicks, source == Entity ? null : velocity
+                arrowDamage, EntityDamageCause.Projectile, source, ignitionTicks, velocity
             ) == true)
                 PunchEnchantment.OnArrowHit(dimension, target, velocity, knockback);
             ProjectileSound(dimension, "projectile.hit");

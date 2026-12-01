@@ -95,6 +95,7 @@ public sealed class ItemStack {
             DurabilityCause.Ignite => UnbreakingEnchantment.OnIgnite(context),
             DurabilityCause.ModifyBlock => UnbreakingEnchantment.OnModifyBlock(context),
             DurabilityCause.SoulSpeed => UnbreakingEnchantment.OnSoulSpeed(context),
+            DurabilityCause.BlockWithShield => UnbreakingEnchantment.RollWear(context, Type.Identifier == "minecraft:shield"),
             DurabilityCause.ReelIn => UnbreakingEnchantment.OnReelIn(context),
             _ => UnbreakingEnchantment.RollWear(context, false)
         };

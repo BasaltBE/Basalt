@@ -19,5 +19,8 @@ public sealed class EntityContainer : Container {
         Entity = entity;
     }
 
+    public override bool CanContain(int slot, ItemStack item) =>
+        base.CanContain(slot, item) && (ContainerId != ContainerId.Offhand || item.Type.Identifier == "minecraft:shield");
+
     protected override long GetTargetActorId() => Entity.UniqueId;
 }

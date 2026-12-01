@@ -10,5 +10,6 @@ internal enum DurabilityCause {
     Ignite,
     ModifyBlock,
     SoulSpeed,
+    BlockWithShield,
     ReelIn
 }
