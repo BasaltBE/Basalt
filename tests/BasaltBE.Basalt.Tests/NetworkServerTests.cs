@@ -160,6 +160,146 @@ public sealed class NetworkServerTests {
 
         Assert.Equal(expected, received);
     }
+
+    [Fact]
+    public void BroadcastSerializesPacketOnceAcrossRecipientsAndSkipsExcluded() {
+        using BasaltBE.Basalt.Server server = new(new ServerProperties(), new ServerIdentityStub());
+        server.Generators.Register<Worlds.VoidGenerator>("void");
+        server.Generators.SetDefault("void");
+        var world = server.CreateWorld("test", w => w.CreateDimension("minecraft:overworld"));
+        var dimension = world.GetDimension("minecraft:overworld")!;
+
+        Player first = new(server.Network, world, dimension, new NetworkPeer(1), "p1", "1", Guid.NewGuid(), 0, string.Empty, []) { Spawned = true };
+        Player second = new(server.Network, world, dimension, new NetworkPeer(2), "p2", "2", Guid.NewGuid(), 0, string.Empty, []) { Spawned = true };
+        Player third = new(server.Network, world, dimension, new NetworkPeer(3), "p3", "3", Guid.NewGuid(), 0, string.Empty, []) { Spawned = true };
+        server.Network.AddPlayer(first);
+        server.Network.AddPlayer(second);
+        server.Network.AddPlayer(third);
+        dimension.AddChunkViewer(first, 0, 0);
+        dimension.AddChunkViewer(second, 0, 0);
+        dimension.AddChunkViewer(third, 0, 0);
+
+        CountingPacket primary = new() { Value = 42 };
+        CountingPacket secondary = new() { Value = 99 };
+        dimension.Broadcast(primary, 0, 0, exclude: second, additionalPacket: secondary);
+
+        Assert.Equal(1, primary.SerializeCalls);
+        Assert.Equal(1, secondary.SerializeCalls);
+        Assert.NotNull(first.OutgoingPackets);
+        Assert.Null(second.OutgoingPackets);
+        Assert.NotNull(third.OutgoingPackets);
+        Assert.True(first.OutgoingPackets!.Reliable.Length > 0);
+        Assert.Equal(first.OutgoingPackets.Reliable.WrittenMemory.ToArray(), third.OutgoingPackets!.Reliable.WrittenMemory.ToArray());
+
+        CountingPacket positionPacket = new() { Value = 7 };
+        dimension.Broadcast(positionPacket, new Protocol.Types.Vec3 { X = 0, Y = 0, Z = 0 }, exclude: first);
+        Assert.Equal(1, positionPacket.SerializeCalls);
+        Assert.NotNull(second.OutgoingPackets);
+        Assert.True(second.OutgoingPackets!.Reliable.Length > 0);
+
+        CountingPacket emptyChunkPacket = new() { Value = 1 };
+        dimension.Broadcast(emptyChunkPacket, 10, 10);
+        Assert.Equal(0, emptyChunkPacket.SerializeCalls);
+
+        CountingPacket batchA = new() { Value = 11 };
+        CountingPacket batchB = new() { Value = 22 };
+        server.Network.Broadcast([batchA, batchB], [first, second, third], exclude: second);
+        Assert.Equal(1, batchA.SerializeCalls);
+        Assert.Equal(1, batchB.SerializeCalls);
+    }
+
+    [Fact]
+    public void ChunkNetworkCacheInvalidatesOnBlockMutation() {
+        var chunk = new Worlds.Dimensions.Chunks.Chunk(0, 0);
+        var stone = Blocks.BlockPalette.FindDefaultPermutation("minecraft:stone")!;
+        chunk.SetPermutation(0, 0, 0, stone);
+        long initialRevision = chunk.Revision;
+
+        byte[] cached = [1, 2, 3, 4];
+        chunk.CachedNetworkPacket = cached;
+        chunk.CachedNetworkRevision = initialRevision;
+        Assert.Same(cached, chunk.CachedNetworkPacket);
+
+        var dirt = Blocks.BlockPalette.FindDefaultPermutation("minecraft:dirt")!;
+        chunk.SetPermutation(0, 0, 0, dirt);
+        Assert.Null(chunk.CachedNetworkPacket);
+        Assert.NotEqual(initialRevision, chunk.Revision);
+    }
+
+    [Fact]
+    public void FrameReaderPooledModeReturnsPooledBuffersForSingleAndFragmentedFrames() {
+        var reader = new BasaltBE.Network.Connections.NethernetFrameReader(1024, 16, 16, poolPayloads: true);
+        TransportPeer peer = new(1, 2);
+
+        byte[] singleFrame = [0, 10, 20, 30, 40];
+        var single = reader.Read(singleFrame, reliable: true, peer);
+        Assert.True(single.HasValue);
+        Assert.NotNull(single.Value.PooledBuffer);
+        Assert.Equal(new byte[] { 10, 20, 30, 40 }, single.Value.Payload.ToArray());
+        System.Buffers.ArrayPool<byte>.Shared.Return(single.Value.PooledBuffer!);
+
+        byte[] unreliableFrame = [0, 55, 66];
+        var unreliable = reader.Read(unreliableFrame, reliable: false, peer);
+        Assert.True(unreliable.HasValue);
+        Assert.NotNull(unreliable.Value.PooledBuffer);
+        Assert.Equal(new byte[] { 55, 66 }, unreliable.Value.Payload.ToArray());
+        System.Buffers.ArrayPool<byte>.Shared.Return(unreliable.Value.PooledBuffer!);
+
+        Assert.Null(reader.Read([2, 1, 2, 3], reliable: true, peer));
+        Assert.Null(reader.Read([1, 4, 5, 6], reliable: true, peer));
+        var fragmented = reader.Read([0, 7, 8], reliable: true, peer);
+        Assert.True(fragmented.HasValue);
+        Assert.NotNull(fragmented.Value.PooledBuffer);
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, fragmented.Value.Payload.ToArray());
+        System.Buffers.ArrayPool<byte>.Shared.Return(fragmented.Value.PooledBuffer!);
+    }
+
+    [Fact]
+    public void WorldEnqueueTakesOwnershipOfPooledInboundBuffer() {
+        using BasaltBE.Basalt.Server server = new(new ServerProperties(), new ServerIdentityStub());
+        server.Generators.Register<Worlds.VoidGenerator>("void");
+        server.Generators.SetDefault("void");
+        var world = server.CreateWorld("test", w => w.CreateDimension("minecraft:overworld"));
+        var dimension = world.GetDimension("minecraft:overworld")!;
+        NetworkPeer peer = new(10);
+        Player player = new(server.Network, world, dimension, peer, "pooled", "10", Guid.NewGuid(), 0, string.Empty, []);
+        server.Network.AddPlayer(player);
+
+        int receivedValue = 0;
+        server.Network.Events.Subscribe(new PacketEvent<CountingPacket>(), (_, _, packet) => receivedValue = packet.Value);
+
+        byte[] raw = [unchecked((byte)PacketCompressionAlgorithm.None), 3, 0xCA, 0x01, 0x2A];
+        byte[] rented = System.Buffers.ArrayPool<byte>.Shared.Rent(raw.Length);
+        raw.CopyTo(rented, 0);
+        NetworkEvent networkEvent = new(NetworkEventType.Payload, peer, DeliveryMode.Reliable, rented.AsMemory(0, raw.Length)) {
+            PooledBuffer = rented
+        };
+
+        Assert.True(world.Enqueue(networkEvent, takePooledOwnership: true));
+        world.Tick();
+        Assert.Equal(42, receivedValue);
+    }
+
+    [Fact]
+    public void EventEmitterDispatchesFastTableAndOverflowPacketIds() {
+        EventEmitter emitter = new();
+        int fastValue = 0;
+        int overflowValue = 0;
+        emitter.Subscribe(new PacketEvent<CountingPacket>(), (_, _, packet) => fastValue = packet.Value);
+        emitter.Subscribe(new PacketEvent<OverflowPacket>(), (_, _, packet) => overflowValue = packet.Value);
+
+        Assert.Equal(nameof(CountingPacket), emitter.PacketName(202));
+        Assert.Equal(nameof(OverflowPacket), emitter.PacketName(1500));
+
+        byte[] payload = [0x2A];
+        Assert.True(emitter.Emit(202, new NetworkPeer(1), null, payload));
+        Assert.True(emitter.Emit(1500, new NetworkPeer(1), null, payload));
+        Assert.False(emitter.Emit(999, new NetworkPeer(1), null, payload));
+        Assert.False(emitter.Emit(2048, new NetworkPeer(1), null, payload));
+        Assert.Equal(42, fastValue);
+        Assert.Equal(42, overflowValue);
+    }
+
     private sealed class ServerIdentityStub : IServerIdentity {
         public string AddAssertion(string answerSdp) => answerSdp;
         public void Dispose() { }
@@ -172,5 +312,27 @@ public sealed class NetworkServerTests {
         public override void Serialize(ref BinaryWriter writer) => writer.WriteBytes(Data);
 
         public override void Deserialize(ref BinaryReader reader) => Data = reader.ReadBytes(reader.Remaining).ToArray();
+    }
+
+    [PacketId(202)]
+    private sealed class CountingPacket : DataPacket {
+        public int Value;
+        public int SerializeCalls;
+
+        public override void Serialize(ref BinaryWriter writer) {
+            SerializeCalls++;
+            writer.WriteVarUInt((uint)Value);
+        }
+
+        public override void Deserialize(ref BinaryReader reader) => Value = (int)reader.ReadVarUInt();
+    }
+
+    [PacketId(1500)]
+    private sealed class OverflowPacket : DataPacket {
+        public int Value;
+
+        public override void Serialize(ref BinaryWriter writer) => writer.WriteVarUInt((uint)Value);
+
+        public override void Deserialize(ref BinaryReader reader) => Value = (int)reader.ReadVarUInt();
     }
 }

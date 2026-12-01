@@ -28,6 +28,8 @@ public sealed class Chunk(int x, int z) {
     Dictionary<(int X, int Y, int Z), BlockActor>? actors;
     internal Dimension? Dimension;
     internal long Revision;
+    internal byte[]? CachedNetworkPacket;
+    internal long CachedNetworkRevision = -1;
     internal int RandomTickingSubChunks;
     internal CompoundTag? PendingTicks;
     internal bool PendingTicksInvalid;
@@ -196,6 +198,7 @@ public sealed class Chunk(int x, int z) {
 
     internal void MarkDirty() {
         Revision++;
+        CachedNetworkPacket = null;
         Dimension?.MarkChunkDirty(this);
     }
 

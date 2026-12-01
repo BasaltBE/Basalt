@@ -456,6 +456,50 @@ public sealed class MultiplayerTransportTests {
         Assert.Equal(NetworkEventType.Payload, echoed.Type);
         Assert.Equal(payload, echoed.Payload.ToArray());
     }
+
+    [Fact]
+    public async Task SendSharedFansOutFragmentedPayloadToMultiplePeers() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "Test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0)
+        }, new TestIdentity());
+        Channel<NetworkPeer> connected = Channel.CreateUnbounded<NetworkPeer>();
+        transport.Start(message => {
+            if (message.Type == NetworkEventType.Connected)
+                connected.Writer.TryWrite(message.Peer);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await using NetworkClient first = new(new NetworkClientOptions { SignalingUri = new Uri($"http://127.0.0.1:{port}") });
+        await using NetworkClient second = new(new NetworkClientOptions { SignalingUri = new Uri($"http://127.0.0.1:{port}") });
+        await first.ConnectAsync(timeout.Token);
+        NetworkPeer firstPeer = await connected.Reader.ReadAsync(timeout.Token);
+        await second.ConnectAsync(timeout.Token);
+        NetworkPeer secondPeer = await connected.Reader.ReadAsync(timeout.Token);
+
+        byte[] expected = GC.AllocateUninitializedArray<byte>(28_000);
+        Random.Shared.NextBytes(expected);
+        byte[] shared = System.Buffers.ArrayPool<byte>.Shared.Rent(expected.Length + 1);
+        expected.CopyTo(shared.AsSpan(1));
+        transport.SendShared([firstPeer, secondPeer], shared, payloadOffset: 1, expected.Length, DeliveryMode.Reliable);
+
+        NetworkEvent firstMsg = await first.ReceiveAsync(timeout.Token);
+        NetworkEvent secondMsg = await second.ReceiveAsync(timeout.Token);
+        Assert.Equal(expected, firstMsg.Payload.ToArray());
+        Assert.Equal(expected, secondMsg.Payload.ToArray());
+    }
+
     private sealed class TestIdentity : IServerIdentity {
         public string AddAssertion(string answerSdp) => answerSdp;
         public void Dispose() { }

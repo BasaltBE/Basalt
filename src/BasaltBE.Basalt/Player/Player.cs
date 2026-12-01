@@ -69,6 +69,8 @@ public sealed class Player : Entity, IDisposable {
     internal readonly HashSet<Guid> RequestedResourcePacks = [];
 
     public bool Disposed;
+    internal bool NetworkConnected;
+    internal NetworkManager.OutgoingPacketQueue? OutgoingPackets;
     internal bool TransferPendingInput;
     readonly FormManager forms;
     private Scoreboard?[]? scoreboards;
@@ -384,6 +386,9 @@ public sealed class Player : Entity, IDisposable {
         lock (Sync) {
             if (Disposed) return;
             Disposed = true;
+            Volatile.Write(ref NetworkConnected, false);
+            OutgoingPackets?.Dispose();
+            OutgoingPackets = null;
             forms.Clear();
         }
     }

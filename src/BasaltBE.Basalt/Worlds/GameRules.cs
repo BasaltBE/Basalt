@@ -100,7 +100,9 @@ public sealed class GameRules {
             }
         };
         foreach (Dimension dimension in world.Dimensions.Values) {
-            foreach (Player player in dimension.GetPlayers()) player.SendPacket(packet);
+            ReadOnlySpan<Player> dimensionPlayers = dimension.GetPlayers();
+            if (!dimensionPlayers.IsEmpty)
+                world.Server?.Network.Broadcast(packet, dimensionPlayers, requireSpawned: false, ignoreDisconnected: false);
         }
 
         return true;

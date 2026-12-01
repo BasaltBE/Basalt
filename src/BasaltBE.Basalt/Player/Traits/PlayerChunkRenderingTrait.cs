@@ -548,6 +548,12 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
 
     void SendChunk(Chunk chunk) {
         using ProfilerZone profile = Profiler.Zone("PlayerRendering.SendChunk");
+        bool cacheable = chunk.blockActors is null or { Count: 0 };
+        if (cacheable && chunk.CachedNetworkPacket is { } cached && chunk.CachedNetworkRevision == chunk.Revision) {
+            player.Network.SendPreparedPacket(player, cached);
+            return;
+        }
+
         ChunkSendResources resources = chunkSendResources ??= new();
         var dimension = player.Dimension;
         int minimumSubChunkY = dimension.MinimumY >> 4;
@@ -584,7 +590,14 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         resources.Packet.SubChunkCount = (uint)subChunkCount;
         resources.Packet.SerializedChunkData = resources.Stream.Buffer[..resources.Stream.Offset];
         try {
-            player.SendPacket(resources.Packet);
+            if (cacheable) {
+                byte[] prepared = player.Network.PreparePacket(resources.Packet);
+                chunk.CachedNetworkPacket = prepared;
+                chunk.CachedNetworkRevision = chunk.Revision;
+                player.Network.SendPreparedPacket(player, prepared);
+            } else {
+                player.SendPacket(resources.Packet);
+            }
         } finally {
             resources.Packet.SerializedChunkData = ReadOnlyMemory<byte>.Empty;
         }

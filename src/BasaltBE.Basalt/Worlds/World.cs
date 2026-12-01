@@ -189,8 +189,11 @@ public sealed class World : IDisposable {
             Position = new BlockPos { X = position.X, Y = position.Y, Z = position.Z },
             DimensionId = dimension.RuntimeId
         };
-        foreach (Dimension current in Dimensions.Values)
-            foreach (Player player in current.GetPlayers()) player.SendPacket(packet);
+        foreach (Dimension current in Dimensions.Values) {
+            ReadOnlySpan<Player> currentPlayers = current.GetPlayers();
+            if (!currentPlayers.IsEmpty)
+                Server?.Network.Broadcast(packet, currentPlayers, requireSpawned: false, ignoreDisconnected: false);
+        }
     }
 
     public void AddPlayer(Player player) {
@@ -227,9 +230,9 @@ public sealed class World : IDisposable {
         }
     }
 
-    internal bool Enqueue(NetworkEvent message) {
+    internal bool Enqueue(NetworkEvent message, bool takePooledOwnership = false) {
         if (message.Type == NetworkEventType.Disconnected) {
-            inbound.Enqueue((message, null));
+            inbound.Enqueue((message with { PooledBuffer = null }, null));
             return true;
         }
         int length = message.Payload.Length;
@@ -242,9 +245,13 @@ public sealed class World : IDisposable {
             Interlocked.Decrement(ref queuedMessages);
             return false;
         }
+        if (takePooledOwnership && message.PooledBuffer is { } owned) {
+            inbound.Enqueue((message with { PooledBuffer = null }, owned));
+            return true;
+        }
         byte[] buffer = ArrayPool<byte>.Shared.Rent(length);
         message.Payload.Span.CopyTo(buffer);
-        inbound.Enqueue((message with { Payload = buffer.AsMemory(0, length) }, buffer));
+        inbound.Enqueue((message with { Payload = buffer.AsMemory(0, length), PooledBuffer = null }, buffer));
         return true;
     }
 
@@ -294,7 +301,7 @@ public sealed class World : IDisposable {
                         Server!.Network.ReleaseInbound(entry.Message);
                         Interlocked.Add(ref queuedBytes, -entry.Message.Payload.Length);
                         Interlocked.Decrement(ref queuedMessages);
-                        ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: true);
+                        ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: false);
                     }
                 }
             }
@@ -366,7 +373,7 @@ public sealed class World : IDisposable {
         storage?.Dispose();
         if (ownsGenerationService) generationService.Dispose();
         while (inbound.TryDequeue(out var entry)) {
-            if (entry.Buffer is not null) ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: true);
+            if (entry.Buffer is not null) ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: false);
         }
     }
 }

@@ -14,7 +14,11 @@ using BinaryReader = Basalt.Binary.BinaryReader;
 namespace BasaltBE.Basalt.Network.Events;
 
 public sealed class EventEmitter {
-    private readonly ConcurrentDictionary<uint, IPacketDispatcher> dispatchers = [];
+    private const int FastTableCapacity = 1024;
+
+    private readonly Lock registerSync = new();
+    private IPacketDispatcher?[] fastDispatchers = new IPacketDispatcher?[512];
+    private readonly ConcurrentDictionary<uint, IPacketDispatcher> overflowDispatchers = [];
 
     public void Subscribe<TPacket>(
         PacketEvent<TPacket> packetEvent,
@@ -22,7 +26,7 @@ public sealed class EventEmitter {
     ) where TPacket : DataPacket, new() {
         ArgumentNullException.ThrowIfNull(packetEvent);
         ArgumentNullException.ThrowIfNull(subscriber);
-        IPacketDispatcher dispatcher = dispatchers.GetOrAdd(packetEvent.PacketId, static _ => new PacketDispatcher<TPacket>());
+        IPacketDispatcher dispatcher = GetOrAddDispatcher<TPacket>(packetEvent.PacketId);
         if (dispatcher is not PacketDispatcher<TPacket> typedDispatcher)
             throw new InvalidOperationException($"Packet ID 0x{packetEvent.PacketId:X} is already registered for another packet type.");
         typedDispatcher.Subscribe(subscriber);
@@ -30,21 +34,49 @@ public sealed class EventEmitter {
 
     internal bool Emit(uint packetId, NetworkPeer peer, Player? player, ReadOnlyMemory<byte> payload) {
         using ProfilerZone zone = Profiler.Zone("Network.Dispatch");
-        if (!dispatchers.TryGetValue(packetId, out IPacketDispatcher? dispatcher)) return false;
+        IPacketDispatcher? dispatcher = FindDispatcher(packetId);
+        if (dispatcher is null) return false;
         dispatcher.Emit(packetId, peer, player, payload);
         return true;
     }
 
     [Warmup(Invoke = true)]
     private static void WarmupHandlers(Server server) {
-        foreach (IPacketDispatcher dispatcher in server.Network.Events.dispatchers.Values) {
+        foreach (IPacketDispatcher? dispatcher in Volatile.Read(ref server.Network.Events.fastDispatchers)) {
+            dispatcher?.Warmup();
+        }
+        foreach (IPacketDispatcher dispatcher in server.Network.Events.overflowDispatchers.Values) {
             dispatcher.Warmup();
         }
     }
 
-    internal string PacketName(uint id) => dispatchers.TryGetValue(id, out IPacketDispatcher? dispatcher)
+    internal string PacketName(uint id) => FindDispatcher(id) is { } dispatcher
         ? dispatcher.PacketType.Name
         : "Unknown";
+
+    private IPacketDispatcher? FindDispatcher(uint packetId) {
+        IPacketDispatcher?[] table = Volatile.Read(ref fastDispatchers);
+        if (packetId < (uint)table.Length)
+            return table[packetId];
+        return overflowDispatchers.TryGetValue(packetId, out IPacketDispatcher? dispatcher) ? dispatcher : null;
+    }
+
+    private IPacketDispatcher GetOrAddDispatcher<TPacket>(uint packetId) where TPacket : DataPacket, new() {
+        if (packetId >= FastTableCapacity)
+            return overflowDispatchers.GetOrAdd(packetId, static _ => new PacketDispatcher<TPacket>());
+
+        lock (registerSync) {
+            if (packetId >= (uint)fastDispatchers.Length) {
+                int newSize = fastDispatchers.Length;
+                while (newSize <= packetId) newSize = Math.Min(FastTableCapacity, newSize * 2);
+                IPacketDispatcher?[] resized = new IPacketDispatcher?[newSize];
+                fastDispatchers.CopyTo(resized, 0);
+                Volatile.Write(ref fastDispatchers, resized);
+            }
+
+            return fastDispatchers[packetId] ??= new PacketDispatcher<TPacket>();
+        }
+    }
 
     private interface IPacketDispatcher {
         Type PacketType { get; }

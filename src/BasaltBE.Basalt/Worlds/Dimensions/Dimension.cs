@@ -177,20 +177,16 @@ public sealed partial class Dimension : IDisposable {
             return chunkViewers.GetValueOrDefault(GetKey(chunkX, chunkZ)) ?? [];
     }
 
+    [ThreadStatic] static List<Player>? broadcastRecipients;
+
     public void Broadcast(DataPacket packet, int chunkX, int chunkZ, Player? exclude = null, DataPacket? additionalPacket = null) {
         ArgumentNullException.ThrowIfNull(packet);
         Broadcast(packet, GetChunkViewers(chunkX, chunkZ), exclude, additionalPacket);
     }
 
     void Broadcast(DataPacket packet, ReadOnlySpan<Player> viewers, Player? exclude, DataPacket? additionalPacket) {
-        foreach (Player player in viewers) {
-            if (!player.Spawned || player.Disposed || ReferenceEquals(player, exclude)) continue;
-            try {
-                player.SendPacket(packet);
-                if (additionalPacket is not null) player.SendPacket(additionalPacket);
-            } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
-            }
-        }
+        if (viewers.IsEmpty) return;
+        viewers[0].Network.Broadcast(packet, viewers, exclude, additionalPacket, requireSpawned: true);
     }
 
     internal void AddChunkViewer(Player player, int chunkX, int chunkZ) {
@@ -363,40 +359,68 @@ public sealed partial class Dimension : IDisposable {
         ArgumentNullException.ThrowIfNull(position);
         if (!float.IsFinite(radius) || radius < 0) throw new ArgumentOutOfRangeException(nameof(radius));
 
-        float radiusSquared = radius * radius;
-        foreach (Player player in Volatile.Read(ref players)) {
-            if (!player.Spawned || player.Disposed || ReferenceEquals(player, exclude)) continue;
+        Player[] currentPlayers = Volatile.Read(ref players);
+        if (currentPlayers.Length == 0) return;
 
-            float x = player.Position.X - position.X;
-            float y = player.Position.Y - position.Y;
-            float z = player.Position.Z - position.Z;
-            if (x * x + y * y + z * z <= radiusSquared) {
-                try {
-                    player.SendPacket(packet);
-                } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
-                }
+        float radiusSquared = radius * radius;
+        List<Player> recipients = TakeBroadcastRecipients();
+        try {
+            foreach (Player player in currentPlayers) {
+                if (!player.Spawned || player.Disposed || ReferenceEquals(player, exclude)) continue;
+
+                float x = player.Position.X - position.X;
+                float y = player.Position.Y - position.Y;
+                float z = player.Position.Z - position.Z;
+                if (x * x + y * y + z * z <= radiusSquared)
+                    recipients.Add(player);
             }
+            if (recipients.Count > 0)
+                recipients[0].Network.Broadcast(packet, CollectionsMarshal.AsSpan(recipients), requireSpawned: false);
+        } finally {
+            ReturnBroadcastRecipients(recipients);
         }
     }
 
     public void Broadcast(DataPacket packet, Entity entity, Player? exclude = null) {
         ArgumentNullException.ThrowIfNull(packet);
         ArgumentNullException.ThrowIfNull(entity);
-        foreach (Player viewer in GetPlayers()) {
-            if (!viewer.Spawned || viewer.Disposed || ReferenceEquals(viewer, exclude) ||
-                !ReferenceEquals(viewer, entity) && viewer.GetTrait<PlayerChunkRenderingTrait>()?.Viewing(entity) != true)
-                continue;
-            try {
-                viewer.SendPacket(packet);
-            } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
+
+        ReadOnlySpan<Player> currentPlayers = GetPlayers();
+        if (currentPlayers.IsEmpty) return;
+
+        List<Player> recipients = TakeBroadcastRecipients();
+        try {
+            foreach (Player viewer in currentPlayers) {
+                if (!viewer.Spawned || viewer.Disposed || ReferenceEquals(viewer, exclude) ||
+                    !ReferenceEquals(viewer, entity) && viewer.GetTrait<PlayerChunkRenderingTrait>()?.Viewing(entity) != true)
+                    continue;
+                recipients.Add(viewer);
             }
+            if (recipients.Count > 0)
+                recipients[0].Network.Broadcast(packet, CollectionsMarshal.AsSpan(recipients), requireSpawned: false);
+        } finally {
+            ReturnBroadcastRecipients(recipients);
         }
     }
 
     internal void Broadcast(DataPacket packet, Player? exclude) {
-        foreach (Player player in Volatile.Read(ref players)) {
-            if (!player.Disposed && !ReferenceEquals(player, exclude)) player.SendPacket(packet);
-        }
+        ReadOnlySpan<Player> currentPlayers = Volatile.Read(ref players);
+        if (currentPlayers.IsEmpty) return;
+        currentPlayers[0].Network.Broadcast(packet, currentPlayers, exclude, requireSpawned: false, ignoreDisconnected: false);
+    }
+
+    static List<Player> TakeBroadcastRecipients() {
+        List<Player>? list = broadcastRecipients;
+        broadcastRecipients = null;
+        list ??= [];
+        list.Clear();
+        return list;
+    }
+
+    static void ReturnBroadcastRecipients(List<Player> list) {
+        list.Clear();
+        if (broadcastRecipients is null && list.Capacity <= 256)
+            broadcastRecipients = list;
     }
 
     internal void AddPlayer(Player player) {
@@ -630,15 +654,8 @@ public sealed partial class Dimension : IDisposable {
             int chunkX = (int)(key >> 32);
             int chunkZ = (int)key;
             ReadOnlySpan<Player> viewers = GetChunkViewers(chunkX, chunkZ);
-            if (!viewers.IsEmpty) {
-                ReadOnlySpan<DataPacket> batch = CollectionsMarshal.AsSpan(packets);
-                foreach (Player player in viewers) {
-                    try {
-                        player.SendPacket(batch);
-                    } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
-                    }
-                }
-            }
+            if (!viewers.IsEmpty && packets.Count > 0)
+                viewers[0].Network.Broadcast(CollectionsMarshal.AsSpan(packets), viewers, requireSpawned: false);
             packets.Clear();
         }
         queuedFluidChunks.Clear();

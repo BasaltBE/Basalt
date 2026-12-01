@@ -24,6 +24,7 @@ public sealed class NetworkServer : IDisposable {
     private const int UnreliableFragmentBytes = 16 * 1024;
     private const int SctpBundledLimit = 1136;
     private const int MaxBatchFrames = 32;
+    private const int FragmentBatchFrames = 16;
     private const int FramesPerPeerTurn = 32;
 
     private static readonly long BackoffIntervalTicks = Math.Max(1, Stopwatch.Frequency / 5000); // ~200 us
@@ -49,14 +50,26 @@ public sealed class NetworkServer : IDisposable {
     private long queuedSendBytes;
     private int queuedMessageCount;
     private bool stopping;
+    private bool poolInboundPayloads;
     private int started;
     private int disposed;
     private long nextPeer;
 
     private readonly record struct NativePeerKey(ulong RemoteId, ulong ConnectionId);
 
+    private sealed class SharedSendBuffer(byte[] buffer, int count) {
+        private int remaining = count;
+
+        internal void Release() {
+            if (Interlocked.Decrement(ref remaining) == 0)
+                ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
     private struct QueuedMessage {
         internal byte[] Buffer;
+        internal SharedSendBuffer? Shared;
+        internal int PayloadOffset;
         internal int PayloadLength;
         internal int FragmentLength;
         internal int FragmentCount;
@@ -118,13 +131,18 @@ public sealed class NetworkServer : IDisposable {
             int maximumPacketLength,
             int reliableFragmentLength,
             int unreliableFragmentLength,
-            int maximumQueuedSendBytes
+            int maximumQueuedSendBytes,
+            bool poolPayloads
         ) {
             TransportPeer = transportPeer;
             Key = new NativePeerKey(transportPeer.NetworkId, transportPeer.ConnectionId);
             Peer = peer;
             this.maximumQueuedSendBytes = maximumQueuedSendBytes;
-            FrameReader = new NethernetFrameReader(maximumPacketLength, reliableFragmentLength, unreliableFragmentLength);
+            FrameReader = new NethernetFrameReader(
+                maximumPacketLength,
+                reliableFragmentLength,
+                unreliableFragmentLength,
+                poolPayloads);
         }
 
         internal TransportPeer TransportPeer { get; }
@@ -181,10 +199,23 @@ public sealed class NetworkServer : IDisposable {
 
     public void Start(Action<NetworkEvent> handler) {
         ArgumentNullException.ThrowIfNull(handler);
+        StartInternal(message => {
+            handler(message);
+            return false;
+        }, poolInbound: false);
+    }
+
+    internal void StartPooled(Func<NetworkEvent, bool> handler) {
+        ArgumentNullException.ThrowIfNull(handler);
+        StartInternal(handler, poolInbound: true);
+    }
+
+    private void StartInternal(Func<NetworkEvent, bool> handler, bool poolInbound) {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         if (Interlocked.Exchange(ref started, 1) != 0)
             throw new InvalidOperationException("NetherNet server has already started.");
 
+        poolInboundPayloads = poolInbound;
         try {
             NetworkId = options.NetworkId == 0 ? RandomNetworkId() : options.NetworkId;
 
@@ -231,40 +262,12 @@ public sealed class NetworkServer : IDisposable {
     public void Send(NetworkPeer peer, ReadOnlyMemory<byte> payload, DeliveryMode reliability = DeliveryMode.Reliable) {
         if (!sessionsByPeer.TryGetValue(peer, out PeerSession? session) || session.IsClosed)
             throw new PeerDisconnectedException(peer);
-
-        int configuredLimit = reliability == DeliveryMode.Reliable
-            ? options.ReliableFragmentLength
-            : options.UnreliableFragmentLength;
-        int validationFragments = Math.Max(1, 1 + (payload.Length - 1) / configuredLimit);
-        if (payload.Length > options.MaximumPacketLength || validationFragments > 256 ||
-            (reliability == DeliveryMode.Unreliable && validationFragments != 1))
+        if (!ComputeFraming(payload.Length, reliability, out int fragmentLength, out int fragmentCount))
             throw new ArgumentOutOfRangeException(nameof(payload), "The message exceeds the NetherNet framing limit.");
+        if (!TryReserveSendCapacity(session, payload.Length))
+            return;
 
-        if (!session.ReserveQueuedBytes(payload.Length)) {
-            Log.Warn($"Closing peer {session.Peer.Value}: outgoing queue limit reached.");
-            CloseSession(session, disconnectNative: true);
-            return;
-        }
-        if (!ReserveGlobalSendBytes(payload.Length)) {
-            session.ReleaseQueuedBytes(payload.Length);
-            Log.Warn($"Closing peer {session.Peer.Value}: server outgoing queue limit reached.");
-            CloseSession(session, disconnectNative: true);
-            return;
-        }
-        if (!TryReserveMessageSlot()) {
-            session.ReleaseQueuedBytes(payload.Length);
-            Interlocked.Add(ref queuedSendBytes, -payload.Length);
-            Log.Warn($"Closing peer {session.Peer.Value}: outgoing queue is full.");
-            CloseSession(session, disconnectNative: true);
-            return;
-        }
-
-        int minFragmentFor256 = payload.Length == 0 ? 1 : (payload.Length + 255) / 256;
-        int target = reliability == DeliveryMode.Reliable ? ReliableFrameBytes - 1 : UnreliableFragmentBytes;
-        int fragmentLength = Math.Min(configuredLimit, Math.Max(target, minFragmentFor256));
-        int fragmentCount = Math.Max(1, 1 + (payload.Length - 1) / fragmentLength);
         bool preFramed = fragmentCount == 1;
-
         byte[] buffer = ArrayPool<byte>.Shared.Rent(preFramed ? payload.Length + 1 : payload.Length);
         if (preFramed) {
             buffer[0] = 0;
@@ -273,12 +276,136 @@ public sealed class NetworkServer : IDisposable {
             payload.Span.CopyTo(buffer);
         }
 
+        EnqueueReservedBuffer(session, buffer, null, 0, payload.Length, fragmentLength, fragmentCount, preFramed, reliability);
+    }
+
+    internal void SendOwned(
+        NetworkPeer peer,
+        byte[] buffer,
+        int payloadOffset,
+        int payloadLength,
+        DeliveryMode reliability = DeliveryMode.Reliable
+    ) {
+        if (payloadOffset < 0 || payloadLength < 0 || payloadOffset + payloadLength > buffer.Length ||
+            !ComputeFraming(payloadLength, reliability, out int fragmentLength, out int fragmentCount)) {
+            ArrayPool<byte>.Shared.Return(buffer);
+            throw new ArgumentOutOfRangeException(nameof(payloadLength), "The message exceeds the NetherNet framing limit.");
+        }
+
+        if (!sessionsByPeer.TryGetValue(peer, out PeerSession? session) || session.IsClosed) {
+            ArrayPool<byte>.Shared.Return(buffer);
+            throw new PeerDisconnectedException(peer);
+        }
+
+        if (!TryReserveSendCapacity(session, payloadLength)) {
+            ArrayPool<byte>.Shared.Return(buffer);
+            return;
+        }
+
+        bool preFramed = fragmentCount == 1 && payloadOffset == 1;
+        if (preFramed) {
+            buffer[0] = 0;
+            payloadOffset = 0;
+        }
+
+        EnqueueReservedBuffer(session, buffer, null, payloadOffset, payloadLength, fragmentLength, fragmentCount, preFramed, reliability);
+    }
+
+    internal void SendShared(
+        ReadOnlySpan<NetworkPeer> peers,
+        byte[] buffer,
+        int payloadOffset,
+        int payloadLength,
+        DeliveryMode reliability = DeliveryMode.Reliable
+    ) {
+        if (peers.IsEmpty) {
+            ArrayPool<byte>.Shared.Return(buffer);
+            return;
+        }
+        if (payloadOffset < 0 || payloadLength < 0 || payloadOffset + payloadLength > buffer.Length ||
+            !ComputeFraming(payloadLength, reliability, out int fragmentLength, out int fragmentCount)) {
+            ArrayPool<byte>.Shared.Return(buffer);
+            throw new ArgumentOutOfRangeException(nameof(payloadLength), "The message exceeds the NetherNet framing limit.");
+        }
+
+        bool preFramed = fragmentCount == 1 && payloadOffset == 1;
+        if (preFramed) {
+            buffer[0] = 0;
+            payloadOffset = 0;
+        }
+
+        SharedSendBuffer shared = new(buffer, peers.Length);
+        for (int index = 0; index < peers.Length; index++) {
+            if (!sessionsByPeer.TryGetValue(peers[index], out PeerSession? session) || session.IsClosed ||
+                !TryReserveSendCapacity(session, payloadLength)) {
+                shared.Release();
+                continue;
+            }
+
+            EnqueueReservedBuffer(session, buffer, shared, payloadOffset, payloadLength, fragmentLength, fragmentCount, preFramed, reliability);
+        }
+    }
+
+    private bool ComputeFraming(int payloadLength, DeliveryMode reliability, out int fragmentLength, out int fragmentCount) {
+        int configuredLimit = reliability == DeliveryMode.Reliable
+            ? options.ReliableFragmentLength
+            : options.UnreliableFragmentLength;
+        int validationFragments = Math.Max(1, 1 + (payloadLength - 1) / configuredLimit);
+        if (payloadLength > options.MaximumPacketLength || validationFragments > 256 ||
+            (reliability == DeliveryMode.Unreliable && validationFragments != 1)) {
+            fragmentLength = 0;
+            fragmentCount = 0;
+            return false;
+        }
+
+        int minFragmentFor256 = payloadLength == 0 ? 1 : (payloadLength + 255) / 256;
+        int target = reliability == DeliveryMode.Reliable ? ReliableFrameBytes - 1 : UnreliableFragmentBytes;
+        fragmentLength = Math.Min(configuredLimit, Math.Max(target, minFragmentFor256));
+        fragmentCount = Math.Max(1, 1 + (payloadLength - 1) / fragmentLength);
+        return true;
+    }
+
+    private bool TryReserveSendCapacity(PeerSession session, int payloadLength) {
+        if (!session.ReserveQueuedBytes(payloadLength)) {
+            Log.Warn($"Closing peer {session.Peer.Value}: outgoing queue limit reached.");
+            CloseSession(session, disconnectNative: true);
+            return false;
+        }
+        if (!ReserveGlobalSendBytes(payloadLength)) {
+            session.ReleaseQueuedBytes(payloadLength);
+            Log.Warn($"Closing peer {session.Peer.Value}: server outgoing queue limit reached.");
+            CloseSession(session, disconnectNative: true);
+            return false;
+        }
+        if (!TryReserveMessageSlot()) {
+            session.ReleaseQueuedBytes(payloadLength);
+            Interlocked.Add(ref queuedSendBytes, -payloadLength);
+            Log.Warn($"Closing peer {session.Peer.Value}: outgoing queue is full.");
+            CloseSession(session, disconnectNative: true);
+            return false;
+        }
+        return true;
+    }
+
+    private void EnqueueReservedBuffer(
+        PeerSession session,
+        byte[] buffer,
+        SharedSendBuffer? shared,
+        int payloadOffset,
+        int payloadLength,
+        int fragmentLength,
+        int fragmentCount,
+        bool preFramed,
+        DeliveryMode reliability
+    ) {
         bool queued = false;
         lock (session.SendSync) {
             if (!session.IsClosed && Volatile.Read(ref disposed) == 0) {
                 session.Outgoing.Enqueue(new QueuedMessage {
                     Buffer = buffer,
-                    PayloadLength = payload.Length,
+                    Shared = shared,
+                    PayloadOffset = payloadOffset,
+                    PayloadLength = payloadLength,
                     FragmentLength = fragmentLength,
                     FragmentCount = fragmentCount,
                     FragmentIndex = 0,
@@ -300,10 +427,11 @@ public sealed class NetworkServer : IDisposable {
         }
 
         if (!queued) {
-            session.ReleaseQueuedBytes(payload.Length);
-            Interlocked.Add(ref queuedSendBytes, -payload.Length);
+            session.ReleaseQueuedBytes(payloadLength);
+            Interlocked.Add(ref queuedSendBytes, -payloadLength);
             Interlocked.Decrement(ref queuedMessageCount);
-            ArrayPool<byte>.Shared.Return(buffer);
+            if (shared is not null) shared.Release();
+            else ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
@@ -325,6 +453,11 @@ public sealed class NetworkServer : IDisposable {
 
         if (messageTask is not null)
             messageTask.GetAwaiter().GetResult();
+
+        while (incoming.Reader.TryRead(out NetworkEvent leftover)) {
+            if (leftover.PooledBuffer is { } rented)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
 
         PeerSession[] remaining = [.. sessionsByTransport.Values];
         sessionsByTransport.Clear();
@@ -373,9 +506,20 @@ public sealed class NetworkServer : IDisposable {
                     data,
                     channel == NetherNet.Channel.Reliable,
                     session.TransportPeer);
-                if (message is { } completed &&
-                    !incoming.Writer.TryWrite(new NetworkEvent(NetworkEventType.Payload, session.Peer, completed.Delivery, completed.Payload)))
-                    disconnectReason = "NetherNet receive queue is full.";
+                if (message is { } completed) {
+                    NetworkEvent networkEvent = new(
+                        NetworkEventType.Payload,
+                        session.Peer,
+                        completed.Delivery,
+                        completed.Payload) {
+                        PooledBuffer = completed.PooledBuffer
+                    };
+                    if (!incoming.Writer.TryWrite(networkEvent)) {
+                        if (completed.PooledBuffer is not null)
+                            ArrayPool<byte>.Shared.Return(completed.PooledBuffer);
+                        disconnectReason = "NetherNet receive queue is full.";
+                    }
+                }
             } catch (InvalidDataException error) {
                 disconnectReason = error.Message;
             }
@@ -406,7 +550,8 @@ public sealed class NetworkServer : IDisposable {
                     options.MaximumPacketLength,
                     options.ReliableFragmentLength,
                     options.UnreliableFragmentLength,
-                    options.MaximumQueuedSendBytes);
+                    options.MaximumQueuedSendBytes,
+                    poolInboundPayloads);
 
                 if (incoming.Writer.TryWrite(new NetworkEvent(
                         NetworkEventType.Connected,
@@ -672,20 +817,70 @@ public sealed class NetworkServer : IDisposable {
             }
 
             while (head.FragmentIndex < head.FragmentCount && framesSent < FramesPerPeerTurn) {
+                int batchCount = Math.Min(
+                    FragmentBatchFrames,
+                    Math.Min(head.FragmentCount - head.FragmentIndex, FramesPerPeerTurn - framesSent));
+
+                if (batchCount > 1) {
+                    int batchBytes = 0;
+                    for (int i = 0; i < batchCount; i++) {
+                        int fragIndex = head.FragmentIndex + i;
+                        int fragOffset = fragIndex * head.FragmentLength;
+                        batchBytes += Math.Min(head.FragmentLength, head.PayloadLength - fragOffset) + 1;
+                    }
+                    EnsureCapacity(ref frameBuffer, batchBytes);
+
+                    int writePos = 0;
+                    for (int i = 0; i < batchCount; i++) {
+                        int fragIndex = head.FragmentIndex + i;
+                        int fragOffset = fragIndex * head.FragmentLength;
+                        int length = Math.Min(head.FragmentLength, head.PayloadLength - fragOffset);
+                        int frameLen = length + 1;
+                        offsetBuf[i] = writePos;
+                        frameBuffer[writePos] = checked((byte)(head.FragmentCount - 1 - fragIndex));
+                        if (length > 0)
+                            head.Buffer.AsSpan(head.PayloadOffset + fragOffset, length).CopyTo(frameBuffer.AsSpan(writePos + 1));
+                        sliceBuf[i].Length = (nuint)frameLen;
+                        writePos += frameLen;
+                    }
+
+                    Status batchStatus;
+                    int accepted;
+                    fixed (byte* basePtr = frameBuffer) {
+                        for (int i = 0; i < batchCount; i++)
+                            sliceBuf[i].Ptr = basePtr + offsetBuf[i];
+                        batchStatus = server.SendBatch(
+                            session.TransportPeer.NetworkId,
+                            session.TransportPeer.ConnectionId,
+                            head.Channel,
+                            sliceBuf[..batchCount],
+                            out accepted);
+                    }
+
+                    head.FragmentIndex += accepted;
+                    framesSent += accepted;
+                    if (batchStatus != Status.Ok) {
+                        failed = true;
+                        return false;
+                    }
+                    if (accepted < batchCount) return true;
+                    continue;
+                }
+
                 int offset = head.FragmentIndex * head.FragmentLength;
-                int length = Math.Min(head.FragmentLength, head.PayloadLength - offset);
-                int frameLen = length + 1;
-                EnsureCapacity(ref frameBuffer, frameLen);
+                int singleLength = Math.Min(head.FragmentLength, head.PayloadLength - offset);
+                int singleFrameLen = singleLength + 1;
+                EnsureCapacity(ref frameBuffer, singleFrameLen);
 
                 frameBuffer[0] = checked((byte)(head.FragmentCount - 1 - head.FragmentIndex));
-                if (length > 0)
-                    head.Buffer.AsSpan(offset, length).CopyTo(frameBuffer.AsSpan(1));
+                if (singleLength > 0)
+                    head.Buffer.AsSpan(head.PayloadOffset + offset, singleLength).CopyTo(frameBuffer.AsSpan(1));
 
                 Status status = server.Send(
                     session.TransportPeer.NetworkId,
                     session.TransportPeer.ConnectionId,
                     head.Channel,
-                    frameBuffer.AsSpan(0, frameLen));
+                    frameBuffer.AsSpan(0, singleFrameLen));
 
                 if (status == Status.Ok) {
                     head.FragmentIndex++;
@@ -719,8 +914,8 @@ public sealed class NetworkServer : IDisposable {
         session.ReleaseQueuedBytes(message.PayloadLength);
         Interlocked.Add(ref queuedSendBytes, -message.PayloadLength);
         Interlocked.Decrement(ref queuedMessageCount);
-        if (message.Buffer is not null)
-            ArrayPool<byte>.Shared.Return(message.Buffer);
+        if (message.Shared is not null) message.Shared.Release();
+        else if (message.Buffer is not null) ArrayPool<byte>.Shared.Return(message.Buffer);
     }
 
     private bool TryReserveMessageSlot() {
@@ -750,16 +945,20 @@ public sealed class NetworkServer : IDisposable {
         }
     }
 
-    private async Task DispatchMessagesAsync(Action<NetworkEvent> handler) {
+    private async Task DispatchMessagesAsync(Func<NetworkEvent, bool> handler) {
         ChannelReader<NetworkEvent> reader = incoming.Reader;
         CancellationToken token = cancellation.Token;
         try {
             while (await reader.WaitToReadAsync(token).ConfigureAwait(false)) {
                 while (reader.TryRead(out NetworkEvent message)) {
+                    bool taken = false;
                     try {
-                        handler(message);
+                        taken = handler(message);
                     } catch (Exception error) {
                         Log.Error($"Packet handler failed: {error.Message}");
+                    } finally {
+                        if (!taken && message.PooledBuffer is { } rented)
+                            ArrayPool<byte>.Shared.Return(rented);
                     }
                 }
             }

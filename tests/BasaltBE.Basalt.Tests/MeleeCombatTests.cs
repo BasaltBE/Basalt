@@ -66,7 +66,7 @@ public sealed class MeleeCombatTests {
         attackerMovement.VerticalCollision = true;
         Attack(attacker, inventory, victim);
         Assert.Equal(100f - 14.25f, health.Current, 4);
-        List<AnimateAction> normalActions = DrainAnimateActions(fixture.Server.Network, attacker.Peer);
+        List<AnimateAction> normalActions = DrainAnimateActions(attacker);
         Assert.DoesNotContain(AnimateAction.CriticalHit, normalActions);
         Assert.Contains(AnimateAction.MagicCriticalHit, normalActions);
 
@@ -76,7 +76,7 @@ public sealed class MeleeCombatTests {
         attackerMovement.Motion.Y = -0.2f;
         Attack(attacker, inventory, victim);
         Assert.Equal(100f - 14.25f - 21.375f, health.Current, 4);
-        List<AnimateAction> critActions = DrainAnimateActions(fixture.Server.Network, attacker.Peer);
+        List<AnimateAction> critActions = DrainAnimateActions(attacker);
         Assert.Contains(AnimateAction.CriticalHit, critActions);
         Assert.Contains(AnimateAction.MagicCriticalHit, critActions);
     }
@@ -421,19 +421,10 @@ public sealed class MeleeCombatTests {
         }, 0, null);
     }
 
-    private static List<AnimateAction> DrainAnimateActions(NetworkManager network, NetworkPeer peer) {
+    private static List<AnimateAction> DrainAnimateActions(Player player) {
         List<AnimateAction> actions = [];
-        FieldInfo field = typeof(NetworkManager).GetField("outgoingPackets", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        object queues = field.GetValue(network)!;
-        MethodInfo tryGet = queues.GetType().GetMethod("TryGetValue")!;
-        object?[] args = [peer, null];
-        if ((bool)tryGet.Invoke(queues, args)! && args[1] is not null) {
-            object queue = args[1]!;
-            FieldInfo reliableField = queue.GetType().GetField("Reliable", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
-            object reliable = reliableField.GetValue(queue)!;
-            PropertyInfo writtenMemory = reliable.GetType().GetProperty("WrittenMemory", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
-            MethodInfo clear = reliable.GetType().GetMethod("Clear", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
-            ReadOnlyMemory<byte> payload = (ReadOnlyMemory<byte>)writtenMemory.GetValue(reliable)!;
+        if (player.OutgoingPackets is { } queue) {
+            ReadOnlyMemory<byte> payload = queue.Reliable.WrittenMemory;
             int offset = 0;
             BinaryReader reader = new(payload.Span, ref offset);
             while (reader.Remaining > 0) {
@@ -447,7 +438,7 @@ public sealed class MeleeCombatTests {
                 }
                 offset = end;
             }
-            clear.Invoke(reliable, null);
+            queue.Reliable.Clear();
         }
         return actions;
     }

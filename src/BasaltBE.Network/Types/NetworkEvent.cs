@@ -6,4 +6,6 @@ public readonly record struct NetworkEvent(
     NetworkEventType Type,
     NetworkPeer Peer,
     DeliveryMode Delivery,
-    ReadOnlyMemory<byte> Payload);
+    ReadOnlyMemory<byte> Payload) {
+    internal byte[]? PooledBuffer { get; init; }
+}
