@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using BinaryReader = Basalt.Binary.BinaryReader;
 using BinaryWriter = Basalt.Binary.BinaryWriter;
 
@@ -5,6 +6,7 @@ namespace BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 
 public sealed class BiomeStorage {
     public const int CellCount = BlockStorage.CellCount;
+    const int PaletteDictionaryThreshold = 16;
 
     ushort[]? indices;
     List<int>? palette;
@@ -33,12 +35,12 @@ public sealed class BiomeStorage {
             }
 
             indices = new ushort[CellCount];
-            palette = [singletonBiome];
-            paletteIndices = new Dictionary<int, ushort> { [singletonBiome] = 0 };
+            palette = new List<int>(4) { singletonBiome };
         }
 
+        List<int> biomePalette = palette!;
         ushort oldIndex = indices[index];
-        int oldBiome = palette![oldIndex];
+        int oldBiome = biomePalette[oldIndex];
         if (oldBiome == biome) {
             return;
         }
@@ -51,17 +53,32 @@ public sealed class BiomeStorage {
             nonDefaultCount--;
         }
 
-        if (!paletteIndices!.TryGetValue(biome, out ushort paletteIndex)) {
-            if (palette!.Count > CellCount) {
+        int paletteIndex;
+        if (paletteIndices is null) {
+            paletteIndex = biomePalette.IndexOf(biome);
+        } else if (paletteIndices.TryGetValue(biome, out ushort existingIndex)) {
+            paletteIndex = existingIndex;
+        } else {
+            paletteIndex = -1;
+        }
+
+        if (paletteIndex < 0) {
+            if (biomePalette.Count > CellCount) {
                 throw new InvalidOperationException("A subchunk cannot contain more unique biomes than cells.");
             }
 
-            paletteIndex = checked((ushort)palette.Count);
-            palette.Add(biome);
-            paletteIndices.Add(biome, paletteIndex);
+            paletteIndex = biomePalette.Count;
+            biomePalette.Add(biome);
+            if (paletteIndices is not null) {
+                paletteIndices.Add(biome, checked((ushort)paletteIndex));
+            } else if (biomePalette.Count > PaletteDictionaryThreshold) {
+                paletteIndices = new Dictionary<int, ushort>(biomePalette.Count);
+                for (int i = 0; i < biomePalette.Count; i++)
+                    paletteIndices.TryAdd(biomePalette[i], checked((ushort)i));
+            }
         }
 
-        indices[index] = paletteIndex;
+        indices[index] = checked((ushort)paletteIndex);
     }
 
     public void Serialize(ref BinaryWriter writer, ChunkSerializationMode mode = ChunkSerializationMode.Network) {
@@ -140,11 +157,12 @@ public sealed class BiomeStorage {
 
         BiomeStorage storage = new();
         storage.palette = new List<int>(paletteCount);
-        storage.paletteIndices = new Dictionary<int, ushort>(paletteCount);
+        if (paletteCount > PaletteDictionaryThreshold)
+            storage.paletteIndices = new Dictionary<int, ushort>(paletteCount);
         for (int i = 0; i < paletteCount; i++) {
             int biome = mode == ChunkSerializationMode.Network ? reader.ReadZigZag() : reader.ReadInt32(true);
             storage.palette.Add(biome);
-            storage.paletteIndices.Add(biome, checked((ushort)i));
+            storage.paletteIndices?.TryAdd(biome, checked((ushort)i));
         }
 
         int paletteEnd = reader.Offset;
@@ -159,12 +177,16 @@ public sealed class BiomeStorage {
         } else {
             int defaultIndex = storage.palette.IndexOf(0);
             uint mask = (1u << bitsPerBiome) - 1;
+            int fullWords = CellCount / valuesPerWord;
             int cellIndex = 0;
             int defaultCount = 0;
-            for (int i = 0; i < wordCount; i++) {
-                uint word = reader.ReadUInt32(true);
-                int count = Math.Min(valuesPerWord, CellCount - cellIndex);
-                for (int valueIndex = 0; valueIndex < count; valueIndex++, cellIndex++, word >>= bitsPerBiome) {
+            ReadOnlySpan<uint> words = BitConverter.IsLittleEndian
+                ? MemoryMarshal.Cast<byte, uint>(reader.Buffer.Slice(wordsOffset, wordBytes))
+                : default;
+
+            for (int i = 0; i < fullWords; i++) {
+                uint word = BitConverter.IsLittleEndian ? words[i] : reader.ReadUInt32(true);
+                for (int valueIndex = 0; valueIndex < valuesPerWord; valueIndex++, cellIndex++, word >>= bitsPerBiome) {
                     ushort paletteIndex = (ushort)(word & mask);
                     if (paletteIndex >= paletteCount) throw new InvalidDataException("Biome palette index is out of range.");
 
@@ -172,6 +194,18 @@ public sealed class BiomeStorage {
                     if (paletteIndex == defaultIndex) defaultCount++;
                 }
             }
+
+            if (cellIndex < CellCount) {
+                uint word = BitConverter.IsLittleEndian ? words[fullWords] : reader.ReadUInt32(true);
+                for (; cellIndex < CellCount; cellIndex++, word >>= bitsPerBiome) {
+                    ushort paletteIndex = (ushort)(word & mask);
+                    if (paletteIndex >= paletteCount) throw new InvalidDataException("Biome palette index is out of range.");
+
+                    indices[cellIndex] = paletteIndex;
+                    if (paletteIndex == defaultIndex) defaultCount++;
+                }
+            }
+
             storage.nonDefaultCount = CellCount - defaultCount;
         }
         reader.Offset = paletteEnd;

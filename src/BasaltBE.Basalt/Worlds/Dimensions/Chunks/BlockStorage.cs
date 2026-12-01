@@ -75,8 +75,8 @@ public sealed class BlockStorage {
 
         if (!MayHaveObservers && permutation.Identifier == "minecraft:observer") MayHaveObservers = true;
         if (previous.Identifier != permutation.Identifier) {
-            if (BlockPalette.HasRandomTicks(previous.Identifier)) RandomTickCount--;
-            if (BlockPalette.HasRandomTicks(permutation.Identifier)) RandomTickCount++;
+            if (previous.HasRandomTicks()) RandomTickCount--;
+            if (permutation.HasRandomTicks()) RandomTickCount++;
         }
 
         bool wasAir = previous == Air;
@@ -85,6 +85,16 @@ public sealed class BlockStorage {
             nonAirCount++;
         } else if (!wasAir && isAir) {
             nonAirCount--;
+            if (nonAirCount == 0) {
+                indices = null;
+                implicitPermutation = Air;
+                palette = null;
+                paletteIndices = null;
+                nativePaletteNbt = null;
+                nativeImplicitNbt = null;
+                MayHaveObservers = false;
+                return;
+            }
         }
 
         int paletteIndex;
@@ -194,7 +204,7 @@ public sealed class BlockStorage {
 
             if (permutation.Identifier == "minecraft:observer") storage.MayHaveObservers = true;
             paletteCounts[i] = (permutation != Air ? 1u : 0u) |
-                (BlockPalette.HasRandomTicks(permutation.Identifier) ? 1u << randomTickShift : 0u);
+                (permutation.HasRandomTicks() ? 1u << randomTickShift : 0u);
             if (paletteCount == 1) {
                 storage.implicitPermutation = permutation;
                 storage.nativeImplicitNbt = nativeNbt;
@@ -218,11 +228,26 @@ public sealed class BlockStorage {
             } else {
                 counts = 0;
                 uint mask = (1u << bitsPerBlock) - 1;
+                int fullWords = CellCount / valuesPerWord;
                 int cellIndex = 0;
-                for (int wordIndex = 0; wordIndex < wordCount; wordIndex++) {
-                    uint word = reader.ReadUInt32(true);
-                    int count = Math.Min(valuesPerWord, CellCount - cellIndex);
-                    for (int valueIndex = 0; valueIndex < count; valueIndex++, cellIndex++, word >>= bitsPerBlock) {
+                ReadOnlySpan<uint> words = BitConverter.IsLittleEndian
+                    ? MemoryMarshal.Cast<byte, uint>(reader.Buffer.Slice(wordsOffset, wordBytes))
+                    : default;
+
+                for (int wordIndex = 0; wordIndex < fullWords; wordIndex++) {
+                    uint word = BitConverter.IsLittleEndian ? words[wordIndex] : reader.ReadUInt32(true);
+                    for (int valueIndex = 0; valueIndex < valuesPerWord; valueIndex++, cellIndex++, word >>= bitsPerBlock) {
+                        ushort paletteIndex = (ushort)(word & mask);
+                        if (paletteIndex >= paletteCount) throw new InvalidDataException("Block palette index is out of range.");
+
+                        indices[cellIndex] = paletteIndex;
+                        counts += paletteCounts[paletteIndex];
+                    }
+                }
+
+                if (cellIndex < CellCount) {
+                    uint word = BitConverter.IsLittleEndian ? words[fullWords] : reader.ReadUInt32(true);
+                    for (; cellIndex < CellCount; cellIndex++, word >>= bitsPerBlock) {
                         ushort paletteIndex = (ushort)(word & mask);
                         if (paletteIndex >= paletteCount) throw new InvalidDataException("Block palette index is out of range.");
 
@@ -240,7 +265,7 @@ public sealed class BlockStorage {
     }
 
     static void WritePermutation(ref BinaryWriter writer, BlockPermutation permutation) =>
-        NbtCodec.Write(CreatePermutationTag(permutation), ref writer, Options.LittleEndian);
+        writer.WriteBytes(permutation.GetLevelDbNbt());
 
     internal static CompoundTag CreatePermutationTag(BlockPermutation permutation) {
         CompoundTag state = new();

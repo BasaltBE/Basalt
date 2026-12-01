@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using BasaltBE.Basalt.Blocks.Types;
+using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using Basalt.Binary;
 using BasaltBE.Nbt.Types;
 using BinaryWriter = Basalt.Binary.BinaryWriter;
@@ -49,6 +50,47 @@ public sealed class BlockPermutation {
 
     [JsonIgnore]
     private CachedCollision? collisionCache;
+
+    [JsonIgnore]
+    private byte[]? levelDbNbt;
+
+    [JsonIgnore]
+    private byte blocksHeightFlag;
+
+    [JsonIgnore]
+    private byte randomTickFlag;
+
+    internal byte[] GetLevelDbNbt() {
+        if (levelDbNbt is { } cached) return cached;
+
+        CompoundTag tag = BlockStorage.CreatePermutationTag(this);
+        byte[] encoded = new byte[tag.GetSize(Options.LittleEndian)];
+        int offset = 0;
+        BasaltBE.Nbt.Nbt.Write(tag, encoded, ref offset, Options.LittleEndian);
+        if (BlockPalette.Frozen || !BlockPalette.IsCustomBlock(Identifier))
+            levelDbNbt = encoded;
+        return encoded;
+    }
+
+    internal bool BlocksHeight() {
+        byte cached = blocksHeightFlag;
+        if (cached != 0) return cached == 2;
+
+        bool blocks = BlockPalette.FindType(Identifier) is { Opacity: > 0 } or { Solid: true } or { Liquid: true };
+        if (BlockPalette.Frozen || !BlockPalette.IsCustomBlock(Identifier))
+            blocksHeightFlag = blocks ? (byte)2 : (byte)1;
+        return blocks;
+    }
+
+    internal bool HasRandomTicks() {
+        byte cached = randomTickFlag;
+        if (cached != 0) return cached == 2;
+
+        bool randomTicks = BlockPalette.HasRandomTicks(Identifier);
+        if (BlockPalette.Frozen)
+            randomTickFlag = randomTicks ? (byte)2 : (byte)1;
+        return randomTicks;
+    }
 
     internal CachedCollision GetCollisionInfo() {
         if (collisionCache is { } cached) return cached;

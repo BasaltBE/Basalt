@@ -346,10 +346,10 @@ public sealed class Chunk(int x, int z) {
         ChunkStorageEntry[] entries = new ChunkStorageEntry[entryCount];
         int entryIndex = 0;
 
-        using (BinaryStream stream = BinaryStream.Rent(64 * 1024)) {
+        using BinaryStream stream = BinaryStream.Rent(64 * 1024);
+        {
             BinaryWriter writer = stream.GetWriter();
-            string airIdentifier = BlockStorage.Air.Identifier;
-            bool airBlocksHeight = BlockPalette.FindType(airIdentifier) is { Opacity: > 0 } or { Solid: true } or { Liquid: true };
+            bool airBlocksHeight = BlockStorage.Air.BlocksHeight();
             Span<byte> paletteHeights = subChunks is null ? [] : stackalloc byte[BlockStorage.CellCount + 1];
             Span<ushort> heights = stackalloc ushort[256];
             heights.Clear();
@@ -361,10 +361,7 @@ public sealed class Chunk(int x, int z) {
                 BlockStorage? layer = GetSubChunk(subChunkY)?.BaseLayer;
                 BlockPermutation? uniform = layer is null ? BlockStorage.Air : layer.UniformPermutation;
                 if (uniform is not null) {
-                    string identifier = uniform.Identifier;
-                    bool solid = identifier == airIdentifier
-                        ? airBlocksHeight
-                        : BlockPalette.FindType(identifier) is { Opacity: > 0 } or { Solid: true } or { Liquid: true };
+                    bool solid = uniform == BlockStorage.Air ? airBlocksHeight : uniform.BlocksHeight();
                     if (!solid) continue;
 
                     ushort height = checked((ushort)(baseY + top - minimumY + 1));
@@ -390,9 +387,7 @@ public sealed class Chunk(int x, int z) {
                         int paletteIndex = indices[column + localY];
                         ref byte heightType = ref classified[paletteIndex];
                         if (heightType == 0) {
-                            string identifier = palette[paletteIndex].Identifier;
-                            heightType = BlockPalette.FindType(identifier) is { Opacity: > 0 } or { Solid: true } or { Liquid: true }
-                                ? (byte)2 : (byte)1;
+                            heightType = palette[paletteIndex].BlocksHeight() ? (byte)2 : (byte)1;
                         }
                         if (heightType == 1) continue;
 
@@ -431,14 +426,14 @@ public sealed class Chunk(int x, int z) {
         for (int subChunkY = minimumSubChunkY; subChunkY < endSubChunkY; subChunkY++) {
             if (GetSubChunk(subChunkY) is not { Empty: false } subChunk) continue;
 
-            using BinaryStream stream = BinaryStream.Rent(64 * 1024);
+            stream.Offset = 0;
             BinaryWriter writer = stream.GetWriter();
             subChunk.Serialize(ref writer, checked((sbyte)subChunkY), ChunkSerializationMode.LevelDb);
             entries[entryIndex++] = new ChunkStorageEntry(ChunkStorageType.SubChunk, checked((sbyte)subChunkY), stream.Buffer[..stream.Offset].ToArray());
         }
 
         if (blockActors is { Count: > 0 }) {
-            using BinaryStream stream = BinaryStream.Rent(64 * 1024);
+            stream.Offset = 0;
             BinaryWriter writer = stream.GetWriter();
             if (actors is not null) {
                 foreach (BlockActor actor in actors.Values) actor.OnWrite(actor.Nbt);

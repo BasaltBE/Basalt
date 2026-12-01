@@ -113,20 +113,15 @@ public sealed class SubChunk {
 
     public void Serialize(ref BinaryWriter writer, sbyte index, ChunkSerializationMode mode = ChunkSerializationMode.Network) {
         int layerCount = layers?.Count ?? 0;
-        if (layerCount > 2) {
-            throw new InvalidOperationException("A subchunk supports two block layers.");
-        }
+        if (layerCount > 2) throw new InvalidOperationException("A subchunk supports two block layers.");
+
+        while (layerCount > 0 && layers![layerCount - 1].Empty) layerCount--;
 
         writer.WriteUInt8(9);
         writer.WriteUInt8((byte)layerCount);
         writer.WriteInt8(index);
-        if (layers is null) {
-            return;
-        }
 
-        foreach (BlockStorage layer in layers) {
-            layer.Serialize(ref writer, mode);
-        }
+        for (int i = 0; i < layerCount; i++) layers![i].Serialize(ref writer, mode);
     }
 
     public static SubChunk Deserialize(
