@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Security.Cryptography;
 
 namespace BasaltBE.Basalt.Network.Types;
 
@@ -20,7 +19,6 @@ internal sealed class PooledBufferStream : Stream {
 
     internal void Clear() {
         ObjectDisposedException.ThrowIf(buffer.Length == 0, this);
-        CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length + prefixLength));
         length = 0;
     }
 
@@ -45,7 +43,6 @@ internal sealed class PooledBufferStream : Stream {
             byte[] expanded = ArrayPool<byte>.Shared.Rent(Math.Max(required, checked(buffer.Length * 2)));
             buffer.AsSpan(0, length + prefixLength).CopyTo(expanded);
             value.CopyTo(expanded.AsSpan(length + prefixLength));
-            CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length + prefixLength));
             ArrayPool<byte>.Shared.Return(buffer);
             buffer = expanded;
             length = required - prefixLength;
@@ -73,7 +70,6 @@ internal sealed class PooledBufferStream : Stream {
 
     protected override void Dispose(bool disposing) {
         if (buffer.Length != 0) {
-            CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length + prefixLength));
             ArrayPool<byte>.Shared.Return(buffer);
             buffer = [];
             length = 0;

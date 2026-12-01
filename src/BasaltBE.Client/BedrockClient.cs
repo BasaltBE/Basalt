@@ -16,6 +16,7 @@ using BasaltBE.Protocol.Attributes;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
+using Snappier;
 using BinaryReader = Basalt.Binary.BinaryReader;
 using BinaryWriter = Basalt.Binary.BinaryWriter;
 
@@ -234,11 +235,19 @@ public sealed class BedrockClient : IAsyncDisposable {
         batchWriter.WriteBytes(packetStream.Buffer.Span[..packetStream.Offset]);
         ReadOnlyMemory<byte> batch = batchStream.Buffer[..batchStream.Offset];
 
+        byte[]? snappyBuffer = null;
         try {
-            if (settings?.CompressionAlgorithm == PacketCompressionAlgorithm.Snappy)
-                throw new NotSupportedException("Bedrock Snappy compression is not supported.");
-
-            if (settings is { CompressionAlgorithm: PacketCompressionAlgorithm.ZLib } compression &&
+            if (settings is { CompressionAlgorithm: PacketCompressionAlgorithm.Snappy } snappy &&
+                batch.Length - 1 >= snappy.CompressionThreshold) {
+                ReadOnlySpan<byte> raw = batch.Span[1..];
+                int maxLen = checked(1 + Snappy.GetMaxCompressedLength(raw.Length));
+                snappyBuffer = ArrayPool<byte>.Shared.Rent(maxLen);
+                int written = Snappy.Compress(raw, snappyBuffer.AsSpan(1, maxLen - 1));
+                if (written > 0 && written < raw.Length) {
+                    snappyBuffer[0] = (byte)PacketCompressionAlgorithm.Snappy;
+                    batch = snappyBuffer.AsMemory(0, written + 1);
+                }
+            } else if (settings is { CompressionAlgorithm: PacketCompressionAlgorithm.ZLib } compression &&
                 batch.Length - 1 >= compression.CompressionThreshold) {
                 compressedBatch.WriteByte((byte)PacketCompressionAlgorithm.ZLib);
                 using (DeflateStream deflate = new(compressedBatch, CompressionLevel.Fastest, true))
@@ -248,8 +257,12 @@ public sealed class BedrockClient : IAsyncDisposable {
 
             await transport.SendAsync(batch, DeliveryMode.Reliable, cancellationToken).ConfigureAwait(false);
         } finally {
-            CryptographicOperations.ZeroMemory(compressedBatch.GetBuffer().AsSpan(0, checked((int)compressedBatch.Length)));
-            compressedBatch.SetLength(0);
+            if (snappyBuffer is not null)
+                ArrayPool<byte>.Shared.Return(snappyBuffer);
+            if (compressedBatch.Length > 0) {
+                CryptographicOperations.ZeroMemory(compressedBatch.GetBuffer().AsSpan(0, checked((int)compressedBatch.Length)));
+                compressedBatch.SetLength(0);
+            }
         }
     }
 
@@ -261,6 +274,19 @@ public sealed class BedrockClient : IAsyncDisposable {
         byte marker = payload.Span[0];
         if (marker == unchecked((byte)PacketCompressionAlgorithm.None)) {
             return (payload[1..], null);
+        }
+
+        if (marker == (byte)PacketCompressionAlgorithm.Snappy) {
+            ReadOnlySpan<byte> compressedSnappy = payload.Span[1..];
+            int uncompressedLength = Snappy.GetUncompressedLength(compressedSnappy);
+            byte[] output = ArrayPool<byte>.Shared.Rent(uncompressedLength);
+            try {
+                int written = Snappy.Decompress(compressedSnappy, output.AsSpan(0, uncompressedLength));
+                return (output.AsMemory(0, written), output);
+            } catch {
+                ArrayPool<byte>.Shared.Return(output);
+                throw;
+            }
         }
 
         if (marker != (byte)PacketCompressionAlgorithm.ZLib) {

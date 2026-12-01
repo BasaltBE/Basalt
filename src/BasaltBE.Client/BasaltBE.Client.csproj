@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Data\skin.json" LogicalName="BasaltBE.Client.Data.skin.json" />
+    <PackageReference Include="Snappier" Version="1.3.3" />
     <ProjectReference Include="..\BasaltBE.Network\BasaltBE.Network.csproj" />
     <ProjectReference Include="..\BasaltBE.Protocol\BasaltBE.Protocol.csproj" />
   </ItemGroup>

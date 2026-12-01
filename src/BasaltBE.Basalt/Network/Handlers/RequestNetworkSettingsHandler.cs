@@ -11,9 +11,9 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 [Warmup]
 internal sealed class RequestNetworkSettingsHandler(NetworkManager network) {
-    internal static readonly NetworkSettingsPacket Settings = new() {
-        CompressionThreshold = NetworkManager.CompressionThreshold,
-        CompressionAlgorithm = PacketCompressionAlgorithm.ZLib
+    internal static NetworkSettingsPacket CreateSettings(PacketCompressionAlgorithm algorithm) => new() {
+        CompressionThreshold = algorithm == PacketCompressionAlgorithm.None ? (ushort)0 : NetworkManager.CompressionThreshold,
+        CompressionAlgorithm = algorithm
     };
 
     public void Handle(NetworkPeer peer, Player? player, RequestNetworkSettingsPacket packet) {

@@ -28,6 +28,9 @@ public struct ServerProperties {
     [ServerProperty("Network", 9, "tls-key-path", "Optional ECDSA (P-256/P-384) PEM private key path for HTTPS signaling.")]
     public string TlsPrivateKeyPath;
 
+    [ServerProperty("Network", 10, "compression", "Packet compression algorithm: snappy, zlib, or none.")]
+    public string Compression;
+
     [ServerProperty("Gameplay", 6, "max-players", "Maximum number of players allowed on the server.")]
     public int MaxPlayers;
 
@@ -69,6 +72,7 @@ public struct ServerProperties {
         Tls = false;
         TlsCertificatePath = string.Empty;
         TlsPrivateKeyPath = string.Empty;
+        Compression = "snappy";
         MaxPlayers = 100;
         MaxViewDistance = 32;
         DefaultWorldName = "world";

@@ -341,6 +341,9 @@ public sealed class MultiplayerTransportTests {
             deflate.CopyTo(output);
             batch = output.ToArray();
         }
+        else if (payload.Span[0] == 1) {
+            batch = Snappier.Snappy.DecompressToArray(payload.Span[1..]);
+        }
         else {
             Assert.Equal(0xFF, payload.Span[0]);
             batch = payload[1..].ToArray();
