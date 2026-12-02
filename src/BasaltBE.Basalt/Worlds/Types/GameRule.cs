@@ -4,5 +4,6 @@ public enum GameRule {
     KeepInventory,
     ShowCoordinates,
     FallDamage,
-    TntExplodes
+    TntExplodes,
+    ShowDeathMessages
 }

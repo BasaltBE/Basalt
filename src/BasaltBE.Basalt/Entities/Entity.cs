@@ -8,6 +8,7 @@ using BasaltBE.Basalt.Events.Entities;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Network;
 using BasaltBE.Nbt.Types;
+using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Types;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Types;
@@ -22,6 +23,10 @@ namespace BasaltBE.Basalt.Entities;
 public class Entity {
     private static long nextUniqueId;
     private static long nextRuntimeId = 0;
+    internal const int VoidDepth = 17;
+    private const float VoidDamage = 4;
+    private const ulong VoidDamageInterval = 10;
+    private ulong nextVoidDamageTick;
     EntityTrait[]? traits;
     internal EntityMovementTrait? Movement;
     internal EntityRidingTrait? Riding;
@@ -330,6 +335,30 @@ public class Entity {
     public virtual void Tick() {
         using ProfilerZone profile = Profiler.Zone("Entity.Tick");
         SimulationAge++;
+        if (SpawnedDimension is not { } voidDimension || Position.Y >= voidDimension.MinimumY - VoidDepth) {
+            nextVoidDamageTick = 0;
+        } else if (!Dead && SimulationAge >= nextVoidDamageTick) {
+            nextVoidDamageTick = SimulationAge + VoidDamageInterval;
+            if (this is Player voidPlayer) {
+                if (voidPlayer.GameType is GameType.Survival or GameType.Adventure)
+                    GetTrait<EntityHealthTrait>()?.ApplyDamage(VoidDamage, EntityDamageCause.Void);
+                if (Dead) return;
+            } else {
+                bool canceled = false;
+                if (voidDimension.Events is { } events && events.HasSubscribers<EntityHurtEvent>()) {
+                    EntityHurtEvent hurt = new(this, null, VoidDamage, EntityDamageCause.Void);
+                    events.Emit(hurt);
+                    canceled = hurt.IsCanceled();
+                }
+
+                if (!ReferenceEquals(SpawnedDimension, voidDimension)) return;
+                if (!canceled && Position.Y < voidDimension.MinimumY - VoidDepth) {
+                    Despawn();
+                    return;
+                }
+            }
+        }
+
         if (traits is { } currentTraits) {
             foreach (EntityTrait trait in currentTraits) trait.Tick();
         }

@@ -258,7 +258,8 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     }
 
     public override void OnMove() {
-        if (Entity is not Player player || player.Dead || Entity.GetFluidContact().WaterDepth > 0) {
+        if (Entity is not Player player || player.Dead || player.Position.Y < player.Dimension.MinimumY ||
+            Entity.GetFluidContact().WaterDepth > 0) {
             ResetFallDamage();
             return;
         }
@@ -370,11 +371,11 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             ).Identifier == "minecraft:magma"
                 ? "magma"
                 : cause switch {
-            EntityDamageCause.FireTick => "fire_tick",
-            EntityDamageCause.Entity => "entity_attack",
-            EntityDamageCause.Projectile => "projectile",
-            _ => cause.ToString().ToLowerInvariant()
-        };
+                    EntityDamageCause.FireTick => "fire_tick",
+                    EntityDamageCause.Entity => "entity_attack",
+                    EntityDamageCause.Projectile => "projectile",
+                    _ => cause.ToString().ToLowerInvariant()
+                };
         if (Entity is Player) Entity.GetTrait<PlayerHungerTrait>()?.AddExhaustion(damage * 0.1f);
         if (entityHit) {
             lastAttackDamage = amount;
@@ -411,6 +412,17 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 Entity.Dead = true;
                 Entity.OnDeath(death);
             }
+            if (!survived && death.Message is { Length: > 0 } message && Entity.SpawnedDimension is { } deathDimension &&
+                deathDimension.World?.GameRules.Get(GameRule.ShowDeathMessages) != false) {
+                Server? server = (Entity as Player)?.Network.Server ?? deathDimension.World?.Server;
+                server?.Broadcast(new TextPacket {
+                    Type = death.LocalizeMessage ? TextMessageType.Translate : TextMessageType.Raw,
+                    Localize = death.LocalizeMessage,
+                    Message = message,
+                    Parameters = death.MessageParameters
+                });
+            }
+
             if (Entity is Player player && Entity.SpawnedDimension is { } playerDimension) {
                 playerDimension.Broadcast(new ActorEventPacket {
                     TargetRuntimeId = Entity.RuntimeId,
