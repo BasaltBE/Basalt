@@ -72,6 +72,7 @@ public sealed class Player : Entity, IDisposable {
     internal bool NetworkConnected;
     internal NetworkManager.OutgoingPacketQueue? OutgoingPackets;
     internal bool TransferPendingInput;
+    internal PlayerChunkRenderingTrait? ChunkRendering;
     readonly FormManager forms;
     private Scoreboard?[]? scoreboards;
 
@@ -119,7 +120,7 @@ public sealed class Player : Entity, IDisposable {
     }
 
     public override void Tick() {
-        if (GetTrait<EntityMovementTrait>() is { } movement) movement.PlayerCombatMotion = default;
+        if (Movement is { } movement) movement.PlayerCombatMotion = default;
         base.Tick();
         if (!Spawned || Disposed || scoreboards is null) return;
 
@@ -207,7 +208,7 @@ public sealed class Player : Entity, IDisposable {
             Dimension.Broadcast(new UpdatePlayerGameTypePacket {
                 GameType = gameType,
                 TargetPlayerUniqueId = UniqueId,
-                Tick = GetTrait<EntityMovementTrait>()?.InputTick ?? 0
+                Tick = Movement?.InputTick ?? 0
             }, this);
         }
 
@@ -267,7 +268,7 @@ public sealed class Player : Entity, IDisposable {
         Position.Y = position.Y;
         Position.Z = position.Z;
 
-        if (GetTrait<EntityMovementTrait>() is { } movement) {
+        if (Movement is { } movement) {
             movement.Motion.X = 0;
             movement.Motion.Y = 0;
             movement.Motion.Z = 0;
@@ -285,7 +286,7 @@ public sealed class Player : Entity, IDisposable {
             Rotation = Rotation,
             HeadRotation = HeadRotation,
             PositionMode = 1,
-            Tick = GetTrait<EntityMovementTrait>()?.InputTick ?? 0
+            Tick = Movement?.InputTick ?? 0
         };
         SendPacket(update);
         Dimension.Broadcast(update, this, exclude: this);
@@ -321,7 +322,7 @@ public sealed class Player : Entity, IDisposable {
             throw new InvalidOperationException("The target world already contains this player's identity.");
 
         OpenedContainer?.Close(this);
-        GetTrait<PlayerChunkRenderingTrait>()?.UnloadChunks();
+        ChunkRendering?.UnloadChunks();
         OnDespawn();
         sourceWorld.RemovePlayer(this);
 
@@ -340,7 +341,7 @@ public sealed class Player : Entity, IDisposable {
         SetFlag(ActorFlag.Gliding, false);
         SetFlag(ActorFlag.Crawling, false);
 
-        if (GetTrait<EntityMovementTrait>() is { } movement) {
+        if (Movement is { } movement) {
             movement.Motion.X = 0;
             movement.Motion.Y = 0;
             movement.Motion.Z = 0;
@@ -366,7 +367,7 @@ public sealed class Player : Entity, IDisposable {
             });
         }
 
-        ulong inputTick = GetTrait<EntityMovementTrait>()?.InputTick ?? 0;
+        ulong inputTick = Movement?.InputTick ?? 0;
         SendPacket(new MovePlayerPacket {
             PlayerRuntimeId = RuntimeId,
             Position = GetHeadPosition(),

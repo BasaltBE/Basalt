@@ -214,6 +214,12 @@ public sealed partial class Dimension : IDisposable {
         }
     }
 
+    internal void RemoveChunkViewers(Player player, ReadOnlySpan<long> chunkKeys) {
+        lock (playersSync) {
+            foreach (long key in chunkKeys) RemoveChunkViewerLocked(player, key);
+        }
+    }
+
     void RemoveChunkViewerLocked(Player player, long key) {
         if (!chunkViewers.TryGetValue(key, out Player[]? current)) return;
 
@@ -392,7 +398,7 @@ public sealed partial class Dimension : IDisposable {
         try {
             foreach (Player viewer in currentPlayers) {
                 if (!viewer.Spawned || viewer.Disposed || ReferenceEquals(viewer, exclude) ||
-                    !ReferenceEquals(viewer, entity) && viewer.GetTrait<PlayerChunkRenderingTrait>()?.Viewing(entity) != true)
+                    !ReferenceEquals(viewer, entity) && viewer.ChunkRendering?.Viewing(entity) != true)
                     continue;
                 recipients.Add(viewer);
             }
@@ -439,7 +445,7 @@ public sealed partial class Dimension : IDisposable {
     }
 
     internal void RemovePlayer(Player player) {
-        player.GetTrait<PlayerChunkRenderingTrait>()?.OnDespawn();
+        player.ChunkRendering?.OnDespawn();
         lock (playersSync) {
             Player[] current = players;
             int index = Array.IndexOf(current, player);
@@ -1043,7 +1049,7 @@ public sealed partial class Dimension : IDisposable {
                     if (player.Disposed) continue;
 
                     try {
-                        if (player.GetTrait<PlayerChunkRenderingTrait>()?.SendReadyChunk() == true) sentChunk = true;
+                        if (player.ChunkRendering?.SendReadyChunk() == true) sentChunk = true;
                     } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
                         player.Network.RemovePlayer(player.Peer);
                     }

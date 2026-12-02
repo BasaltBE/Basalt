@@ -277,13 +277,14 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         Vector3 maximum = new(position.X + width * 0.5f, position.Y + height, position.Z + width * 0.5f);
         BlockPermutation? previous = null;
         BlockCollisionBox[] previousBoxes = [];
+        Chunk? cachedChunk = null;
+        int cachedChunkX = int.MinValue;
+        int cachedChunkZ = int.MinValue;
         for (int pass = 0; pass < 3; pass++) {
             int axis = pass == 0 ? 1 : pass == 1 ? 0 : 2;
             float delta = motion[axis];
             if (delta == 0) continue;
 
-            int first = (axis + 1) % 3;
-            int second = (axis + 2) % 3;
             Vector3 sweptMinimum = minimum;
             Vector3 sweptMaximum = maximum;
             sweptMinimum[axis] += Math.Min(0, delta);
@@ -294,9 +295,6 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
             int maxY = Math.Min(dimension.MaximumY, (int)MathF.Floor(sweptMaximum.Y - CollisionEpsilon));
             int minZ = (int)MathF.Floor(sweptMinimum.Z + CollisionEpsilon);
             int maxZ = (int)MathF.Floor(sweptMaximum.Z - CollisionEpsilon);
-            Chunk? cachedChunk = null;
-            int cachedChunkX = int.MinValue;
-            int cachedChunkZ = int.MinValue;
             for (int x = minX; x <= maxX && delta != 0; x++) {
                 int chunkX = x >> 4;
                 int localX = x & 15;
@@ -320,27 +318,48 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
                                 sectionY = subY;
                                 section = chunk.GetSubChunk(subY);
                             }
-                            if (section is null) continue;
+                            if (section is null || section.Empty) {
+                                y = (subY << 4) + 15;
+                                continue;
+                            }
                             BlockPermutation permutation = section.GetPermutationAt(column + (y & 15));
                             if (permutation != previous) {
                                 previous = permutation;
                                 previousBoxes = permutation.GetCollisionInfo().Boxes;
                             }
                             boxes = previousBoxes;
+                            if (boxes.Length == 0) continue;
                         } else {
                             boxes = CachedCollision.FullCubeBoxes;
                         }
+
                         for (int boxIndex = 0; boxIndex < boxes.Length; boxIndex++) {
                             BlockCollisionBox box = boxes[boxIndex];
-                            Vector3 blockMin = new(x + box.MinX, y + box.MinY, z + box.MinZ);
-                            Vector3 blockMax = new(x + box.MaxX, y + box.MaxY, z + box.MaxZ);
-                            if (maximum[first] <= blockMin[first] + CollisionEpsilon || minimum[first] >= blockMax[first] - CollisionEpsilon ||
-                                maximum[second] <= blockMin[second] + CollisionEpsilon || minimum[second] >= blockMax[second] - CollisionEpsilon)
-                                continue;
-                            if (delta > 0 && maximum[axis] <= blockMin[axis] + CollisionEpsilon)
-                                delta = Math.Min(delta, Math.Max(0, blockMin[axis] - maximum[axis]));
-                            else if (delta < 0 && minimum[axis] >= blockMax[axis] - CollisionEpsilon)
-                                delta = Math.Max(delta, Math.Min(0, blockMax[axis] - minimum[axis]));
+                            if (axis == 1) {
+                                if (maximum.X <= x + box.MinX + CollisionEpsilon || minimum.X >= x + box.MaxX - CollisionEpsilon ||
+                                    maximum.Z <= z + box.MinZ + CollisionEpsilon || minimum.Z >= z + box.MaxZ - CollisionEpsilon)
+                                    continue;
+                                if (delta > 0 && maximum.Y <= y + box.MinY + CollisionEpsilon)
+                                    delta = Math.Min(delta, Math.Max(0, y + box.MinY - maximum.Y));
+                                else if (delta < 0 && minimum.Y >= y + box.MaxY - CollisionEpsilon)
+                                    delta = Math.Max(delta, Math.Min(0, y + box.MaxY - minimum.Y));
+                            } else if (axis == 0) {
+                                if (maximum.Y <= y + box.MinY + CollisionEpsilon || minimum.Y >= y + box.MaxY - CollisionEpsilon ||
+                                    maximum.Z <= z + box.MinZ + CollisionEpsilon || minimum.Z >= z + box.MaxZ - CollisionEpsilon)
+                                    continue;
+                                if (delta > 0 && maximum.X <= x + box.MinX + CollisionEpsilon)
+                                    delta = Math.Min(delta, Math.Max(0, x + box.MinX - maximum.X));
+                                else if (delta < 0 && minimum.X >= x + box.MaxX - CollisionEpsilon)
+                                    delta = Math.Max(delta, Math.Min(0, x + box.MaxX - minimum.X));
+                            } else {
+                                if (maximum.X <= x + box.MinX + CollisionEpsilon || minimum.X >= x + box.MaxX - CollisionEpsilon ||
+                                    maximum.Y <= y + box.MinY + CollisionEpsilon || minimum.Y >= y + box.MaxY - CollisionEpsilon)
+                                    continue;
+                                if (delta > 0 && maximum.Z <= z + box.MinZ + CollisionEpsilon)
+                                    delta = Math.Min(delta, Math.Max(0, z + box.MinZ - maximum.Z));
+                                else if (delta < 0 && minimum.Z >= z + box.MaxZ - CollisionEpsilon)
+                                    delta = Math.Max(delta, Math.Min(0, z + box.MaxZ - minimum.Z));
+                            }
                         }
                     }
                 }

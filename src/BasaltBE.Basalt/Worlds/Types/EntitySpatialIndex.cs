@@ -82,10 +82,16 @@ internal sealed class EntitySpatialIndex {
 
     internal void Collect(HashSet<long> loadedChunks, List<Entity> destination) {
         destination.Clear();
-        if (chunks.Count == 0) return;
+        if (chunks.Count == 0 || loadedChunks.Count == 0) return;
 
-        foreach (long key in loadedChunks) {
-            if (chunks.TryGetValue(key, out List<Entity>? bucket)) destination.AddRange(bucket);
+        if (chunks.Count < loadedChunks.Count) {
+            foreach ((long key, List<Entity> bucket) in chunks) {
+                if (loadedChunks.Contains(key)) destination.AddRange(bucket);
+            }
+        } else {
+            foreach (long key in loadedChunks) {
+                if (chunks.TryGetValue(key, out List<Entity>? bucket)) destination.AddRange(bucket);
+            }
         }
     }
 

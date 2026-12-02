@@ -22,7 +22,9 @@ public sealed class Chunk(int x, int z) {
         for (int index = 0; index < DefaultNetworkBiomes.Length; index += 2) DefaultNetworkBiomes[index] = 1;
     }
 
-    Dictionary<int, SubChunk>? subChunks;
+    SubChunk?[]? subChunks;
+    int subChunkBaseY;
+    int subChunkCount;
     byte[]? upperBiomeData;
     internal Dictionary<(int X, int Y, int Z), CompoundTag>? blockActors;
     Dictionary<(int X, int Y, int Z), BlockActor>? actors;
@@ -37,36 +39,25 @@ public sealed class Chunk(int x, int z) {
 
     public readonly int X = x;
     public readonly int Z = z;
-    public int SubChunkCount => subChunks?.Count ?? 0;
+    public int SubChunkCount => subChunkCount;
 
     internal int GetSubChunkSendCount(int minimumSubChunkY, int maximumSubChunkCount) {
-        if (subChunks is null || maximumSubChunkCount <= 0) return 0;
+        if (subChunks is null || subChunkCount == 0 || maximumSubChunkCount <= 0) return 0;
 
-        if (subChunks.Count > maximumSubChunkCount / 2) {
-            for (int index = maximumSubChunkCount - 1; index >= 0; index--) {
-                if (GetSubChunk(checked(minimumSubChunkY + index)) is { Empty: false }) return index + 1;
-            }
-
-            return 0;
+        int start = Math.Max(minimumSubChunkY, subChunkBaseY);
+        long end = Math.Min((long)minimumSubChunkY + maximumSubChunkCount, (long)subChunkBaseY + subChunks.Length);
+        for (int y = (int)end - 1; y >= start; y--) {
+            if (subChunks[y - subChunkBaseY] is { Empty: false }) return y - minimumSubChunkY + 1;
         }
 
-        int count = 0;
-        foreach ((int y, SubChunk subChunk) in subChunks) {
-            int index = y - minimumSubChunkY;
-            if ((uint)index >= (uint)maximumSubChunkCount || index < count || subChunk.Empty) continue;
-
-            count = index + 1;
-            if (count == maximumSubChunkCount) break;
-        }
-
-        return count;
+        return 0;
     }
 
     internal bool HasRedstone {
         get {
-            if (subChunks is null) return false;
-            foreach (SubChunk section in subChunks.Values) {
-                if (section.HasRedstone) return true;
+            if (subChunks is null || subChunkCount == 0) return false;
+            foreach (SubChunk? section in subChunks) {
+                if (section is { HasRedstone: true }) return true;
             }
 
             return false;
@@ -75,65 +66,83 @@ public sealed class Chunk(int x, int z) {
 
     public bool Empty {
         get {
-            if (blockActors is { Count: > 0 } || PendingTicks is not null) {
-                return false;
-            }
+            if (blockActors is { Count: > 0 } || PendingTicks is not null) return false;
+            if (subChunks is null || subChunkCount == 0) return true;
 
-            if (subChunks is null) {
-                return true;
-            }
-
-            foreach (SubChunk subChunk in subChunks.Values) {
-                if (!subChunk.Empty) {
-                    return false;
-                }
+            foreach (SubChunk? subChunk in subChunks) {
+                if (subChunk is { Empty: false }) return false;
             }
 
             return true;
         }
     }
 
-    public SubChunk? GetSubChunk(int subChunkY) =>
-        subChunks is not null && subChunks.TryGetValue(subChunkY, out SubChunk? subChunk) ? subChunk : null;
+    public SubChunk? GetSubChunk(int subChunkY) {
+        if (subChunks is null) return null;
+        int index = subChunkY - subChunkBaseY;
+        return (uint)index < (uint)subChunks.Length ? subChunks[index] : null;
+    }
 
     public SubChunk GetOrCreateSubChunk(int subChunkY) {
-        subChunks ??= [];
-        if (subChunks.TryGetValue(subChunkY, out SubChunk? subChunk)) {
-            return subChunk;
-        }
+        if (GetSubChunk(subChunkY) is { } existing) return existing;
 
-        subChunk = new SubChunk {
+        SubChunk subChunk = new() {
             Index = checked((sbyte)subChunkY),
-            Biomes = new BiomeStorage(Dimension?.CustomDefinition?.DefaultBiomeId ?? 0)
+            Biomes = new BiomeStorage(Dimension?.CustomDefinition?.DefaultBiomeId ?? 0),
+            Chunk = this
         };
-        subChunk.Chunk = this;
-        subChunks.Add(subChunkY, subChunk);
+        SetSubChunk(subChunkY, subChunk);
         return subChunk;
     }
 
-    public BlockPermutation GetPermutation(int x, int y, int z, int layer = 0) {
-        if ((uint)layer > 1) {
-            throw new ArgumentOutOfRangeException(nameof(layer), "A subchunk supports two block layers.");
+    void SetSubChunk(int subChunkY, SubChunk subChunk) {
+        if (subChunks is null) {
+            if (Dimension is { } dimension) {
+                int minY = Math.Min(dimension.MinimumY >> 4, subChunkY);
+                int maxY = Math.Max((dimension.MinimumY >> 4) + (dimension.HeightRange >> 4), subChunkY + 1);
+                subChunkBaseY = minY;
+                subChunks = new SubChunk?[maxY - minY];
+            } else if (subChunkY is >= -4 and < 20) {
+                subChunkBaseY = -4;
+                subChunks = new SubChunk?[24];
+            } else {
+                subChunkBaseY = subChunkY;
+                subChunks = new SubChunk?[1];
+            }
+        } else {
+            int index = subChunkY - subChunkBaseY;
+            if ((uint)index >= (uint)subChunks.Length) {
+                int newMinY = Math.Min(subChunkBaseY, subChunkY);
+                int newMaxY = Math.Max(subChunkBaseY + subChunks.Length, subChunkY + 1);
+                SubChunk?[] resized = new SubChunk?[newMaxY - newMinY];
+                Array.Copy(subChunks, 0, resized, subChunkBaseY - newMinY, subChunks.Length);
+                subChunks = resized;
+                subChunkBaseY = newMinY;
+            }
         }
 
+        int slot = subChunkY - subChunkBaseY;
+        if (subChunks[slot] is null) subChunkCount++;
+        subChunks[slot] = subChunk;
+    }
+
+    public BlockPermutation GetPermutation(int x, int y, int z, int layer = 0) {
+        if ((uint)layer > 1) throw new ArgumentOutOfRangeException(nameof(layer), "A subchunk supports two block layers.");
+
         int cellIndex = BlockStorage.GetIndex(x, y & 15, z);
-        return subChunks is not null && subChunks.TryGetValue(y >> 4, out SubChunk? subChunk)
+        return GetSubChunk(y >> 4) is { } subChunk
             ? subChunk.GetPermutationAt(cellIndex, layer)
             : BlockStorage.Air;
     }
 
     public void SetPermutation(int x, int y, int z, BlockPermutation permutation, int layer = 0) {
         ArgumentNullException.ThrowIfNull(permutation);
-        if ((uint)layer > 1) {
-            throw new ArgumentOutOfRangeException(nameof(layer), "A subchunk supports two block layers.");
-        }
+        if ((uint)layer > 1) throw new ArgumentOutOfRangeException(nameof(layer), "A subchunk supports two block layers.");
 
         int cellIndex = BlockStorage.GetIndex(x, y & 15, z);
         int subChunkY = y >> 4;
-        if (subChunks is null || !subChunks.TryGetValue(subChunkY, out SubChunk? subChunk)) {
-            if (permutation == BlockStorage.Air) {
-                return;
-            }
+        if (GetSubChunk(subChunkY) is not { } subChunk) {
+            if (permutation == BlockStorage.Air) return;
 
             subChunk = GetOrCreateSubChunk(subChunkY);
         }
@@ -228,9 +237,13 @@ public sealed class Chunk(int x, int z) {
             int lastBiomeY = checked(minimumSubChunkY + (biomeCount - 1));
             explicitBiomeCount = 0;
             if (subChunks is not null) {
-                foreach ((int y, SubChunk subChunk) in subChunks) {
-                    if (y < minimumSubChunkY || y > lastBiomeY || !subChunk.Biomes.Initialized) continue;
-                    explicitBiomeCount = Math.Max(explicitBiomeCount, y - minimumSubChunkY + 1);
+                int start = Math.Max(minimumSubChunkY, subChunkBaseY);
+                int end = Math.Min(lastBiomeY, subChunkBaseY + subChunks.Length - 1);
+                for (int y = end; y >= start; y--) {
+                    if (subChunks[y - subChunkBaseY] is { Biomes.Initialized: true }) {
+                        explicitBiomeCount = y - minimumSubChunkY + 1;
+                        break;
+                    }
                 }
             }
         }
@@ -293,7 +306,7 @@ public sealed class Chunk(int x, int z) {
 
             if (!subChunk.Empty) {
                 subChunk.Chunk = chunk;
-                (chunk.subChunks ??= []).Add(expectedIndex, subChunk);
+                chunk.SetSubChunk(expectedIndex, subChunk);
                 if (subChunk.RandomTicking) chunk.RandomTickingSubChunks++;
             }
         }
@@ -483,9 +496,15 @@ public sealed class Chunk(int x, int z) {
                         if (reader.Remaining != 0 || subChunk.Index != entry.SubChunkY)
                             throw new InvalidDataException("The stored subchunk does not match its key.");
                         subChunk.Chunk = chunk;
-                        if (chunk.subChunks is null) chunk.subChunks = [];
-                        if (!chunk.subChunks.TryAdd(entry.SubChunkY, subChunk))
+                        if (chunk.subChunks is null) {
+                            chunk.subChunks = new SubChunk?[subChunkCount];
+                            chunk.subChunkBaseY = minimumSubChunkY;
+                        }
+                        ref SubChunk? slot = ref chunk.subChunks[entry.SubChunkY - chunk.subChunkBaseY];
+                        if (slot is not null)
                             throw new InvalidDataException("The stored chunk contains a duplicate subchunk.");
+                        slot = subChunk;
+                        chunk.subChunkCount++;
                         if (subChunk.RandomTicking) chunk.RandomTickingSubChunks++;
                         break;
                     }

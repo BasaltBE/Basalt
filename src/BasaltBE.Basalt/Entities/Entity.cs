@@ -23,6 +23,8 @@ public class Entity {
     private static long nextUniqueId;
     private static long nextRuntimeId = 0;
     EntityTrait[]? traits;
+    internal EntityMovementTrait? Movement;
+    internal EntityRidingTrait? Riding;
     public readonly EntityAttributes Attributes = new();
     public readonly ActorFlags Flags = new();
     public readonly Vec3 Position = new();
@@ -76,6 +78,7 @@ public class Entity {
 
         traits = EntityPalette.CreateTraits(this, type);
         if (traits is not null) {
+            foreach (EntityTrait trait in traits) CacheTrait(trait, true);
             foreach (EntityTrait trait in traits) trait.OnAdd();
         }
     }
@@ -233,6 +236,7 @@ public class Entity {
             throw new InvalidOperationException($"Entity already has trait '{trait.GetType()}'.");
 
         traits = traits is null ? [trait] : [.. traits, trait];
+        CacheTrait(trait, true);
 
         trait.OnAdd();
     }
@@ -253,6 +257,7 @@ public class Entity {
                 traits = reduced;
             }
 
+            CacheTrait(removed, false);
             removed.OnRemove();
             return true;
         }
@@ -333,7 +338,7 @@ public class Entity {
         if (this is Player player) {
             if (!player.Spawned || player.Disposed) return;
 
-            ulong tick = player.GetTrait<EntityMovementTrait>()?.InputTick ?? 0;
+            ulong tick = player.Movement?.InputTick ?? 0;
             if (Attributes.CreateUpdate(RuntimeId, tick: tick) is { } playerAttributes)
                 player.Dimension.Broadcast(playerAttributes, entity: player);
             if (Flags.Dirty) player.Dimension.Broadcast(Flags.CreateUpdate(RuntimeId, tick), entity: player);
@@ -382,6 +387,12 @@ public class Entity {
         if (traits is null) return;
 
         foreach (EntityTrait trait in traits) trait.Write(entityTag);
+    }
+
+    void CacheTrait(EntityTrait trait, bool added) {
+        if (trait is EntityMovementTrait movement) Movement = added ? movement : null;
+        else if (trait is EntityRidingTrait riding) Riding = added ? riding : null;
+        else if (trait is PlayerChunkRenderingTrait rendering && this is Player player) player.ChunkRendering = added ? rendering : null;
     }
 
     void Dispatch(Action<EntityTrait> callback) {

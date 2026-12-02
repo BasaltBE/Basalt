@@ -33,25 +33,42 @@ public sealed class FluidTrait : BlockTrait {
         float eyeY = position.Y + eyeHeight;
         int waterBlocks = 0;
         int lavaBlocks = 0;
+        Chunk? cachedChunk = null;
+        int cachedChunkX = int.MinValue;
+        int cachedChunkZ = int.MinValue;
         for (int x = minX; x <= maxX; x++) {
+            int chunkX = x >> 4;
+            int localX = x & 15;
             for (int z = minZ; z <= maxZ; z++) {
-                if (dimension.GetChunk(x >> 4, z >> 4) is not { } chunk) continue;
-                int localX = x & 15;
+                int chunkZ = z >> 4;
+                if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
+                    cachedChunk = dimension.GetChunk(chunkX, chunkZ);
+                    cachedChunkX = chunkX;
+                    cachedChunkZ = chunkZ;
+                }
+                if (cachedChunk is not { } chunk) continue;
+
                 int localZ = z & 15;
                 int column = BlockStorage.GetIndex(localX, 0, localZ);
                 SubChunk? section = null;
                 int sectionY = int.MinValue;
                 for (int y = minY; y <= maxY; y++) {
-                    if (sectionY != y >> 4) {
-                        sectionY = y >> 4;
-                        section = chunk.GetSubChunk(sectionY);
+                    int subY = y >> 4;
+                    if (sectionY != subY) {
+                        sectionY = subY;
+                        section = chunk.GetSubChunk(subY);
+                    }
+                    if (section is null || section.Empty) {
+                        y = (subY << 4) + 15;
+                        continue;
                     }
 
                     int cellY = y & 15;
-                    int layerCount = section?.LayerCount ?? 0;
+                    int layerCount = section.LayerCount;
                     for (int layer = 0; layer < layerCount; layer++) {
-                        BlockPermutation block = section!.GetPermutationAt(column + cellY, layer);
-                        BlockCollisionFlags flags = block.GetCollisionInfo().Flags;
+                        BlockPermutation block = section.GetPermutationAt(column + cellY, layer);
+                        CachedCollision info = block.GetCollisionInfo();
+                        BlockCollisionFlags flags = info.Flags;
                         if ((flags & BlockCollisionFlags.FluidOrFire) == 0) continue;
 
                         bool water = (flags & BlockCollisionFlags.Water) != 0;
@@ -61,7 +78,7 @@ public sealed class FluidTrait : BlockTrait {
                             result.SoulFire |= (flags & BlockCollisionFlags.SoulFire) != 0;
                             continue;
                         }
-                        float surface = y + SurfaceHeight(block);
+                        float surface = y + info.FluidSurfaceHeight;
                         BlockPermutation above = cellY == 15
                             ? chunk.GetPermutation(localX, y + 1, localZ, layer)
                             : section.GetPermutationAt(column + cellY + 1, layer);
@@ -103,33 +120,35 @@ public sealed class FluidTrait : BlockTrait {
     }
 
     internal static Vector3 GetFlow(Dimension dimension, int x, int y, int z, BlockPermutation block, int layer) {
-        bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
-        float height = SurfaceHeight(block);
+        CachedCollision blockInfo = block.GetCollisionInfo();
+        BlockCollisionFlags fluidFlag = (blockInfo.Flags & BlockCollisionFlags.Lava) != 0
+            ? BlockCollisionFlags.Lava
+            : BlockCollisionFlags.Water;
+        float height = blockInfo.FluidSurfaceHeight;
         Vector3 flow = default;
         bool wall = false;
-        bool falling = block.State.Values.GetValueOrDefault("liquid_depth") is int depth && depth >= 8;
+        bool falling = blockInfo.FluidFalling;
         foreach ((int dx, _, int dz) in BlockDirections.OffsetByFace.AsSpan(2)) {
             BlockPermutation? neighbor = dimension.GetLoadedPermutation(x + dx, y, z + dz, layer);
             if (neighbor is null) continue;
 
-            bool matching = lava ? neighbor.Identifier is "minecraft:lava" or "minecraft:flowing_lava"
-                : neighbor.Identifier is "minecraft:water" or "minecraft:flowing_water";
+            CachedCollision neighborInfo = neighbor.GetCollisionInfo();
+            bool matching = (neighborInfo.Flags & fluidFlag) != 0;
             float difference = 0;
             if (matching) {
-                difference = height - SurfaceHeight(neighbor);
-            } else if (!Fluid(neighbor.Identifier) && BlockPalette.FindType(neighbor.Identifier)?.Solid != true) {
+                difference = height - neighborInfo.FluidSurfaceHeight;
+            } else if ((neighborInfo.Flags & (BlockCollisionFlags.Water | BlockCollisionFlags.Lava)) == 0 && !neighborInfo.Solid) {
                 BlockPermutation? below = dimension.GetLoadedPermutation(x + dx, y - 1, z + dz, layer);
-                if (below is not null && (lava ? below.Identifier is "minecraft:lava" or "minecraft:flowing_lava"
-                    : below.Identifier is "minecraft:water" or "minecraft:flowing_water"))
-                    difference = height - (SurfaceHeight(below) - 8f / 9);
+                if (below is not null && below.GetCollisionInfo() is { } belowInfo && (belowInfo.Flags & fluidFlag) != 0)
+                    difference = height - (belowInfo.FluidSurfaceHeight - 8f / 9);
             }
             flow.X += dx * difference;
             flow.Z += dz * difference;
             if (falling && !wall) {
-                wall = !matching && BlockPalette.FindType(neighbor.Identifier)?.Solid == true;
+                wall = !matching && neighborInfo.Solid;
                 if (!wall) {
                     BlockPermutation? upper = dimension.GetLoadedPermutation(x + dx, y + 1, z + dz, layer);
-                    wall = upper is not null && BlockPalette.FindType(upper.Identifier)?.Solid == true;
+                    wall = upper is not null && upper.GetCollisionInfo().Solid;
                 }
             }
         }
@@ -538,8 +557,7 @@ public sealed class FluidTrait : BlockTrait {
         if (Fluid(permutation.Identifier)) dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, permutation.Identifier));
     }
 
-    static bool Solid(BlockPermutation? block) => block is not null &&
-        BlockPalette.FindType(block.Identifier)?.Solid == true;
+    static bool Solid(BlockPermutation? block) => block is not null && block.GetCollisionInfo().Solid;
 
     static bool Fluid(string identifier) => identifier is
         "minecraft:water" or "minecraft:flowing_water" or "minecraft:lava" or "minecraft:flowing_lava";

@@ -25,7 +25,9 @@ internal sealed class CachedCollision(
     BlockCollisionBox[] boxes,
     BlockCollisionFlags flags,
     float surfaceFriction,
-    bool solid
+    bool solid,
+    float fluidSurfaceHeight = 0,
+    bool fluidFalling = false
 ) {
     internal static readonly BlockCollisionBox[] FullCubeBoxes = [new(0, 0, 0, 1, 1, 1)];
 
@@ -33,6 +35,8 @@ internal sealed class CachedCollision(
     public readonly BlockCollisionFlags Flags = flags;
     public readonly float SurfaceFriction = surfaceFriction;
     public readonly bool Solid = solid;
+    public readonly float FluidSurfaceHeight = fluidSurfaceHeight;
+    public readonly bool FluidFalling = fluidFalling;
 }
 
 public sealed class BlockPermutation {
@@ -184,7 +188,15 @@ public sealed class BlockPermutation {
             ? Math.Clamp(type.Friction, 0.6f, 0.99f)
             : 0.6f;
 
-        return new CachedCollision(boxes, flags, surfaceFriction, solid);
+        float fluidSurfaceHeight = 0;
+        bool fluidFalling = false;
+        if ((flags & (BlockCollisionFlags.Water | BlockCollisionFlags.Lava)) != 0) {
+            int depth = State.Values.GetValueOrDefault("liquid_depth") is int level ? level : 0;
+            fluidFalling = depth >= 8;
+            fluidSurfaceHeight = fluidFalling ? 8f / 9 : (8 - depth) / 9f;
+        }
+
+        return new CachedCollision(boxes, flags, surfaceFriction, solid, fluidSurfaceHeight, fluidFalling);
     }
 
     private int ComputeCollisionBoxes(Span<BlockCollisionBox> boxes, BlockType? type) {
