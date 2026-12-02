@@ -161,7 +161,7 @@ public sealed class LootTableManager {
     ) {
         ArgumentNullException.ThrowIfNull(blockIdentifier);
         ArgumentNullException.ThrowIfNull(toolIdentifier);
-        if (fortuneLevel is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(fortuneLevel));
+        if (fortuneLevel is < 0 or > short.MaxValue) throw new ArgumentOutOfRangeException(nameof(fortuneLevel));
 
         RegistrySnapshot current = Volatile.Read(ref registry);
         if (current.CustomDrops.TryGetValue(blockIdentifier, out BlockDrop[]? customDrops)) return customDrops;
@@ -171,9 +171,23 @@ public sealed class LootTableManager {
             !BlockDropSetIds.TryGetValue(blockIdentifier, out int[]? dropSetIds))
             return [];
 
-        int variantIndex = silkTouch ? 1 : fortuneLevel == 0 ? 0 : fortuneLevel + 1;
-        int dropSetId = dropSetIds[toolIndex * Variants.Length + variantIndex];
-        return dropSetId < 0 ? [] : DropSets[dropSetId];
+        int toolOffset = toolIndex * Variants.Length;
+        int variantIndex = silkTouch ? 1 : fortuneLevel == 0 ? 0 : Math.Min(fortuneLevel, 3) + 1;
+        int dropSetId = dropSetIds[toolOffset + variantIndex];
+        if (dropSetId < 0) return [];
+
+        BlockDrop[] drops = DropSets[dropSetId];
+        if (silkTouch || fortuneLevel <= 3 || drops.Length != 1 || dropSetIds[toolOffset] is not (>= 0 and var baseSetId) ||
+            DropSets[baseSetId] is not [var baseDrop] || baseDrop.Identifier != drops[0].Identifier ||
+            drops[0].MaxAmount <= baseDrop.MaxAmount)
+            return drops;
+
+        int maximum = baseDrop.Identifier switch {
+            "minecraft:redstone" or "minecraft:resin_clump" => baseDrop.MaxAmount + fortuneLevel,
+            "minecraft:melon_slice" => Math.Min(9, baseDrop.MaxAmount + fortuneLevel),
+            _ => baseDrop.MaxAmount * (fortuneLevel + 1)
+        };
+        return maximum == drops[0].MaxAmount ? drops : new[] { drops[0] with { MaxAmount = maximum } };
     }
 
     public ReadOnlySpan<BlockDrop> Get(
@@ -203,13 +217,20 @@ public sealed class LootTableManager {
             block.State.Values.GetValueOrDefault("growth") is int growth &&
             (block.Identifier, growth) is ("minecraft:wheat", 7) or ("minecraft:beetroot", 3) or
                 ("minecraft:carrots", 7) or ("minecraft:potatoes", 7)) {
-            int fortune = Math.Clamp(fortuneLevel, 0, 3);
-            return block.Identifier switch {
+            if (fortuneLevel is < 0 or > short.MaxValue) throw new ArgumentOutOfRangeException(nameof(fortuneLevel));
+
+            int fortune = silkTouch ? 0 : Math.Min(fortuneLevel, 3);
+            BlockDrop[] drops = block.Identifier switch {
                 "minecraft:wheat" => MatureWheatDrops[fortune],
                 "minecraft:beetroot" => MatureBeetrootDrops[fortune],
                 "minecraft:carrots" => MatureCarrotDrops[fortune],
                 _ => MaturePotatoDrops[fortune]
             };
+            if (silkTouch || fortuneLevel <= 3) return drops;
+
+            BlockDrop[] scaled = (BlockDrop[])drops.Clone();
+            scaled[^1] = scaled[^1] with { MaxAmount = scaled[^1].MaxAmount + fortuneLevel - 3 };
+            return scaled;
         }
 
         return Get(block.Identifier, itemStack, fortuneLevel, silkTouch);
