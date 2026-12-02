@@ -9,6 +9,6 @@ internal sealed class FortuneEnchantment() : Enchantment(
     internal static void OnBreakBlock(ref EnchantBlockBreakContext context) {
         FortuneEnchantment enchantment = EnchantmentPalette.Fortune;
         if (enchantment.AppliesTo(context.Tool.Type))
-            context.FortuneLevel = Math.Min(context.Tool.GetEnchantmentLevel(enchantment), enchantment.MaximumLevel);
+            context.FortuneLevel = context.Tool.GetEnchantmentLevel(enchantment);
     }
 }
