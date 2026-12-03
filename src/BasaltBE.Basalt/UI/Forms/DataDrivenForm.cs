@@ -205,38 +205,37 @@ public sealed class DataDrivenForm {
 
     internal void Detach() => manager = null;
 
-    internal DataStoreValue Snapshot() => new(new Dictionary<string, object?> {
+    internal Dictionary<string, object?> Snapshot() => new() {
         ["title"] = title,
         ["layout"] = new Dictionary<string, object?>(layout) { ["length"] = (long)layout.Count },
         ["closeButton"] = close
-    });
+    };
 
-    internal void Receive(Player player, DataStoreUpdate update, FormManager owner) {
-        string path = update.Path;
+    internal void Receive(Player player, string path, DataStoreUpdate update, FormManager owner) {
         if (path == "closeButton.onClick") {
-            if (update.Value is double count && count == 1 && owner.Accept(update)) Close();
+            if (update.Value.Value is double count && count == 1 && owner.Accept(path, update)) Close();
             return;
         }
 
         if (!paths.TryGetValue(path, out Field? field)) return;
-        object value = update.Value;
+        if (update.Value.Value is not { } value) return;
         if (value is double number && number >= int.MinValue && number <= int.MaxValue && number == Math.Truncate(number))
             value = (long)number;
 
         if (field.Node["disabled"] is true || field.Node["visible"] is false) {
-            if (owner.Accept(update)) owner.Update(path, field.Value);
+            if (owner.Accept(path, update)) owner.Update(path, field.Value);
             return;
         }
 
         if (field.Clicked is { } clicked) {
-            if (value is long click && click == (long)field.Value + 1 && owner.Accept(update)) {
+            if (value is long click && click == (long)field.Value + 1 && owner.Accept(path, update)) {
                 field.Value = click;
                 clicked(player);
             }
             return;
         }
 
-        if (!owner.Accept(update)) return;
+        if (!owner.Accept(path, update)) return;
         if (!field.Valid(value)) {
             owner.Update(path, field.Value);
             return;

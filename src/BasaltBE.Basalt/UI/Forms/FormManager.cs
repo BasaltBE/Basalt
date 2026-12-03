@@ -10,11 +10,10 @@ internal sealed class FormManager(Player player) {
     const int MaximumPendingForms = 32;
     readonly Dictionary<uint, Form> pending = [];
     uint nextFormId;
-    private const string Store = "minecraft";
-    private const uint PropertyVersion = 1;
     private DataDrivenForm? dataDriven;
     private uint dataDrivenId;
-    private string dataDrivenProperty = string.Empty;
+    private string dataDrivenPrefix = string.Empty;
+    private readonly List<string> variableNames = [];
     private readonly Dictionary<string, uint> pathVersions = new(StringComparer.Ordinal);
 
     internal uint Show(Form form) {
@@ -46,23 +45,21 @@ internal sealed class FormManager(Player player) {
             if (dataDriven is { } previous) Close(previous);
 
             uint id = AllocateId();
-            string property = FormattableString.Invariant($"custom_form_data_{id}");
-            player.SendPacket([
-                new ClientboundDataStorePacket {
-                    Updates = [new DataStoreChange {
-                        Store = Store, Property = property, PropertyVersion = PropertyVersion, Value = form.Snapshot()
-                    }]
-                },
-                new ClientboundDataDrivenUIShowScreenPacket {
-                    ScreenId = "minecraft:custom_form", FormId = id, DataInstanceId = id
-                }
-            ]);
+            dataDrivenPrefix = FormattableString.Invariant($"minecraft:custom_form_data_{id}");
+            List<DataStoreEntry> changes = [];
+            AddValues(form.Snapshot(), dataDrivenPrefix, changes);
+            foreach (DataStoreEntry[] batch in changes.Chunk(500))
+                player.SendPacket(new ClientboundDataStorePacket { Updates = batch });
+
+            player.SendPacket(new ClientboundDataDrivenUIShowScreenPacket {
+                ScreenId = "minecraft:custom_form", FormId = id, DataInstanceId = id
+            });
             dataDrivenId = id;
-            dataDrivenProperty = property;
             dataDriven = form;
             return id;
         } catch {
             form.Detach();
+            variableNames.Clear();
             throw;
         }
     }
@@ -72,9 +69,16 @@ internal sealed class FormManager(Player player) {
     internal bool Close(DataDrivenForm form) {
         CheckOwnership();
         if (dataDriven != form) return false;
-        if (!player.Disposed && player.Spawned)
+        if (!player.Disposed && player.Spawned) {
             player.SendPacket(new ClientboundDataDrivenUICloseScreenPacket { FormId = dataDrivenId });
+            foreach (string[] batch in variableNames.Chunk(500)) {
+                player.SendPacket(new ClientboundDataStorePacket {
+                    Updates = Array.ConvertAll(batch, static name => (DataStoreEntry)new DataStoreRemoval { VariableName = name })
+                });
+            }
+        }
 
+        variableNames.Clear();
         form.Detach();
         dataDriven = null;
         pathVersions.Clear();
@@ -84,21 +88,21 @@ internal sealed class FormManager(Player player) {
     internal void Handle(DataStoreUpdate update) {
         CheckOwnership();
         if (dataDriven is not { } form || player.Disposed || !player.Spawned ||
-            update.Store != Store || update.Property != dataDrivenProperty || update.PropertyVersion != PropertyVersion)
+            !update.VariableName.StartsWith(dataDrivenPrefix + ".", StringComparison.Ordinal))
             return;
 
         try {
-            form.Receive(player, update, this);
+            form.Receive(player, update.VariableName[(dataDrivenPrefix.Length + 1)..], update, this);
         } catch (Exception error) {
             Logger.Scoped("Forms").Error($"Data driven form update failed for {player.Username}: {error}");
         }
     }
 
-    internal bool Accept(DataStoreUpdate update) {
-        uint version = pathVersions.GetValueOrDefault(update.Path);
-        if (version >= uint.MaxValue - 1 || update.PathVersion != version + 1) return false;
+    internal bool Accept(string path, DataStoreUpdate update) {
+        uint version = pathVersions.GetValueOrDefault(path);
+        if (version >= uint.MaxValue - 1 || update.UpdateCount != version + 1) return false;
 
-        pathVersions[update.Path] = update.PathVersion;
+        pathVersions[path] = update.UpdateCount;
         return true;
     }
 
@@ -109,15 +113,27 @@ internal sealed class FormManager(Player player) {
 
         player.SendPacket(new ClientboundDataStorePacket {
             Updates = [new DataStoreUpdate {
-                Store = Store,
-                Property = dataDrivenProperty,
-                Path = path,
-                Value = value is long number ? (double)number : value,
-                PropertyVersion = PropertyVersion,
-                PathVersion = version + 1
+                VariableName = $"{dataDrivenPrefix}.{path}",
+                Value = new DataStoreValue(value is long number ? (double)number : value),
+                UpdateCount = version + 1
             }]
         });
         pathVersions[path] = version + 1;
+    }
+
+    private void AddValues(Dictionary<string, object?> values, string prefix, List<DataStoreEntry> changes) {
+        foreach ((string key, object? value) in values) {
+            string name = int.TryParse(key, out _) ? $"{prefix}[{key}]" : $"{prefix}.{key}";
+            if (value is Dictionary<string, object?> children) {
+                AddValues(children, name, changes);
+            } else if (value is not null) {
+                variableNames.Add(name);
+                changes.Add(new DataStoreChange {
+                    VariableName = name,
+                    Value = new DataStoreValue(value is long number ? (double)number : value)
+                });
+            }
+        }
     }
 
     private uint AllocateId() {
@@ -149,6 +165,7 @@ internal sealed class FormManager(Player player) {
 
     internal void Clear() {
         pending.Clear();
+        variableNames.Clear();
         dataDriven?.Detach();
         dataDriven = null;
         pathVersions.Clear();
