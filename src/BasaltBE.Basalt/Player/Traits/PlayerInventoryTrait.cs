@@ -2,6 +2,8 @@ using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Events.Players;
+using BasaltBE.Basalt.Events.Containers;
+using BasaltBE.Basalt.Events.Types;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
@@ -25,11 +27,12 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
     )> transactions = new(64);
     internal ulong BowStartTick;
     internal ItemStack? ChargingBow;
+    internal HandSlot ChargingBowHand;
     internal ulong NextLungeTick;
     internal FishingHookTrait? FishingHook;
     internal ulong NextFishingUseTick;
 
-    internal void StartBow(Player player, ItemStack bow) {
+    internal void StartBow(Player player, ItemStack bow, HandSlot hand = HandSlot.Mainhand) {
         if (ChargingBow is not null || player.Dead ||
             player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative) ||
             !player.Abilities.Get(PlayerAbility.InstantBuild) && Offhand.GetItem(Arrow) is null && Inventory.GetItem(Arrow) is null)
@@ -38,16 +41,19 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
         if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
             PlayerItemUseEvent use = new(player, bow, PlayerItemUseAction.Use, 0);
             player.Network.Server.Events.Emit(use);
-            if (use.IsCanceled() || player.Dead || player.Disposed || !ReferenceEquals(Inventory.GetItem(SelectedSlot), bow))
+            if (use.IsCanceled() || player.Dead || player.Disposed || !ReferenceEquals(GetHeldItem(hand), bow))
                 return;
         }
 
         BowStartTick = Entity.SimulationAge;
         ChargingBow = bow;
+        ChargingBowHand = hand;
         Entity.SetFlag(ActorFlag.UsingItem, true);
     }
 
-    internal void StopBow() {
+    internal void StopBow(HandSlot? hand = null) {
+        if (ChargingBow is null || hand is not null && ChargingBowHand != hand) return;
+
         BowStartTick = 0;
         ChargingBow = null;
         Entity.SetFlag(ActorFlag.UsingItem, false);
@@ -57,6 +63,7 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
 
     public readonly EntityContainer Inventory;
     public readonly EntityContainer Offhand;
+    private ListTag? savedTestItems;
     public readonly EntityContainer Cursor;
     public readonly EntityContainer CraftingGrid;
     public byte SelectedSlot;
@@ -102,11 +109,11 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
                 return;
             }
         }
-        if (ChargingBow is { } bow && (player.Dead || !ReferenceEquals(Inventory.GetItem(SelectedSlot), bow)))
+        if (ChargingBow is { } bow && (player.Dead || !ReferenceEquals(GetHeldItem(ChargingBowHand), bow)))
             StopBow();
 
         if (chargingCrossbow is { } crossbow) {
-            if (player.Dead || !ReferenceEquals(Inventory.GetItem(SelectedSlot), crossbow))
+            if (player.Dead || !ReferenceEquals(GetHeldItem(chargingCrossbowHand), crossbow))
                 StopCrossbow();
             else if (player.SimulationAge >= crossbowReadyTick)
                 LoadCrossbow(player, crossbow);
@@ -118,6 +125,41 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
             offhandNetId = currentOffhandNetId;
             player.SpawnedDimension?.Broadcast(CreateOffhandEquipment(), player, exclude: player);
         }
+    }
+
+    internal void SwapOffhand(Player player) {
+        if (player.Dead || player.GameType == GameType.Spectator) return;
+
+        int slot = SelectedSlot;
+        ItemStack? held = Inventory.GetItem(slot);
+        ItemStack? offhand = Offhand.GetItem(0);
+        if (held is null && offhand is null || held is not null && !Offhand.CanContain(0, held)) return;
+
+        ItemStack? nextHeld = offhand?.Clone();
+        ItemStack? nextOffhand = held?.Clone();
+        if (player.Network.Server.Events.HasSubscribers<ContainerTransactionEvent>()) {
+            ContainerSlotChange[] changes = [
+                new(Inventory, slot, held, nextHeld),
+                new(Offhand, 0, offhand, nextOffhand)
+            ];
+            ContainerTransactionEvent transaction = new(player, 0, changes);
+            player.Network.Server.Events.Emit(transaction);
+            if (transaction.IsCanceled() || player.Dead || player.Disposed || SelectedSlot != slot ||
+                !ReferenceEquals(held, Inventory.GetItem(slot)) || !ReferenceEquals(offhand, Offhand.GetItem(0)))
+                return;
+        }
+
+        StopBow();
+        StopCrossbow();
+        Inventory.SetItem(slot, nextHeld);
+        Offhand.SetItem(0, nextOffhand);
+        player.Dimension.Broadcast(new MobEquipmentPacket {
+            TargetRuntimeId = player.RuntimeId,
+            Item = nextHeld?.ToNetworkStackDescriptor() ?? new(),
+            Slot = (byte)slot,
+            SelectedSlot = (byte)slot,
+            ContainerId = (byte)ContainerId.Inventory
+        }, player);
     }
 
     internal void UpdateShield() => Entity.SetFlag(ActorFlag.Blocking, BlockingShield() is not null);
@@ -169,6 +211,11 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
     }
 
     public override void OnDespawn() {
+        Player player = (Player)Entity;
+        if (player.OpenedContainer is VirtualContainer virtualContainer)
+            virtualContainer.Close(player);
+
+        player.ClosingVirtualContainerSessionId = 0;
         Offhand.RemovePersistence((Player)Entity);
         offhandNetId = null;
         Entity.SetFlag(ActorFlag.Blocking, false);
@@ -181,11 +228,16 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
         NextFishingUseTick = 0;
     }
 
-    internal bool MatchesItem(int slot, NetworkItemStackDescriptor descriptor, out ItemStack? item) {
-        item = null;
-        if ((uint)slot >= Inventory.ContainerSize) return false;
+    internal ItemStack? GetHeldItem(HandSlot hand) => hand == HandSlot.Offhand ? Offhand.GetItem(0) : Inventory.GetItem(SelectedSlot);
 
-        item = Inventory.GetItem(slot);
+    internal bool MatchesItem(int slot, NetworkItemStackDescriptor descriptor, out ItemStack? item) =>
+        MatchesItem(Inventory, slot, descriptor, out item);
+
+    internal bool MatchesItem(Container container, int slot, NetworkItemStackDescriptor descriptor, out ItemStack? item) {
+        item = null;
+        if ((uint)slot >= container.ContainerSize) return false;
+
+        item = container.GetItem(slot);
         if (item is null || item.StackSize == 0 || item.Type.NetworkId == 0) {
             item = null;
             return descriptor.Id == 0 && descriptor.StackSize == 0;
@@ -194,7 +246,7 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
         return descriptor.Id == item.Type.NetworkId && descriptor.StackSize == item.StackSize &&
             descriptor.AuxValue == item.Metadata &&
             (descriptor.NetIdVariant is not int netId || netId == item.NetId ||
-            MatchesClientRequestNetId(Inventory, slot, netId, item));
+            MatchesClientRequestNetId(container, slot, netId, item));
     }
 
     public PlayerInventoryTrait(Entity entity) : base(entity) {
@@ -239,9 +291,10 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
         SelectedSlot = Math.Min((byte)8, entityTag.Get<ByteTag>("SelectedSlot")?.Value ?? 0);
         ReadItems(entityTag.Get<ListTag>("Inventory"), Inventory);
         ReadItems(entityTag.Get<ListTag>("Offhand"), Offhand);
+        savedTestItems = entityTag.Get<ListTag>("VirtualTestContainer");
     }
 
-    private static void ReadItems(ListTag? items, EntityContainer container) {
+    private static void ReadItems(ListTag? items, Container container) {
         if (items is null) return;
 
         foreach (Tag entry in items.Value) {
@@ -265,9 +318,10 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
         entityTag.Add("SelectedSlot", new ByteTag { Value = SelectedSlot });
         entityTag.Add("Inventory", WriteItems(Inventory));
         entityTag.Add("Offhand", WriteItems(Offhand));
+        if (savedTestItems is not null) entityTag.Add("VirtualTestContainer", savedTestItems);
     }
 
-    private static ListTag WriteItems(EntityContainer container) {
+    private static ListTag WriteItems(Container container) {
         ListTag items = new() { ElementType = TagType.Compound };
         for (int slot = 0; slot < container.ContainerSize; slot++) {
             if (container.GetItem(slot) is not { } stack) continue;

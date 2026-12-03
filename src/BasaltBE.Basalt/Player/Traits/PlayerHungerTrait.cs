@@ -2,6 +2,7 @@ using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -31,6 +32,7 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
     private float previousZ;
     private bool jumping;
     private int pendingFoodSlot = -1;
+    private HandSlot pendingFoodHand;
     private int pendingFoodNetId;
     private ulong pendingFoodFinishAge;
     private ulong pendingFoodSoundAge;
@@ -144,23 +146,30 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
         ArgumentNullException.ThrowIfNull(item);
         if (Entity is not Player player || player.Dead || item.Type.FoodNutrition <= 0 ||
             player.GetTrait<PlayerInventoryTrait>() is not { } inventory ||
-            !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), item) ||
+            item.Container is not { } container ||
+            (!ReferenceEquals(container, inventory.Offhand) &&
+             (!ReferenceEquals(container, inventory.Inventory) || item.Slot != inventory.SelectedSlot)) ||
             Hunger >= Maximum && !item.Type.FoodCanAlwaysEat)
             return false;
 
+        int slot = item.Slot;
+        bool offhand = ReferenceEquals(container, inventory.Offhand);
         PlayerEatEvent eat = new(player, item, item.Type.FoodNutrition,
             item.Type.FoodNutrition * item.Type.FoodSaturationModifier * 2);
         if (player.Network.Server.Events.HasSubscribers<PlayerEatEvent>()) player.Network.Server.Events.Emit(eat);
-        if (eat.IsCanceled() || player.Dead ||
-            !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), item))
+        if (eat.IsCanceled() || player.Dead || player.Disposed ||
+            !ReferenceEquals(container.GetItem(slot), item) ||
+            ReferenceEquals(container, inventory.Inventory) && inventory.SelectedSlot != slot)
             return false;
 
-        ItemStack? consumed = inventory.Inventory.TakeItem(inventory.SelectedSlot);
+        ItemStack? consumed = container.TakeItem(slot);
         if (consumed is null) return false;
 
         if (item.Type.FoodConvertsTo is { } conversion && ItemPalette.Find(conversion) is { } result) {
-            ItemStack container = new(result);
-            if (inventory.Inventory.AddItem(container) is { } remaining)
+            ItemStack remainder = new(result);
+            if (offhand && inventory.Offhand.GetItem(0) is null)
+                inventory.Offhand.SetItem(0, remainder);
+            else if (inventory.Inventory.AddItem(remainder) is { } remaining)
                 new ItemEntity(remaining, player, randomly: false).Spawn(player.Dimension);
         }
 
@@ -170,27 +179,31 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
         return true;
     }
 
-    internal void StartEating(int slot, ItemStack item) {
+    internal void StartEating(int slot, ItemStack item, HandSlot hand = HandSlot.Mainhand) {
         ArgumentNullException.ThrowIfNull(item);
         if (Entity is not Player player || player.Dead || !player.Spawned || player.Disposed ||
             player.GameType is not (GameType.Survival or GameType.Adventure) ||
             item.Type.FoodNutrition <= 0 ||
             player.GetTrait<PlayerInventoryTrait>() is not { } inventory ||
-            (uint)slot >= inventory.Inventory.ContainerSize ||
-            inventory.SelectedSlot != slot ||
-            !ReferenceEquals(inventory.Inventory.GetItem(slot), item) ||
+            (hand == HandSlot.Offhand ? slot != 0 : inventory.SelectedSlot != slot) ||
+            !ReferenceEquals(inventory.GetHeldItem(hand), item) ||
             Hunger >= Maximum && !item.Type.FoodCanAlwaysEat) {
             CancelEating();
             return;
         }
 
-        if (pendingFoodSlot == slot && pendingFoodNetId == item.NetId) return;
+        if (pendingFoodSlot == slot && pendingFoodHand == hand && pendingFoodNetId == item.NetId) return;
 
         pendingFoodSlot = slot;
+        pendingFoodHand = hand;
         pendingFoodNetId = item.NetId;
         pendingFoodFinishAge = Entity.SimulationAge + (ulong)item.Type.FoodUseDurationTicks;
         pendingFoodSoundAge = Entity.SimulationAge + 4;
         player.SetFlag(ActorFlag.UsingItem, true);
+    }
+
+    internal void ReleaseFood(HandSlot hand, ItemStack item) {
+        if (pendingFoodSlot >= 0 && pendingFoodHand == hand && pendingFoodNetId == item.NetId) CancelEating();
     }
 
     internal void CancelEating() {
@@ -229,8 +242,8 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
         if (pendingFoodSlot < 0) return;
 
         PlayerInventoryTrait? inventory = player.GetTrait<PlayerInventoryTrait>();
-        ItemStack? item = inventory?.Inventory.GetItem(pendingFoodSlot);
-        if (inventory is null || inventory.SelectedSlot != pendingFoodSlot || item is null ||
+        ItemStack? item = inventory?.GetHeldItem(pendingFoodHand);
+        if (inventory is null || pendingFoodHand == HandSlot.Mainhand && inventory.SelectedSlot != pendingFoodSlot || item is null ||
             item.NetId != pendingFoodNetId || item.Type.FoodNutrition <= 0) {
             CancelEating();
             return;

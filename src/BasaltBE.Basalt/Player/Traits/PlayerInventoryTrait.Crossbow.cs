@@ -16,12 +16,13 @@ public sealed partial class PlayerInventoryTrait {
     private const string Arrow = "minecraft:arrow";
     private const ulong CrossbowLoadRecoveryTicks = 6;
     private ItemStack? chargingCrossbow;
+    private HandSlot chargingCrossbowHand;
     private ulong crossbowReadyTick;
     private bool crossbowChargeConfirmed;
     private ulong nextCrossbowUseTick;
 
     internal bool UseCrossbow(
-        Player player, ItemStack crossbow, ItemUseInventoryTransactionTriggerType trigger, bool fire, bool legacyAirUse
+        Player player, ItemStack crossbow, HandSlot hand, ItemUseInventoryTransactionTriggerType trigger, bool fire, bool legacyAirUse
     ) {
         if (trigger == ItemUseInventoryTransactionTriggerType.SimulationTick ||
             player.Dead || player.SimulationAge < nextCrossbowUseTick || ReferenceEquals(chargingCrossbow, crossbow) ||
@@ -31,7 +32,7 @@ public sealed partial class PlayerInventoryTrait {
         bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
         bool loaded = crossbow.Nbt?.Get<CompoundTag>(ChargedItem)?.Get<StringTag>("Name")?.Value == Arrow;
         if (!loaded) {
-            if (!legacyAirUse || !fire) StartCrossbow(player, crossbow);
+            if (!legacyAirUse || !fire) StartCrossbow(player, crossbow, hand);
             return false;
         }
 
@@ -43,7 +44,7 @@ public sealed partial class PlayerInventoryTrait {
             PlayerItemUseEvent use = new(player, crossbow, PlayerItemUseAction.Use, durability);
             player.Network.Server.Events.Emit(use);
             if (use.IsCanceled() || player.Dead || player.Disposed ||
-                !ReferenceEquals(Inventory.GetItem(SelectedSlot), crossbow))
+                !ReferenceEquals(GetHeldItem(hand), crossbow))
                 return false;
 
             durability = use.DurabilityDamage;
@@ -78,12 +79,12 @@ public sealed partial class PlayerInventoryTrait {
         if (!creative) crossbow.DamageDurability(durability, DurabilityCause.ShootCrossbow);
         if (crossbow.NetId == previousNetId) crossbow.RefreshNetId();
 
-        SyncCrossbowEquipment(player);
+        SyncCrossbowEquipment(player, hand);
         dimension.Broadcast(new PlaySoundPacket { Name = "crossbow.shoot", Position = player.Position }, player.Position);
         return true;
     }
 
-    internal void StartCrossbow(Player player, ItemStack crossbow) {
+    internal void StartCrossbow(Player player, ItemStack crossbow, HandSlot hand = HandSlot.Mainhand) {
         if (chargingCrossbow is not null || player.Dead || player.SimulationAge < nextCrossbowUseTick ||
             crossbow.Nbt?.Get<CompoundTag>(ChargedItem) is not null ||
             player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative) ||
@@ -94,16 +95,18 @@ public sealed partial class PlayerInventoryTrait {
             PlayerItemUseEvent use = new(player, crossbow, PlayerItemUseAction.Use, 0);
             player.Network.Server.Events.Emit(use);
             if (use.IsCanceled() || player.Dead || player.Disposed ||
-                !ReferenceEquals(Inventory.GetItem(SelectedSlot), crossbow))
+                !ReferenceEquals(GetHeldItem(hand), crossbow))
                 return;
         }
 
         chargingCrossbow = crossbow;
+        chargingCrossbowHand = hand;
         crossbowReadyTick = player.SimulationAge + (ulong)QuickChargeEnchantment.ChargeTicks(crossbow);
         Entity.SetFlag(ActorFlag.UsingItem, true);
     }
 
     private void LoadCrossbow(Player player, ItemStack crossbow) {
+        HandSlot hand = chargingCrossbowHand;
         StopCrossbow();
         if (player.Dead || player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative))
             return;
@@ -116,7 +119,7 @@ public sealed partial class PlayerInventoryTrait {
             PlayerItemUseEvent use = new(player, crossbow, PlayerItemUseAction.Release, 0);
             player.Network.Server.Events.Emit(use);
             if (use.IsCanceled() || player.Dead || player.Disposed ||
-                !ReferenceEquals(Inventory.GetItem(SelectedSlot), crossbow) ||
+                !ReferenceEquals(GetHeldItem(hand), crossbow) ||
                 arrow is not null && !ReferenceEquals(arrow.Container, Inventory) && !ReferenceEquals(arrow.Container, Offhand))
                 return;
         }
@@ -132,14 +135,19 @@ public sealed partial class PlayerInventoryTrait {
         crossbow.RefreshNetId();
         nextCrossbowUseTick = player.SimulationAge + CrossbowLoadRecoveryTicks;
 
-        SyncCrossbowEquipment(player);
+        SyncCrossbowEquipment(player, hand);
         player.Dimension.Broadcast(new PlaySoundPacket {
             Name = "crossbow.loading.end",
             Position = player.Position
         }, player.Position);
     }
 
-    private void SyncCrossbowEquipment(Player player) {
+    private void SyncCrossbowEquipment(Player player, HandSlot hand) {
+        if (hand == HandSlot.Offhand) {
+            player.Dimension.Broadcast(CreateOffhandEquipment(), player);
+            return;
+        }
+
         player.Dimension.Broadcast(new MobEquipmentPacket {
             TargetRuntimeId = player.RuntimeId,
             Item = Inventory.GetItem(SelectedSlot)?.ToNetworkStackDescriptor() ?? new(),
@@ -159,8 +167,8 @@ public sealed partial class PlayerInventoryTrait {
         }
     }
 
-    internal void StopCrossbow() {
-        if (chargingCrossbow is null) return;
+    internal void StopCrossbow(HandSlot? hand = null) {
+        if (chargingCrossbow is null || hand is not null && chargingCrossbowHand != hand) return;
 
         chargingCrossbow = null;
         crossbowChargeConfirmed = false;

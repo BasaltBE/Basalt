@@ -63,6 +63,8 @@ public sealed class Player : Entity, IDisposable {
     internal ulong BlockBreakStartTick;
     internal uint BlockBreakDurationTicks;
     internal Container? OpenedContainer;
+    internal ulong VirtualContainerSessionId;
+    internal ulong ClosingVirtualContainerSessionId;
     internal int PendingCommands;
 
     /// <summary>A list of resource packs requested by the player. </summary>

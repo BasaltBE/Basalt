@@ -2,6 +2,7 @@ using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 
@@ -15,7 +16,9 @@ public sealed class PlayerBucketTrait(Entity entity) : EntityTrait(entity) {
         BlockPermutation clicked,
         BlockPos position,
         byte face
-    ) {
+    ) => UseOnBlock(inventory.Inventory, inventory.SelectedSlot, item, clicked, position, face);
+
+    internal bool UseOnBlock(Container usedInventory, int usedSlot, ItemStack? item, BlockPermutation clicked, BlockPos position, byte face) {
         if (item is null || face > 5) return false;
 
         string bucket = item.Type.Identifier;
@@ -33,7 +36,7 @@ public sealed class PlayerBucketTrait(Entity entity) : EntityTrait(entity) {
             bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
             if (!creative && !player.Dimension.SetPermutation(position.X, position.Y, position.Z, air)) return false;
 
-            inventory.Inventory.SetItem(inventory.SelectedSlot, new ItemStack(filledBucket));
+            usedInventory.SetItem(usedSlot, new ItemStack(filledBucket));
             if (!creative) UpdateFluid(player.Dimension, position.X, position.Y, position.Z, air);
             PlaySound(player, position.X, position.Y, position.Z, collectingWater ? "bucket_fill_water" : "bucket_fill_lava");
             return true;
@@ -72,7 +75,7 @@ public sealed class PlayerBucketTrait(Entity entity) : EntityTrait(entity) {
         if (!player.Dimension.SetPermutation(x, y, z, placed)) return false;
 
         if (!player.Abilities.Get(PlayerAbility.InstantBuild))
-            inventory.Inventory.SetItem(inventory.SelectedSlot, new ItemStack("minecraft:bucket"));
+            usedInventory.SetItem(usedSlot, new ItemStack("minecraft:bucket"));
         UpdateFluid(player.Dimension, x, y, z, placed);
         PlaySound(player, x, y, z, water ? "bucket_empty_water" : "bucket_empty_lava");
         return true;
