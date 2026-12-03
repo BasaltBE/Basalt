@@ -7,40 +7,19 @@ namespace BasaltBE.Protocol.Packets;
 
 [PacketId(86)]
 public sealed class PlaySoundPacket : DataPacket {
-    public string Name = string.Empty;
-    public Vec3 Position = new();
-    public float Volume = 1;
-    public float Pitch = 1;
-    public int LoopCount;
-    public bool BypassListenerRangeCheck;
-    public ulong? ServerSoundHandle;
-    public float? PlaybackPositionSeconds;
+    public PlaySoundData Sound = new();
+    public string Name { get => Sound.Name; set => Sound.Name = value; }
+    public Vec3 Position { get => Sound.Position; set => Sound.Position = value; }
+    public float Volume { get => Sound.Volume; set => Sound.Volume = value; }
+    public float Pitch { get => Sound.Pitch; set => Sound.Pitch = value; }
+    public int LoopCount { get => Sound.LoopCount; set => Sound.LoopCount = value; }
+    public bool BypassListenerRangeCheck { get => Sound.BypassListenerRangeCheck; set => Sound.BypassListenerRangeCheck = value; }
+    public ulong? ServerSoundHandle { get => Sound.ServerSoundHandle; set => Sound.ServerSoundHandle = value; }
+    public float? PlaybackPositionSeconds { get => Sound.PlaybackPositionSeconds; set => Sound.PlaybackPositionSeconds = value; }
+    public float? StartDelaySeconds { get => Sound.StartDelaySeconds; set => Sound.StartDelaySeconds = value; }
+    public SoundAttachOptions? AttachOptions { get => Sound.AttachOptions; set => Sound.AttachOptions = value; }
 
-    public override void Deserialize(ref BinaryReader reader) {
-        Name = reader.ReadVarString();
-        Position.X = reader.ReadZigZag() / 8f;
-        Position.Y = reader.ReadZigZag() / 8f;
-        Position.Z = reader.ReadZigZag() / 8f;
-        Volume = reader.ReadF32(true);
-        Pitch = reader.ReadF32(true);
-        LoopCount = reader.ReadZigZag();
-        BypassListenerRangeCheck = reader.ReadBool();
-        ServerSoundHandle = reader.ReadBool() ? reader.ReadUInt64(true) : null;
-        PlaybackPositionSeconds = reader.ReadBool() ? reader.ReadF32(true) : null;
-    }
+    public override void Deserialize(ref BinaryReader reader) => Sound.Read(ref reader);
 
-    public override void Serialize(ref BinaryWriter writer) {
-        writer.WriteVarString(Name);
-        writer.WriteZigZag((int)(Position.X * 8));
-        writer.WriteZigZag((int)(Position.Y * 8));
-        writer.WriteZigZag((int)(Position.Z * 8));
-        writer.WriteF32(Volume, true);
-        writer.WriteF32(Pitch, true);
-        writer.WriteZigZag(LoopCount);
-        writer.WriteBool(BypassListenerRangeCheck);
-        writer.WriteBool(ServerSoundHandle.HasValue);
-        if (ServerSoundHandle is ulong handle) writer.WriteUInt64(handle, true);
-        writer.WriteBool(PlaybackPositionSeconds.HasValue);
-        if (PlaybackPositionSeconds is float seconds) writer.WriteF32(seconds, true);
-    }
+    public override void Serialize(ref BinaryWriter writer) => Sound.Write(ref writer);
 }

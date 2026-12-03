@@ -13,6 +13,7 @@ public sealed class NetworkSettingsPacket : DataPacket {
     public bool ClientThrottleEnabled;
     public byte ClientThrottleThreshold;
     public float ClientThrottleScalar;
+    public SctpRecoveryProfile SctpRecoveryProfile;
 
     public override void Serialize(ref BinaryWriter writer) {
         writer.WriteUInt16(CompressionThreshold, true);
@@ -20,6 +21,7 @@ public sealed class NetworkSettingsPacket : DataPacket {
         writer.WriteBool(ClientThrottleEnabled);
         writer.WriteUInt8(ClientThrottleThreshold);
         writer.WriteF32(ClientThrottleScalar, true);
+        writer.WriteUInt8((byte)SctpRecoveryProfile);
     }
 
     public override void Deserialize(ref BinaryReader reader) {
@@ -28,5 +30,6 @@ public sealed class NetworkSettingsPacket : DataPacket {
         ClientThrottleEnabled = reader.ReadBool();
         ClientThrottleThreshold = reader.ReadUInt8();
         ClientThrottleScalar = reader.ReadF32(true);
+        SctpRecoveryProfile = (SctpRecoveryProfile)reader.ReadUInt8();
     }
 }

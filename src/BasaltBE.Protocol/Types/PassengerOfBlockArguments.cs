@@ -11,6 +11,8 @@ public sealed class PassengerOfBlockArguments : DataType {
     public float Rotation;
     public float RotationLimit;
     public PassengerOfBlockEmoteType EmoteType;
+    public ulong BlockType;
+    public Uuid PackUuid = new();
 
     public override void Read(ref BinaryReader reader) {
         Position.Read(ref reader);
@@ -18,6 +20,8 @@ public sealed class PassengerOfBlockArguments : DataType {
         Rotation = reader.ReadF32(true);
         RotationLimit = reader.ReadF32(true);
         EmoteType = (PassengerOfBlockEmoteType)reader.ReadUInt8();
+        BlockType = reader.ReadUInt64(true);
+        PackUuid.Read(ref reader);
     }
 
     public override void Write(ref BinaryWriter writer) {
@@ -26,5 +30,7 @@ public sealed class PassengerOfBlockArguments : DataType {
         writer.WriteF32(Rotation, true);
         writer.WriteF32(RotationLimit, true);
         writer.WriteUInt8((byte)EmoteType);
+        writer.WriteUInt64(BlockType, true);
+        PackUuid.Write(ref writer);
     }
 }

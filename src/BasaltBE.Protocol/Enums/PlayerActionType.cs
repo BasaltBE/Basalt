@@ -40,6 +40,6 @@ public enum PlayerActionType {
     StopFlying = 35,
     ClientAckServerData = 36,
     StartUsingItem = 37,
-    InternalUpdate = 38,
+    SwapOffhand = 38,
     Count = 39
 }

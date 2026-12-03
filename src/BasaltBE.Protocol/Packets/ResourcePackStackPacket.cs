@@ -1,6 +1,7 @@
 using Basalt.Binary;
 using BasaltBE.Protocol.Attributes;
 using BasaltBE.Protocol.Types;
+using BasaltBE.Protocol.Enums;
 using BinaryReader = Basalt.Binary.BinaryReader;
 using BinaryWriter = Basalt.Binary.BinaryWriter;
 
@@ -12,7 +13,7 @@ public sealed class ResourcePackStackPacket : DataPacket {
     public PackInstanceId[] TexturePacks = [];
     public string BaseGameVersion = string.Empty;
     public Experiments Experiments = new();
-    public bool IncludeEditorPacks;
+    public EditorPackType EditorPackTypes;
 
     public override void Serialize(ref BinaryWriter writer) {
         writer.WriteBool(TexturePackRequired);
@@ -21,7 +22,7 @@ public sealed class ResourcePackStackPacket : DataPacket {
             pack.Write(ref writer);
         writer.WriteVarString(BaseGameVersion);
         Experiments.Write(ref writer);
-        writer.WriteBool(IncludeEditorPacks);
+        writer.WriteUInt8((byte)EditorPackTypes);
     }
 
     public override void Deserialize(ref BinaryReader reader) {
@@ -35,6 +36,6 @@ public sealed class ResourcePackStackPacket : DataPacket {
         }
         BaseGameVersion = reader.ReadVarString();
         Experiments.Read(ref reader);
-        IncludeEditorPacks = reader.ReadBool();
+        EditorPackTypes = (EditorPackType)reader.ReadUInt8();
     }
 }

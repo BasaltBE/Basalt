@@ -28,7 +28,7 @@ public abstract class ItemStackRequestActionData : DataType {
             ItemStackRequestActionType.CraftRecipeOptional => 13,
             ItemStackRequestActionType.CraftRepairAndDisenchant => 14,
             ItemStackRequestActionType.CraftLoom => 15,
-            ItemStackRequestActionType.CraftReservedAction => 16,
+            ItemStackRequestActionType.CraftDiscPress => 16,
             ItemStackRequestActionType.CraftNonImplemented => 17,
             ItemStackRequestActionType.CraftResults => 18,
             _ => throw new InvalidDataException($"Unknown item stack request action type {(byte)actionType}.")
@@ -53,7 +53,7 @@ public abstract class ItemStackRequestActionData : DataType {
             ItemStackRequestActionType.CraftRecipeOptional => new CraftRecipeOptionalActionData(),
             ItemStackRequestActionType.CraftRepairAndDisenchant => new CraftRepairAndDisenchantActionData(),
             ItemStackRequestActionType.CraftLoom => new CraftLoomActionData(),
-            ItemStackRequestActionType.CraftReservedAction => new CraftDiscPressActionData(),
+            ItemStackRequestActionType.CraftDiscPress => new CraftDiscPressActionData(),
             ItemStackRequestActionType.CraftNonImplemented => new CraftNonImplementedActionData(),
             ItemStackRequestActionType.CraftResults => new CraftResultsActionData(),
             _ => throw new InvalidDataException($"Unknown item stack request action type {(byte)actionType}.")
@@ -80,7 +80,7 @@ public abstract class ItemStackRequestActionData : DataType {
             ItemStackRequestActionType.CraftRecipeOptional => 13,
             ItemStackRequestActionType.CraftRepairAndDisenchant => 14,
             ItemStackRequestActionType.CraftLoom => 15,
-            ItemStackRequestActionType.CraftReservedAction => 16,
+            ItemStackRequestActionType.CraftDiscPress => 16,
             ItemStackRequestActionType.CraftNonImplemented => 17,
             ItemStackRequestActionType.CraftResults => 18,
             _ => throw new InvalidDataException($"Unknown item stack request action type {(byte)ActionType}.")

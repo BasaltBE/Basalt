@@ -14,6 +14,7 @@ public sealed class TextPacket : DataPacket {
     public string SourceName = string.Empty;
     public string Message = string.Empty;
     public string[] Parameters = [];
+    public bool Queue;
     public string Xuid = string.Empty;
     public string PlatformId = string.Empty;
     public string? FilteredMessage;
@@ -54,11 +55,12 @@ public sealed class TextPacket : DataPacket {
             case TextMessageType.JukeboxPopup:
                 Message = reader.ReadVarString();
                 uint parameterCount = reader.ReadVarUInt();
-                if (parameterCount > reader.Remaining)
+                if (parameterCount > 4 || parameterCount > reader.Remaining)
                     throw new InvalidDataException("Text parameter count exceeds the remaining payload.");
                 Parameters = new string[(int)parameterCount];
                 for (int index = 0; index < Parameters.Length; index++)
                     Parameters[index] = reader.ReadVarString();
+                Queue = reader.ReadBool();
                 break;
             default:
                 throw new InvalidDataException($"Unknown text message type {(byte)Type}.");
@@ -96,10 +98,12 @@ public sealed class TextPacket : DataPacket {
             case TextMessageType.Translate:
             case TextMessageType.Popup:
             case TextMessageType.JukeboxPopup:
+                if (Parameters.Length > 4) throw new InvalidDataException("Too many text parameters.");
                 writer.WriteVarString(Message);
                 writer.WriteVarUInt((uint)Parameters.Length);
                 foreach (string parameter in Parameters)
                     writer.WriteVarString(parameter);
+                writer.WriteBool(Queue);
                 break;
             default:
                 throw new InvalidDataException($"Unknown text message type {(byte)Type}.");

@@ -66,5 +66,5 @@ public enum PlayerAuthInputData {
     SneakReleaseDraw = 62,
     SneakPressedDraw = 63,
     SneakCurrentRaw = 64,
-    InternalUpdate = 65
+    SwapOffhand = 65
 }

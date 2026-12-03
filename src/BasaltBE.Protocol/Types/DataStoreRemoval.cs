@@ -8,7 +8,7 @@ namespace BasaltBE.Protocol.Types;
 public sealed class DataStoreRemoval : DataStoreEntry {
     public override DataStoreEntryKind Kind => DataStoreEntryKind.Removal;
 
-    public override void Read(ref BinaryReader reader) => Store = ReadName(ref reader);
+    public override void Read(ref BinaryReader reader) => VariableName = ReadName(ref reader);
 
-    public override void Write(ref BinaryWriter writer) => writer.WriteVarString(Store);
+    public override void Write(ref BinaryWriter writer) => writer.WriteVarString(VariableName);
 }
