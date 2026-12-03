@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  Basalt is an independent project and is not affiliated with Mojang AB or Microsoft.
+</p>
+
+<p align="center">
   <a href="https://github.com/BasaltBE/Basalt/stargazers">
     <img src="https://img.shields.io/github/stars/BasaltBE/Basalt?style=flat&logo=github&label=Stars" alt="GitHub Stars">
   </a>
