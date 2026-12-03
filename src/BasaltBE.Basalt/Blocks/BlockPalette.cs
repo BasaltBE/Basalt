@@ -1,8 +1,8 @@
 using System.Reflection;
 using System.Text.Json;
-using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Blocks.Traits.Types;
 using BasaltBE.Basalt.Blocks.Types;
+using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Worlds.Dimensions;
@@ -11,6 +11,7 @@ using BasaltBE.Protocol.Types;
 namespace BasaltBE.Basalt.Blocks;
 
 public static class BlockPalette {
+    private const int CustomBlockIdStart = 10000;
     public static BlockPermutation[] Permutations = LoadPermutations();
     public static BlockType[] Types = LoadBlockTypes();
     static readonly Dictionary<string, string> StateTypes = LoadStateTypes();
@@ -90,8 +91,8 @@ public static class BlockPalette {
         List<BlockPermutation> added = [];
         List<ServerBlockProperty> properties = [];
         foreach (CustomBlock definition in CustomBlocks.Values.OrderBy(block => block.Type.Identifier, StringComparer.Ordinal)) {
-            BlockPermutation[] permutations = definition.Prepare(10000 + properties.Count, out ServerBlockProperty property);
-            ItemPalette.RegisterBlockItem(definition.Item.Type, 10000 + properties.Count);
+            BlockPermutation[] permutations = definition.Prepare(CustomBlockIdStart + properties.Count, out ServerBlockProperty property);
+            ItemPalette.RegisterBlockItem(definition.Item.Type, CustomBlockIdStart + properties.Count);
             foreach ((string name, object[] values) in definition.States) {
                 string stateType = values[0] is bool ? "bool" : values[0] is int ? "int" : "string";
                 if (StateTypes.TryGetValue(name, out string? existing) && existing != stateType)
@@ -125,14 +126,7 @@ public static class BlockPalette {
 
     public static BlockPermutation? FindByNetworkId(int networkId) => ByNetworkId.GetValueOrDefault(networkId);
 
-    internal static BlockPermutation? FindDoubleSlab(string identifier, string half) =>
-        DoubleSlabs.GetValueOrDefault((identifier, half));
-
     internal static bool IsSlab(string identifier) => DoubleSlabs.ContainsKey((identifier, "bottom"));
-
-    internal static bool IsCornerableStairs(string identifier) =>
-        ByIdentifier.TryGetValue(identifier, out BlockType? type) &&
-        Array.IndexOf(type.Tags, "minecraft:cornerable_stairs") >= 0;
 
     internal static bool IsFence(string identifier) => FenceIdentifiers.Contains(identifier);
 
@@ -142,20 +136,25 @@ public static class BlockPalette {
 
     internal static bool IsTrapdoor(string identifier) => TrapdoorIdentifiers.Contains(identifier);
 
+    internal static bool IsWall(string identifier) => WallIdentifiers.Contains(identifier);
+
+    internal static bool HasScheduledUpdates(string identifier) => ScheduledUpdateIdentifiers.Contains(identifier);
+
+    internal static bool HasRandomTicks(string identifier) => RandomTickIdentifiers.Contains(identifier);
+
+    internal static BlockPermutation? FindDoubleSlab(string identifier, string half) =>
+        DoubleSlabs.GetValueOrDefault((identifier, half));
+
+    internal static bool IsCornerableStairs(string identifier) =>
+        ByIdentifier.TryGetValue(identifier, out BlockType? type) &&
+        Array.IndexOf(type.Tags, "minecraft:cornerable_stairs") >= 0;
+
     internal static bool Replaceable(BlockPermutation block) => block.Identifier is
         "minecraft:air" or "minecraft:cave_air" or "minecraft:void_air" or
         "minecraft:water" or "minecraft:flowing_water" or "minecraft:lava" or "minecraft:flowing_lava" or
         "minecraft:short_grass" or "minecraft:tall_grass" or "minecraft:fern" or "minecraft:large_fern" or
         "minecraft:dead_bush" or "minecraft:vine" or "minecraft:seagrass" or "minecraft:tall_seagrass" or
         "minecraft:snow_layer" or "minecraft:fire";
-
-    internal static bool IsWall(string identifier) => WallIdentifiers.Contains(identifier);
-
-    internal static bool PaneConnects(string neighborIdentifier) {
-        if (PaneAndBarIdentifiers.Contains(neighborIdentifier) || GlassIdentifiers.Contains(neighborIdentifier)) return true;
-
-        return ByIdentifier.TryGetValue(neighborIdentifier, out BlockType? neighbor) && neighbor.Solid && neighbor.Opacity >= 1;
-    }
 
     internal static BlockPermutation? FindStripped(BlockPermutation block) =>
         StrippedBlocks.TryGetValue(block.Identifier, out string? strippedIdentifier)
@@ -171,6 +170,12 @@ public static class BlockPalette {
     internal static BlockPermutation? FindFenceGatePermutation(string identifier, string direction, bool open, bool inWall) =>
         FenceGatePermutations.GetValueOrDefault((identifier, direction, open, inWall));
 
+    internal static bool PaneConnects(string neighborIdentifier) {
+        if (PaneAndBarIdentifiers.Contains(neighborIdentifier) || GlassIdentifiers.Contains(neighborIdentifier)) return true;
+
+        return ByIdentifier.TryGetValue(neighborIdentifier, out BlockType? neighbor) && neighbor.Solid && neighbor.Opacity >= 1;
+    }
+
     internal static bool FenceConnects(string fenceIdentifier, string neighborIdentifier) {
         if (IsFence(neighborIdentifier)) {
             bool fenceIsWood = Array.IndexOf(ByIdentifier[fenceIdentifier].Tags, "wood") >= 0;
@@ -185,7 +190,6 @@ public static class BlockPalette {
         return ByIdentifier.TryGetValue(neighborIdentifier, out BlockType? neighbor) && neighbor.Solid && neighbor.Opacity >= 1;
     }
 
-    /// <summary>Registers one shared trait instance for each block identifier declared by the trait.</summary>
     public static void RegisterTrait<TTrait>() where TTrait : BlockTrait, new() {
         Type traitType = typeof(TTrait);
         BlockTraitAppliesToAttribute targets = traitType.GetCustomAttribute<BlockTraitAppliesToAttribute>()
@@ -194,11 +198,32 @@ public static class BlockPalette {
     }
 
     public static void RegisterTrait<TTrait>(string blockTag) where TTrait : BlockTrait, new() {
-        string[] identifiers = Types
-            .Where(type => Array.IndexOf(type.Tags, blockTag) >= 0)
-            .Select(type => type.Identifier)
-            .ToArray();
-        RegisterTrait<TTrait>(identifiers);
+        if (Frozen) throw new InvalidOperationException("Register block traits before starting the server.");
+        Type traitType = typeof(TTrait);
+
+        if (TraitsByType.ContainsKey(traitType))
+            throw new InvalidOperationException($"Block trait '{traitType}' is already registered.");
+
+        bool hasTargets = false;
+        foreach (BlockType type in Types) {
+            if (Array.IndexOf(type.Tags, blockTag) < 0) continue;
+            hasTargets = true;
+            break;
+        }
+
+        if (!hasTargets) throw new InvalidOperationException($"Block trait '{traitType}' has no block targets.");
+
+        TTrait trait = new();
+        TraitsByType.Add(traitType, trait);
+
+        foreach (BlockType type in Types) {
+            if (Array.IndexOf(type.Tags, blockTag) < 0) continue;
+
+            BlockTrait[] current = TraitsByIdentifier.GetValueOrDefault(type.Identifier) ?? [];
+            TraitsByIdentifier[type.Identifier] = [.. current, trait];
+            if (trait.HasScheduledUpdates) ScheduledUpdateIdentifiers.Add(type.Identifier);
+            if (trait.HasRandomTicks) RandomTickIdentifiers.Add(type.Identifier);
+        }
     }
 
     public static void RegisterTrait<TTrait>(string[] identifiers) where TTrait : BlockTrait, new() {
@@ -294,10 +319,6 @@ public static class BlockPalette {
 
         foreach (BlockTrait trait in traits) trait.OnPlaced(dimension, x, y, z);
     }
-
-    internal static bool HasScheduledUpdates(string identifier) => ScheduledUpdateIdentifiers.Contains(identifier);
-
-    internal static bool HasRandomTicks(string identifier) => RandomTickIdentifiers.Contains(identifier);
 
     internal static void OnRandomTick(Dimension dimension, int x, int y, int z) {
         BlockPermutation block = dimension.GetPermutation(x, y, z);

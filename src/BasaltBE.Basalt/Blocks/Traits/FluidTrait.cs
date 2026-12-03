@@ -1,4 +1,5 @@
 using BasaltBE.Basalt.Blocks.Traits.Types;
+using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Basalt.Events.Blocks;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;

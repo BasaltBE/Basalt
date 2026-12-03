@@ -11,84 +11,115 @@ using BinaryWriter = Basalt.Binary.BinaryWriter;
 
 namespace BasaltBE.Basalt.Blocks;
 
-public sealed class CustomBlock
-{
-    public readonly BlockType Type;
-    public readonly CustomItem Item;
+public sealed class CustomBlock {
+    private const int MaxCollisionBoxes = 5;
+    private const int MaxStateValues = 16;
+    private const int MaxPermutations = 65536;
+    private const int MolangVersion = 13;
+    private const float BlockPixels = 16f;
+
     internal readonly Dictionary<string, object[]> States = new(StringComparer.Ordinal);
-    private readonly CompoundTag components = new();
-    private readonly BlockPermutation defaults;
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
 
-    internal CustomBlock(BlockType type, BlockPermutation permutation, CustomItem item)
-    {
+    private readonly CompoundTag components = new();
+    private readonly BlockPermutation defaults;
+    public readonly CustomItem Item;
+    public readonly BlockType Type;
+
+    internal CustomBlock(BlockType type, BlockPermutation permutation, CustomItem item) {
         Type = type;
         defaults = permutation;
-        Item = item.SetPlacedBlock(type.Identifier)
+        Item = item
+            .SetPlacedBlock(type.Identifier)
             .SetCreativeCategory(CreativeItemCategory.Construction);
+
         SetGeometry("minecraft:geometry.full_block");
         SetHardness(type.Hardness);
         SetFriction(type.Friction);
         SetCollisionBox(new BlockCollisionBox(0, 0, 0, 1, 1, 1));
-        SetSelectionBox(new(0, 0, 0, 1, 1, 1));
+        SetSelectionBox(new BlockCollisionBox(0, 0, 0, 1, 1, 1));
     }
 
-    public CustomBlock SetDisplayName(string name)
-    {
+    public CustomBlock SetDisplayName(string name) {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         Item.SetDisplayName(name);
-        return SetComponent("minecraft:display_name", new CompoundTag().Add("value", new StringTag { Value = name }));
+
+        CompoundTag component = new CompoundTag()
+            .Add("value", new StringTag { Value = name });
+
+        return SetComponent("minecraft:display_name", component);
     }
 
-    public CustomBlock SetHardness(float value)
-    {
-        if (!float.IsFinite(value) || value < 0 || value > float.MaxValue / 1.5f)
+    public CustomBlock SetHardness(float value) {
+        if (!float.IsFinite(value) || value < 0 || value > float.MaxValue / 1.5f) {
             throw new ArgumentOutOfRangeException(nameof(value));
-        Mutable();
+        }
+
+        EnsureMutable();
         Type.Hardness = value;
-        return SetComponent("minecraft:destructible_by_mining", new CompoundTag().Add("value", new FloatTag { Value = value * 1.5f }));
+
+        CompoundTag component = new CompoundTag()
+            .Add("value", new FloatTag { Value = value * 1.5f });
+
+        return SetComponent("minecraft:destructible_by_mining", component);
     }
 
-    public CustomBlock SetBlastResistance(float value)
-    {
-        if (!float.IsFinite(value) || value < 0)
+    public CustomBlock SetBlastResistance(float value) {
+        if (!float.IsFinite(value) || value < 0) {
             throw new ArgumentOutOfRangeException(nameof(value));
-        Mutable();
+        }
+
+        EnsureMutable();
         Type.BlastResistance = value;
         return this;
     }
 
-    public CustomBlock SetFriction(float value)
-    {
-        if (!float.IsFinite(value) || value < 0 || value > 1)
+    public CustomBlock SetFriction(float value) {
+        if (!float.IsFinite(value) || value < 0 || value > 1) {
             throw new ArgumentOutOfRangeException(nameof(value));
-        Mutable();
+        }
+
+        EnsureMutable();
         Type.Friction = value;
-        return SetComponent("minecraft:friction", new CompoundTag().Add("value", new FloatTag { Value = value }));
+
+        CompoundTag component = new CompoundTag()
+            .Add("value", new FloatTag { Value = value });
+
+        return SetComponent("minecraft:friction", component);
     }
 
-    public CustomBlock SetLightEmission(int value)
-    {
-        if (value is < 0 or > 15)
+    public CustomBlock SetLightEmission(int value) {
+        if (value is < 0 or > 15) {
             throw new ArgumentOutOfRangeException(nameof(value));
-        Mutable();
+        }
+
+        EnsureMutable();
         Type.Brightness = value;
-        return SetComponent("minecraft:light_emission", new CompoundTag().Add("emission", new ByteTag { Value = (byte)value }));
+
+        CompoundTag component = new CompoundTag()
+            .Add("emission", new ByteTag { Value = (byte)value });
+
+        return SetComponent("minecraft:light_emission", component);
     }
 
-    public CustomBlock SetLightDampening(int value)
-    {
-        if (value is < 0 or > 15)
+    public CustomBlock SetLightDampening(int value) {
+        if (value is < 0 or > 15) {
             throw new ArgumentOutOfRangeException(nameof(value));
-        Mutable();
+        }
+
+        EnsureMutable();
         Type.Opacity = value / 15f;
-        return SetComponent("minecraft:light_dampening", new CompoundTag().Add("lightLevel", new ByteTag { Value = (byte)value }));
+
+        CompoundTag component = new CompoundTag()
+            .Add("lightLevel", new ByteTag { Value = (byte)value });
+
+        return SetComponent("minecraft:light_dampening", component);
     }
 
-    public CustomBlock SetGeometry(string identifier)
-    {
+    public CustomBlock SetGeometry(string identifier) {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
-        return SetComponent("minecraft:geometry", new CompoundTag()
+
+        CompoundTag component = new CompoundTag()
             .Add("identifier", new StringTag { Value = identifier })
             .Add("bone_visibility", new CompoundTag())
             .Add("culling", new StringTag { Value = string.Empty })
@@ -98,198 +129,399 @@ public sealed class CustomBlock
             .Add("isV1Fullblock", new ByteTag())
             .Add("needsLegacyTopRotation", new ByteTag())
             .Add("useBlockTypeLightAbsorption", new ByteTag())
-            .Add("uv_lock", new ByteTag()));
+            .Add("uv_lock", new ByteTag());
+
+        return SetComponent("minecraft:geometry", component);
     }
 
-    public CustomBlock SetMaterial(string texture, string renderMethod = "opaque", string face = "*")
-    {
+    public CustomBlock SetMaterial(string texture, string renderMethod = "opaque", string face = "*") {
         ArgumentException.ThrowIfNullOrWhiteSpace(texture);
         ArgumentException.ThrowIfNullOrWhiteSpace(face);
-        if (renderMethod is not ("opaque" or "alpha_test" or "blend" or "double_sided"))
+        if (renderMethod is not ("opaque" or "alpha_test" or "blend" or "double_sided")) {
             throw new ArgumentException("Use a supported block render method.", nameof(renderMethod));
-        Mutable();
-        CompoundTag materials = components.Get<CompoundTag>("minecraft:material_instances") ?? new CompoundTag()
-            .Add("mappings", new CompoundTag()).Add("materials", new CompoundTag());
-        materials.Get<CompoundTag>("materials")!.Add(face, new CompoundTag()
+        }
+
+        EnsureMutable();
+
+        CompoundTag materialInstances = GetOrCreateMaterialInstances();
+        CompoundTag materials = GetOrCreateChildCompound(materialInstances, "materials");
+
+        CompoundTag material = new CompoundTag()
             .Add("texture", new StringTag { Value = texture })
             .Add("render_method", new StringTag { Value = renderMethod })
             .Add("ambient_occlusion", new FloatTag { Value = 1 })
             .Add("packed_bools", new ByteTag { Value = 1 })
-            .Add("tint_method", new StringTag { Value = "none" }));
-        components.Add("minecraft:material_instances", materials);
+            .Add("tint_method", new StringTag { Value = "none" });
+
+        materials.Add(face, material);
+        components.Add("minecraft:material_instances", materialInstances);
         return this;
     }
 
-    public CustomBlock SetCollisionBox(params BlockCollisionBox[] boxes)
-    {
+    public CustomBlock SetCollisionBox(params BlockCollisionBox[] boxes) {
         ArgumentNullException.ThrowIfNull(boxes);
-        if (boxes.Length > 5)
+        if (boxes.Length > MaxCollisionBoxes) {
             throw new ArgumentException("Use at most five collision boxes.", nameof(boxes));
-        foreach (BlockCollisionBox box in boxes)
+        }
+
+        foreach (BlockCollisionBox box in boxes) {
             ValidateBox(box);
-        Mutable();
+        }
+
+        EnsureMutable();
+
         Type.CollisionBoxes = (BlockCollisionBox[])boxes.Clone();
         Type.Solid = boxes.Length > 0;
+
         ListTag entries = new() { ElementType = TagType.Compound };
-        foreach (BlockCollisionBox box in boxes)
-            entries.Value.Add(new CompoundTag()
-                .Add("minX", new FloatTag { Value = box.MinX * 16 }).Add("minY", new FloatTag { Value = box.MinY * 16 })
-                .Add("minZ", new FloatTag { Value = box.MinZ * 16 }).Add("maxX", new FloatTag { Value = box.MaxX * 16 })
-                .Add("maxY", new FloatTag { Value = box.MaxY * 16 }).Add("maxZ", new FloatTag { Value = box.MaxZ * 16 }));
-        return SetComponent("minecraft:collision_box", new CompoundTag()
-            .Add("enabled", new ByteTag { Value = boxes.Length > 0 ? (byte)1 : (byte)0 }).Add("boxes", entries));
+        foreach (BlockCollisionBox box in boxes) {
+            entries.Value.Add(CreateCollisionBoxTag(box));
+        }
+
+        CompoundTag component = new CompoundTag()
+            .Add("enabled", CreateBoolTag(boxes.Length > 0))
+            .Add("boxes", entries);
+
+        return SetComponent("minecraft:collision_box", component);
     }
 
-    public CustomBlock SetSelectionBox(BlockCollisionBox box)
-    {
+    public CustomBlock SetSelectionBox(BlockCollisionBox box) {
         ValidateBox(box);
-        Mutable();
+        EnsureMutable();
+
         Type.SelectionBox = box;
-        return SetComponent("minecraft:selection_box", new CompoundTag().Add("enabled", new ByteTag { Value = 1 })
-            .Add("origin", new ListTag
-            {
-                ElementType = TagType.Float,
-                Value = [
-                new FloatTag { Value = box.MinX * 16 - 8 }, new FloatTag { Value = box.MinY * 16 }, new FloatTag { Value = box.MinZ * 16 - 8 }]
-            })
-            .Add("size", new ListTag
-            {
-                ElementType = TagType.Float,
-                Value = [
-                new FloatTag { Value = (box.MaxX - box.MinX) * 16 }, new FloatTag { Value = (box.MaxY - box.MinY) * 16 }, new FloatTag { Value = (box.MaxZ - box.MinZ) * 16 }]
-            }));
+
+        ListTag origin = CreateFloatList(
+            box.MinX * BlockPixels - 8f,
+            box.MinY * BlockPixels,
+            box.MinZ * BlockPixels - 8f
+        );
+        ListTag size = CreateFloatList(
+            (box.MaxX - box.MinX) * BlockPixels,
+            (box.MaxY - box.MinY) * BlockPixels,
+            (box.MaxZ - box.MinZ) * BlockPixels
+        );
+
+        CompoundTag component = new CompoundTag()
+            .Add("enabled", CreateBoolTag(true))
+            .Add("origin", origin)
+            .Add("size", size);
+
+        return SetComponent("minecraft:selection_box", component);
     }
 
-    public CustomBlock SetTags(params string[] tags)
-    {
+    public CustomBlock SetTags(params string[] tags) {
         ArgumentNullException.ThrowIfNull(tags);
-        if (tags.Any(string.IsNullOrWhiteSpace))
+        if (tags.Any(string.IsNullOrWhiteSpace)) {
             throw new ArgumentException("Use non-empty block tags.", nameof(tags));
-        Mutable();
-        Type.Tags = tags.Distinct(StringComparer.Ordinal).ToArray();
-        Type.ToolTypes = ToolType.None;
-        if (tags.Contains("minecraft:is_pickaxe_item_destructible")) Type.ToolTypes |= ToolType.Pickaxe;
-        if (tags.Contains("minecraft:is_axe_item_destructible")) Type.ToolTypes |= ToolType.Axe;
-        if (tags.Contains("minecraft:is_shovel_item_destructible")) Type.ToolTypes |= ToolType.Shovel;
-        if (tags.Contains("minecraft:is_hoe_item_destructible")) Type.ToolTypes |= ToolType.Hoe;
+        }
+
+        EnsureMutable();
+
+        string[] uniqueTags = tags.Distinct(StringComparer.Ordinal).ToArray();
+        Type.Tags = uniqueTags;
+        Type.ToolTypes = ResolveToolTypes(uniqueTags);
         return this;
     }
 
-    public CustomBlock AddTrait<TTrait>() where TTrait : BlockTrait, new()
-    {
-        Mutable();
+    public CustomBlock AddTrait<TTrait>() where TTrait : BlockTrait, new() {
+        EnsureMutable();
         BlockPalette.RegisterCustomTrait<TTrait>(Type.Identifier);
         return this;
     }
 
-    public CustomBlock AddState(string identifier, params bool[] values) => AddState(identifier, values.Cast<object>().ToArray());
-    public CustomBlock AddState(string identifier, params int[] values) => AddState(identifier, values.Cast<object>().ToArray());
-    public CustomBlock AddState(string identifier, params string[] values) => AddState(identifier, values.Cast<object>().ToArray());
+    public CustomBlock AddState(string identifier, params bool[] values) {
+        return AddState(identifier, values.Cast<object>().ToArray());
+    }
 
-    private CustomBlock AddState(string identifier, object[] values)
-    {
+    public CustomBlock AddState(string identifier, params int[] values) {
+        return AddState(identifier, values.Cast<object>().ToArray());
+    }
+
+    public CustomBlock AddState(string identifier, params string[] values) {
+        return AddState(identifier, values.Cast<object>().ToArray());
+    }
+
+    private CustomBlock AddState(string identifier, object[] values) {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
-        if (identifier.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not (':' or '_' or '-' or '.' or '/')) ||
-            values.Length is < 1 or > 16 || values.Any(value => value is null || value is string text && string.IsNullOrWhiteSpace(text)))
+        if (!IsValidStateIdentifier(identifier) || !AreValidStateValues(values)) {
             throw new ArgumentException("Use a state name and 1 to 16 non-empty values.", nameof(values));
-        Mutable();
+        }
 
-        if (States.ContainsKey(identifier))
+        EnsureMutable();
+
+        if (States.ContainsKey(identifier)) {
             throw new InvalidOperationException($"State '{identifier}' is already defined.");
-        object[] uniqueValues = values.Distinct().ToArray();
-        int count = uniqueValues.Length;
+        }
 
-        foreach (object[] existing in States.Values)
-            count = checked(count * existing.Length);
-        if (count > 65536)
-            throw new ArgumentException("A block can have at most 65536 permutations.", nameof(values));
+        object[] uniqueValues = values.Distinct().ToArray();
+        int permutationCount = CalculatePermutationCount(uniqueValues.Length);
+        if (permutationCount > MaxPermutations) {
+            throw new ArgumentException($"A block can have at most {MaxPermutations} permutations.", nameof(values));
+        }
 
         States.Add(identifier, uniqueValues);
         Type.States = States.Keys.ToArray();
         return this;
     }
 
-    public CustomBlock SetComponent(string identifier, CompoundTag data)
-    {
+    public CustomBlock SetComponent(string identifier, CompoundTag data) {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
         ArgumentNullException.ThrowIfNull(data);
-        Mutable();
 
-        using BinaryStream stream = BinaryStream.Rent(data.GetSize());
-        BinaryWriter writer = stream.GetWriter();
-
-        BasaltBE.Nbt.Nbt.Write(data, ref writer);
-
-        int offset = 0;
-        components.Add(identifier, BasaltBE.Nbt.Nbt.Read(stream.Buffer.Span[..stream.Offset], ref offset));
+        EnsureMutable();
+        components.Add(identifier, CloneTag(data));
         return this;
     }
 
-    internal BlockPermutation[] Prepare(int blockId, out ServerBlockProperty property)
-    {
-        if (components.Get<CompoundTag>("minecraft:material_instances")?.Get<CompoundTag>("materials")?.Tags.Count is not > 0)
+    internal BlockPermutation[] Prepare(int blockId, out ServerBlockProperty property) {
+        if (!HasMaterial()) {
             throw new InvalidOperationException($"Custom block '{Type.Identifier}' requires a material.");
+        }
+
+        List<BlockState> states = BuildStatePermutations(out ListTag properties);
+        BlockPermutation[] permutations = CreatePermutations(states);
+        CompoundTag definition = BuildBlockDefinition(blockId, properties);
+
+        property = new ServerBlockProperty {
+            BlockName = Type.Identifier,
+            BlockDefinition = definition
+        };
+        return permutations;
+    }
+
+    private bool HasMaterial() {
+        CompoundTag? materialInstances = components.Get<CompoundTag>("minecraft:material_instances");
+        CompoundTag? materials = materialInstances?.Get<CompoundTag>("materials");
+        return materials is not null && materials.Tags.Count > 0;
+    }
+
+    private CompoundTag GetOrCreateMaterialInstances() {
+        if (components.Get<CompoundTag>("minecraft:material_instances") is { } existing) {
+            return existing;
+        }
+
+        return new CompoundTag()
+            .Add("mappings", new CompoundTag())
+            .Add("materials", new CompoundTag());
+    }
+
+    private static CompoundTag GetOrCreateChildCompound(CompoundTag parent, string name) {
+        if (parent.Get<CompoundTag>(name) is { } existing) {
+            return existing;
+        }
+
+        CompoundTag child = new();
+        parent.Add(name, child);
+        return child;
+    }
+
+    private List<BlockState> BuildStatePermutations(out ListTag properties) {
         List<BlockState> permutations = [new()];
-        ListTag properties = new() { ElementType = TagType.Compound };
+        properties = new ListTag { ElementType = TagType.Compound };
 
-        foreach ((string name, object[] values) in States.OrderBy(entry => entry.Key, StringComparer.Ordinal))
-        {
-            List<BlockState> expanded = new(permutations.Count * values.Length);
-            foreach (BlockState state in permutations)
-            {
-                foreach (object value in values)
-                {
-                    BlockState next = new() { Values = new(state.Values, StringComparer.Ordinal) };
-                    next.Values.Add(name, value);
-                    expanded.Add(next);
-                }
+        foreach ((string name, object[] values) in States.OrderBy(entry => entry.Key, StringComparer.Ordinal)) {
+            permutations = ExpandStates(permutations, name, values);
+            properties.Value.Add(CreateStatePropertyTag(name, values));
+        }
+
+        return permutations;
+    }
+
+    private static List<BlockState> ExpandStates(List<BlockState> existing, string name, object[] values) {
+        List<BlockState> expanded = new(existing.Count * values.Length);
+
+        foreach (BlockState state in existing) {
+            foreach (object value in values) {
+                BlockState next = new() {
+                    Values = new Dictionary<string, object>(state.Values, StringComparer.Ordinal)
+                };
+                next.Values.Add(name, value);
+                expanded.Add(next);
             }
-            permutations = expanded;
+        }
 
-            ListTag entries = new();
-            foreach (object value in values)
-                entries.Value.Add(value switch
-                {
-                    bool bit => new ByteTag { Value = bit ? (byte)1 : (byte)0 },
-                    int number => new IntTag { Value = number },
-                    string text => new StringTag { Value = text },
-                    _ => throw new InvalidOperationException("Unsupported custom state type.")
-                });
-            properties.Value.Add(new CompoundTag().Add("name", new StringTag { Value = name }).Add("enum", entries));
+        return expanded;
+    }
+
+    private static CompoundTag CreateStatePropertyTag(string name, object[] values) {
+        ListTag entries = new();
+        foreach (object value in values) {
+            entries.Value.Add(CreateStateValueTag(value));
         }
-        BlockPermutation[] result = new BlockPermutation[permutations.Count];
-        for (int i = 0; i < result.Length; i++)
-        {
-            BlockPermutation permutation = i == 0 ? defaults : new() { Identifier = Type.Identifier };
-            permutation.State = permutations[i];
-            permutation.Hash = permutation.NetworkId = BlockPermutation.CalculateHash(Type.Identifier, permutation.State);
-            result[i] = permutation;
+
+        return new CompoundTag()
+            .Add("name", new StringTag { Value = name })
+            .Add("enum", entries);
+    }
+
+    private static Tag CreateStateValueTag(object value) {
+        return value switch {
+            bool bit => CreateBoolTag(bit),
+            int number => new IntTag { Value = number },
+            string text => new StringTag { Value = text },
+            _ => throw new InvalidOperationException("Unsupported custom state type.")
+        };
+    }
+
+    private BlockPermutation[] CreatePermutations(List<BlockState> states) {
+        BlockPermutation[] result = new BlockPermutation[states.Count];
+
+        for (int index = 0; index < result.Length; index++) {
+            BlockPermutation permutation = index == 0
+                ? defaults
+                : new BlockPermutation { Identifier = Type.Identifier };
+
+            permutation.State = states[index];
+            int hash = BlockPermutation.CalculateHash(Type.Identifier, permutation.State);
+            permutation.Hash = hash;
+            permutation.NetworkId = hash;
+            result[index] = permutation;
         }
-        ListTag tags = new() { ElementType = TagType.String };
-        foreach (string tag in Type.Tags)
-            tags.Value.Add(new StringTag { Value = tag });
-        CompoundTag definition = new CompoundTag()
-            .Add("components", components).Add("molangVersion", new IntTag { Value = 13 })
-            .Add("vanilla_block_data", new CompoundTag().Add("block_id", new IntTag { Value = blockId }).Add("material", new StringTag { Value = "dirt" }))
-            .Add("menu_category", new CompoundTag().Add("category", new StringTag { Value = Item.Type.Catalog?.CategoryName ?? "none" })
-                .Add("group", new StringTag { Value = Item.Type.Catalog?.GroupIdentifier?.Name ?? string.Empty }).Add("is_hidden_in_commands", new ByteTag()))
-            .Add("properties", properties).Add("blockTags", tags);
-        property = new ServerBlockProperty { BlockName = Type.Identifier, BlockDefinition = definition };
+
         return result;
     }
 
-    private static void ValidateBox(BlockCollisionBox box)
-    {
-        if (!float.IsFinite(box.MinX) || !float.IsFinite(box.MinY) || !float.IsFinite(box.MinZ) ||
-            !float.IsFinite(box.MaxX) || !float.IsFinite(box.MaxY) || !float.IsFinite(box.MaxZ) ||
-            box.MinX < 0 || box.MinY < 0 || box.MinZ < 0 || box.MaxX > 1 || box.MaxY > 1 || box.MaxZ > 1 ||
-            box.MinX >= box.MaxX || box.MinY >= box.MaxY || box.MinZ >= box.MaxZ)
-            throw new ArgumentException("Block boxes must have positive size within 0 to 1.", nameof(box));
+    private CompoundTag BuildBlockDefinition(int blockId, ListTag properties) {
+        CompoundTag vanillaBlockData = new CompoundTag()
+            .Add("block_id", new IntTag { Value = blockId })
+            .Add("material", new StringTag { Value = "dirt" });
+
+        CompoundTag menuCategory = new CompoundTag()
+            .Add("category", new StringTag { Value = Item.Type.Catalog?.CategoryName ?? "none" })
+            .Add("group", new StringTag { Value = Item.Type.Catalog?.GroupIdentifier?.Name ?? string.Empty })
+            .Add("is_hidden_in_commands", new ByteTag());
+
+        ListTag blockTags = new() { ElementType = TagType.String };
+        foreach (string tag in Type.Tags) {
+            blockTags.Value.Add(new StringTag { Value = tag });
+        }
+
+        return new CompoundTag()
+            .Add("components", components)
+            .Add("molangVersion", new IntTag { Value = MolangVersion })
+            .Add("vanilla_block_data", vanillaBlockData)
+            .Add("menu_category", menuCategory)
+            .Add("properties", properties)
+            .Add("blockTags", blockTags);
     }
 
-    private void Mutable()
-    {
-        if (BlockPalette.Frozen || Environment.CurrentManagedThreadId != ownerThread)
+    private int CalculatePermutationCount(int newStateValues) {
+        int count = newStateValues;
+        foreach (object[] existing in States.Values) {
+            count = checked(count * existing.Length);
+        }
+
+        return count;
+    }
+
+    private static bool IsValidStateIdentifier(string identifier) {
+        foreach (char character in identifier) {
+            bool valid = char.IsAsciiLetterOrDigit(character) || character is ':' or '_' or '-' or '.' or '/';
+            if (!valid) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreValidStateValues(object[] values) {
+        if (values.Length is < 1 or > MaxStateValues) {
+            return false;
+        }
+
+        foreach (object value in values) {
+            if (value is null) {
+                return false;
+            }
+            if (value is string text && string.IsNullOrWhiteSpace(text)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static ToolType ResolveToolTypes(string[] tags) {
+        ToolType tools = ToolType.None;
+
+        foreach (string tag in tags) {
+            switch (tag) {
+                case "minecraft:is_pickaxe_item_destructible":
+                    tools |= ToolType.Pickaxe;
+                    break;
+                case "minecraft:is_axe_item_destructible":
+                    tools |= ToolType.Axe;
+                    break;
+                case "minecraft:is_shovel_item_destructible":
+                    tools |= ToolType.Shovel;
+                    break;
+                case "minecraft:is_hoe_item_destructible":
+                    tools |= ToolType.Hoe;
+                    break;
+            }
+        }
+
+        return tools;
+    }
+
+    private static CompoundTag CreateCollisionBoxTag(BlockCollisionBox box) {
+        return new CompoundTag()
+            .Add("minX", new FloatTag { Value = box.MinX * BlockPixels })
+            .Add("minY", new FloatTag { Value = box.MinY * BlockPixels })
+            .Add("minZ", new FloatTag { Value = box.MinZ * BlockPixels })
+            .Add("maxX", new FloatTag { Value = box.MaxX * BlockPixels })
+            .Add("maxY", new FloatTag { Value = box.MaxY * BlockPixels })
+            .Add("maxZ", new FloatTag { Value = box.MaxZ * BlockPixels });
+    }
+
+    private static ListTag CreateFloatList(float x, float y, float z) {
+        return new ListTag {
+            ElementType = TagType.Float,
+            Value = [
+                new FloatTag { Value = x },
+                new FloatTag { Value = y },
+                new FloatTag { Value = z }
+            ]
+        };
+    }
+
+    private static ByteTag CreateBoolTag(bool value) {
+        return new ByteTag { Value = value ? (byte)1 : (byte)0 };
+    }
+
+    private static CompoundTag CloneTag(CompoundTag data) {
+        using BinaryStream stream = BinaryStream.Rent(data.GetSize());
+        BinaryWriter writer = stream.GetWriter();
+        BasaltBE.Nbt.Nbt.Write(data, ref writer);
+
+        int offset = 0;
+        return (CompoundTag)BasaltBE.Nbt.Nbt.Read(stream.Buffer.Span[..stream.Offset], ref offset);
+    }
+
+    private static void ValidateBox(BlockCollisionBox box) {
+        bool valid =
+            IsValidAxisRange(box.MinX, box.MaxX) &&
+            IsValidAxisRange(box.MinY, box.MaxY) &&
+            IsValidAxisRange(box.MinZ, box.MaxZ);
+
+        if (!valid) {
+            throw new ArgumentException("Block boxes must have positive size within 0 to 1.", nameof(box));
+        }
+    }
+
+    private static bool IsValidAxisRange(float min, float max) {
+        return float.IsFinite(min) &&
+            float.IsFinite(max) &&
+            min >= 0f &&
+            max <= 1f &&
+            min < max;
+    }
+
+    private void EnsureMutable() {
+        if (BlockPalette.Frozen || Environment.CurrentManagedThreadId != ownerThread) {
             throw new InvalidOperationException("Configure blocks on their creating thread before starting the server.");
+        }
     }
 }
