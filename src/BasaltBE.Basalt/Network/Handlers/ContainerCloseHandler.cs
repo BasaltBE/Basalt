@@ -16,7 +16,7 @@ internal sealed class ContainerCloseHandler {
         lock (player.Sync)
             opened = player.OpenedContainer;
 
-        if (opened is not null && packet.ContainerId == unchecked((byte)(sbyte)opened.ContainerId)) {
+        if (opened is not null and not VirtualContainer && packet.ContainerId == unchecked((byte)(sbyte)opened.ContainerId)) {
             opened.Close(player, serverInitiated: false);
         }
     }

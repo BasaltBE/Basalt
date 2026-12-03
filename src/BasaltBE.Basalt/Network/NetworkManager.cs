@@ -93,6 +93,7 @@ public sealed class NetworkManager : IDisposable {
         Events.Subscribe(PacketEvents.Login, Login.Handle);
         Events.Subscribe(PacketEvents.ClientCacheStatus, new ClientCacheStatusHandler(this).Handle);
         Events.Subscribe(PacketEvents.ContainerClose, new ContainerCloseHandler().Handle);
+        Events.Subscribe(PacketEvents.VirtualContainerClose, new VirtualContainerCloseHandler().Handle);
         Events.Subscribe(PacketEvents.Interact, new InteractHandler().Handle);
         Events.Subscribe(PacketEvents.BlockPickRequest, new BlockPickRequestHandler().Handle);
         Events.Subscribe(PacketEvents.InventoryTransaction, new InventoryTransactionHandler().Handle);

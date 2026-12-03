@@ -30,4 +30,10 @@ public static class PacketEvents {
     public static readonly PacketEvent<PacketViolationWarningPacket> PacketViolationWarning = new();
     public static readonly PacketEvent<ModalFormResponsePacket> ModalFormResponse = new(101);
     public static readonly PacketEvent<ServerboundDataStorePacket> ServerboundDataStore = new(332);
+    public static readonly PacketEvent<ClientMovementPredictionSyncPacket> ClientMovementPredictionSync = new(322);
+    public static readonly PacketEvent<ServerboundDiagnosticsPacket> ServerboundDiagnostics = new(315);
+    public static readonly PacketEvent<ChatPacket> SignedChat = new(361);
+    public static readonly PacketEvent<ServerboundRequestOnlineMusicPlaybackPacket> RequestOnlineMusicPlayback = new(362);
+    public static readonly PacketEvent<PlayerToggleArmorVisibilityRequestPacket> ToggleArmorVisibility = new(364);
+    public static readonly PacketEvent<VirtualContainerClosePacket> VirtualContainerClose = new(367);
 }

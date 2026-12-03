@@ -340,6 +340,12 @@ public class Container {
 
         bool firstViewer;
         lock (player.Sync) {
+            if (this is VirtualContainer) {
+                if (ReferenceEquals(player.OpenedContainer, this)) return true;
+                if (player.ClosingVirtualContainerSessionId != 0 || player.OpenedContainer is VirtualContainer)
+                    return false;
+            }
+
             if (player.OpenedContainer is Container opened && !ReferenceEquals(opened, this)) opened.Close(player);
 
             lock (sync) {
@@ -350,6 +356,11 @@ public class Container {
         }
 
         if (firstViewer) FirstViewerOpened?.Invoke();
+        SendOpen(player);
+        return true;
+    }
+
+    protected virtual void SendOpen(Player player) {
         player.SendPacket(new ContainerOpenPacket {
             ContainerId = unchecked((byte)(sbyte)ContainerId),
             ContainerType = unchecked((byte)(sbyte)Type),
@@ -357,7 +368,6 @@ public class Container {
             TargetActorId = GetTargetActorId()
         });
         if (Type != ContainerType.Enchantment) Update(player);
-        return true;
     }
 
     public bool Close(Player player, bool serverInitiated = true) {
@@ -374,14 +384,18 @@ public class Container {
         }
 
         if (lastViewer) LastViewerClosed?.Invoke();
+        SendClose(player, serverInitiated);
+        PlayerCloseContainerEvent closed = new(player, this, serverInitiated);
+        player.Network.Server.Events.Emit(closed);
+        return true;
+    }
+
+    protected virtual void SendClose(Player player, bool serverInitiated) {
         player.SendPacket(new ContainerClosePacket {
             ContainerId = unchecked((byte)(sbyte)ContainerId),
             ContainerType = unchecked((byte)(sbyte)Type),
             ServerInitiatedClose = serverInitiated
         });
-        PlayerCloseContainerEvent closed = new(player, this, serverInitiated);
-        player.Network.Server.Events.Emit(closed);
-        return true;
     }
 
     public void AddPersistent(Player player) {
