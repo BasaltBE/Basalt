@@ -1183,6 +1183,7 @@ internal sealed class ItemStackRequestHandler {
         if (state.OpenedContainer is { } openedContainer &&
             openedContainer.ContainerName == name.ContainerName &&
             (openedContainer.DynamicId == name.DynamicId ||
+                openedContainer is VirtualContainer && name.DynamicId is 0 or (uint)ContainerId.First ||
                 name.ContainerName == ContainerEnumName.CraftingInput &&
                 (openedContainer.DynamicId is null or 0) && (name.DynamicId is null or 0))) {
             container = openedContainer;

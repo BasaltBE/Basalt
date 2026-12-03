@@ -14,15 +14,15 @@ namespace BasaltBE.Basalt.Blocks.Traits;
 
 [BlockTraitAppliesTo("minecraft:tnt")]
 public sealed class TntTrait : BlockTrait {
-    public override bool OnInteract(Player player, BlockPos position) {
-        if (player.GetTrait<PlayerInventoryTrait>() is not { } inventory ||
-            inventory.Inventory.GetItem(inventory.SelectedSlot) is not { } item ||
-            item.Type.Identifier is not ("minecraft:flint_and_steel" or "minecraft:fire_charge") ||
+    public override bool OnUseItemOnBlock(
+        Player player, ItemStack? item, BlockPermutation block, BlockPos position, byte face, Vec3 clickPosition
+    ) {
+        if (item?.Type.Identifier is not ("minecraft:flint_and_steel" or "minecraft:fire_charge") ||
             !Prime(player.Dimension, position.X, position.Y, position.Z))
             return false;
 
         if (player.GameType != GameType.Creative) {
-            if (item.Type.Identifier == "minecraft:fire_charge") inventory.Inventory.TakeItem(inventory.SelectedSlot);
+            if (item.Type.Identifier == "minecraft:fire_charge") item.DecrementStack();
             else item.DamageDurability(1, DurabilityCause.Ignite);
         }
 

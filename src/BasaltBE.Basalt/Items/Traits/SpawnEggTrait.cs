@@ -4,7 +4,7 @@ using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Entities;
-using BasaltBE.Basalt.Entities.Traits;
+using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Protocol.Types;
 
@@ -16,7 +16,7 @@ internal sealed class SpawnEggTrait : ItemTrait {
     private SpawnEggTrait() { }
 
     internal override bool? BeforeBlockInteraction(
-        Player player, PlayerInventoryTrait inventory, ItemStack item, BlockPermutation clicked, BlockPos position, byte face, int slot
+        Player player, Container inventory, ItemStack item, BlockPermutation clicked, BlockPos position, byte face, int slot
     ) {
         if (ResolveType(item) is not { } type) return null;
 
@@ -30,30 +30,30 @@ internal sealed class SpawnEggTrait : ItemTrait {
         if (clicked.Identifier != "minecraft:mob_spawner" && spawner is not { Configurable: true }) return null;
 
         if (!player.Abilities.Get(PlayerAbility.Build) || type.Summonable == false || type.Identifier == "minecraft:player" ||
-            !ApproveUse(player, item)) {
-            if (!player.Disposed) inventory.Inventory.UpdateSlot(slot);
+            !ApproveUse(player, item) || !ReferenceEquals(inventory.GetItem(slot), item)) {
+            if (!player.Disposed) inventory.UpdateSlot(slot);
             return false;
         }
         if (player.Dimension != dimension || dimension.GetLoadedPermutation(x, y, z) != clicked) {
-            inventory.Inventory.UpdateSlot(slot);
+            inventory.UpdateSlot(slot);
             return false;
         }
 
         spawner = dimension.GetBlockActor(chunk, x & 15, y, z & 15) as MobSpawnerBlockActor;
         spawner ??= dimension.PlaceBlockActor(x, y, z, clicked.Identifier, null, face) as MobSpawnerBlockActor;
         if (spawner is null || !spawner.CanSetSpawnType(player, type)) {
-            inventory.Inventory.UpdateSlot(slot);
+            inventory.UpdateSlot(slot);
             return false;
         }
 
         if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DecrementStack();
-        inventory.Inventory.UpdateSlot(slot);
+        inventory.UpdateSlot(slot);
         spawner.SetSpawnType(type);
         return true;
     }
 
     internal override bool? UseOnBlock(
-        Player player, PlayerInventoryTrait inventory, ItemStack item, BlockPos position, byte face, int slot
+        Player player, Container inventory, ItemStack item, BlockPos position, byte face, int slot
     ) {
         if (ResolveType(item) is not { } type) return null;
         if (!player.Abilities.Get(PlayerAbility.Build)) return false;
@@ -65,12 +65,13 @@ internal sealed class SpawnEggTrait : ItemTrait {
         Dimension dimension = player.Dimension;
         if (y < dimension.MinimumY || y + (type.PropertiesPayload?.Components.CollisionBox?.Height ?? 1.8) > dimension.MaximumY + 1 ||
             dimension.GetLoadedPermutation(x, y, z) is not { } target || !BlockPalette.Replaceable(target) ||
-            !ApproveUse(player, item) || player.Dimension != dimension)
+            !ApproveUse(player, item) || player.Dimension != dimension ||
+            !ReferenceEquals(inventory.GetItem(slot), item))
             return false;
 
         Spawn(type, dimension, x, y, z);
         if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DecrementStack();
-        inventory.Inventory.UpdateSlot(slot);
+        inventory.UpdateSlot(slot);
         return true;
     }
 

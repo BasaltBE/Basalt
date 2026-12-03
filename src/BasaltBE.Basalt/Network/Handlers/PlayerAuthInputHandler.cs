@@ -54,7 +54,7 @@ internal sealed class PlayerAuthInputHandler {
         }
         bool staleInput = movement.InputTick is ulong previousTick && packet.ClientTick.Tick <= previousTick;
 
-        Span<bool> inputs = stackalloc bool[(int)PlayerAuthInputData.InternalUpdate + 1];
+        Span<bool> inputs = stackalloc bool[(int)PlayerAuthInputData.SwapOffhand + 1];
         inputs.Clear();
         foreach (PlayerAuthInputData input in packet.InputData) {
             if ((uint)input >= (uint)inputs.Length) return;
@@ -262,6 +262,11 @@ internal sealed class PlayerAuthInputHandler {
                 }
             }
         }
+
+        if ((inputs[(int)PlayerAuthInputData.SwapOffhand] ||
+             Array.Exists(packet.PlayerBlockActions ?? [], static action => action.PlayerActionType == PlayerActionType.SwapOffhand)) &&
+            playerInventory is not null)
+            playerInventory.SwapOffhand(player);
 
         bool blockDestroyed = false;
         if (packet.PlayerBlockActions is { Length: > 0 } blockActions) {

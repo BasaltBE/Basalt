@@ -10,9 +10,10 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Entities.Traits;
 
-internal sealed class FishingHookTrait(Entity entity, Player owner, ItemStack rod, EntityMovementTrait movement)
+internal sealed class FishingHookTrait(Entity entity, Player owner, ItemStack rod, HandSlot hand, EntityMovementTrait movement)
     : EntityTrait(entity) {
     private readonly int lureTicks = LureEnchantment.OnCast(rod);
+    internal ItemStack Rod => rod;
     private int waitTicks;
     private int approachTicks;
     private int biteTicks;
@@ -23,7 +24,7 @@ internal sealed class FishingHookTrait(Entity entity, Player owner, ItemStack ro
         float dy = Entity.Position.Y - owner.Position.Y;
         float dz = Entity.Position.Z - owner.Position.Z;
         return Entity.SpawnedDimension == owner.Dimension && !owner.Dead && !owner.Disposed &&
-            ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), rod) && rod.StackSize > 0 &&
+            ReferenceEquals(inventory.GetHeldItem(hand), rod) && rod.StackSize > 0 &&
             dx * dx + dy * dy + dz * dz <= 1024;
     }
 

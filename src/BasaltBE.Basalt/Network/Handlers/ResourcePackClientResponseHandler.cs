@@ -16,6 +16,11 @@ namespace BasaltBE.Basalt.Network.Handlers;
 
 [Warmup]
 internal sealed class ResourcePackClientResponseHandler {
+    private static readonly Experiments PreviewExperiments = new() {
+        Toggles = [new ExperimentToggle { Name = "offhand_parity", Enabled = true }],
+        ExperimentsEverToggled = true
+    };
+
     private readonly NetworkManager network;
     private readonly byte[] stackWithPacks;
     private readonly byte[] emptyStack;
@@ -30,11 +35,13 @@ internal sealed class ResourcePackClientResponseHandler {
                 PackId = pack.Id.ToString(),
                 Version = pack.Version
             }),
-            BaseGameVersion = BedrockProtocol.MinecraftVersion
+            BaseGameVersion = BedrockProtocol.MinecraftVersion,
+            Experiments = PreviewExperiments
         });
         emptyStack = packs.Length == 0 ? stackWithPacks : network.PreparePacket(new ResourcePackStackPacket {
             TexturePackRequired = network.ResourcePacks.Required,
-            BaseGameVersion = BedrockProtocol.MinecraftVersion
+            BaseGameVersion = BedrockProtocol.MinecraftVersion,
+            Experiments = PreviewExperiments
         });
         emptyStructures = network.PreparePackets(EmptyStructurePackets);
     }
@@ -83,6 +90,7 @@ internal sealed class ResourcePackClientResponseHandler {
                         : player.Dimension.TickValue % 24000,
                     Position = player.GetHeadPosition(),
                     Settings = new LevelSettings {
+                        Experiments = PreviewExperiments,
                         Rules = player.Dimension.World?.GameRules.CreatePacketData() ?? new GameRulesChangedPacketData(),
                         SpawnSettings = new SpawnSettings {
                             SpawnBiomeType = SpawnBiomeType.Default,

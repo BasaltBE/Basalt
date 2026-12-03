@@ -47,7 +47,8 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
     public override void OnItemUsedOnEntity(Entity user, ItemStack? item, Vec3 hitPosition) {
         if (user is not Player player || item is null ||
             player.GetTrait<PlayerInventoryTrait>() is not { } inventory ||
-            !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), item) ||
+            (!ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), item) &&
+             !ReferenceEquals(inventory.Offhand.GetItem(0), item)) ||
             Entity.Dead ||
             Entity.SpawnedDimension is not { } dimension ||
             player.Dimension != dimension)
@@ -61,10 +62,10 @@ public sealed class FarmAnimalTrait(Entity entity) : EntityTrait(entity) {
                 if (!inventory.Inventory.CanAddItem(milk)) return;
                 inventory.Inventory.AddItem(milk);
             } else if (item.StackSize == 1)
-                inventory.Inventory.SetItem(inventory.SelectedSlot, milk);
+                item.Container?.SetItem(item.Slot, milk);
             else {
                 if (!inventory.Inventory.CanAddItem(milk)) return;
-                inventory.Inventory.ConsumeItem(inventory.SelectedSlot, 1);
+                item.DecrementStack();
                 inventory.Inventory.AddItem(milk);
             }
             PlaySound(dimension, "milk", Entity);

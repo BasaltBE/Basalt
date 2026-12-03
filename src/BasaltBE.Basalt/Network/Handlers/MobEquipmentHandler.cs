@@ -21,8 +21,8 @@ internal sealed class MobEquipmentHandler {
             if (inventory is null || !inventory.MatchesItem(packet.SelectedSlot, packet.Item, out var item)) return;
 
             if (inventory.SelectedSlot != packet.SelectedSlot) {
-                inventory.StopBow();
-                inventory.StopCrossbow();
+                inventory.StopBow(HandSlot.Mainhand);
+                inventory.StopCrossbow(HandSlot.Mainhand);
             }
             inventory.SelectedSlot = packet.SelectedSlot;
             player.Dimension.Broadcast(new MobEquipmentPacket {

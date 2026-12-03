@@ -6,6 +6,7 @@ using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items.Enchantments.Types;
@@ -49,8 +50,6 @@ internal sealed class InventoryTransactionHandler {
             if (player.Disposed || !player.Spawned || inventory is null) return;
 
             if (transaction is ItemReleaseInventoryTransaction release) {
-                if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release)
-                    player.GetTrait<PlayerHungerTrait>()?.CancelEating();
                 ReleaseItem(player, inventory, release);
                 return;
             }
@@ -104,39 +103,42 @@ internal sealed class InventoryTransactionHandler {
                 ActionType: ItemUseOnActorInventoryTransactionActionType.Attack
             };
             bool damageItems = !player.Abilities.Get(PlayerAbility.InstantBuild);
-            if (descriptor is null || origin is null || hand != HandSlot.Mainhand ||
-                (uint)slot >= 9 || slot != inventory.SelectedSlot ||
+            bool offhand = hand == HandSlot.Offhand;
+            if (descriptor is null || origin is null || hand is not (HandSlot.Mainhand or HandSlot.Offhand) ||
+                (offhand ? attack : (uint)slot >= 9 || slot != inventory.SelectedSlot) ||
                 !float.IsFinite(origin.X) || !float.IsFinite(origin.Y) || !float.IsFinite(origin.Z))
             {
 
                 return;
             }
+            Container usedInventory = offhand ? inventory.Offhand : inventory.Inventory;
+            int usedSlot = offhand ? 0 : slot;
             if (transaction is ItemUseInventoryTransaction crossbowUse &&
                 (crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Use ||
                  crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Destroy && crossbowUse.Face == byte.MaxValue ||
                  crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Place && crossbowUse.Face > 5) &&
-                inventory.Inventory.GetItem(slot) is { Type.Identifier: "minecraft:crossbow" } crossbow) {
+                usedInventory.GetItem(usedSlot) is { Type.Identifier: "minecraft:crossbow" } crossbow) {
                 bool legacyAirUse = crossbowUse.ActionType == ItemUseInventoryTransactionActionType.Destroy;
                 bool fire = !legacyAirUse || Array.Exists(crossbowUse.Actions.Actions, action =>
                     action.Source.Type == InventorySourceType.ContainerInventory &&
-                    action.Source.ContainerId == (sbyte)ContainerId.Inventory &&
-                    action.Slot == slot && action.FromItem.Id == descriptor.Id &&
+                    action.Source.ContainerId == (sbyte)usedInventory.ContainerId &&
+                    (offhand || action.Slot == slot) && action.FromItem.Id == descriptor.Id &&
                     (action.ToItem.Id == 0 || action.ToItem.Id == descriptor.Id &&
                      action.FromItem.UserData != action.ToItem.UserData));
 
                 bool fired = descriptor.Id == crossbow.Type.NetworkId && descriptor.StackSize == crossbow.StackSize &&
-                    inventory.UseCrossbow(player, crossbow, crossbowUse.TriggerType, fire, legacyAirUse);
+                    inventory.UseCrossbow(player, crossbow, hand, crossbowUse.TriggerType, fire, legacyAirUse);
                 if (legacyRequestId != 0) {
-                    ItemStack? remaining = inventory.Inventory.GetItem(slot);
+                    ItemStack? remaining = usedInventory.GetItem(usedSlot);
                     player.SendPacket(new ItemStackResponsePacket {
                         Responses = [new ItemStackResponseInfo {
                             ClientRequestId = legacyRequestId,
                             Result = fired ? ItemStackNetResult.Success : ItemStackNetResult.Error,
                             Containers = fired ? [new ItemStackResponseContainerInfo {
-                                ContainerName = inventory.Inventory.GetFullContainerName(),
+                                ContainerName = usedInventory.GetFullContainerName(),
                                 Slots = [new ItemStackResponseSlotInfo {
-                                    RequestedSlot = (byte)slot,
-                                    Slot = (byte)slot,
+                                    RequestedSlot = (byte)usedSlot,
+                                    Slot = (byte)usedSlot,
                                     Amount = (byte)(remaining?.StackSize ?? 0),
                                     ItemStackNetId = remaining?.NetId,
                                     DurabilityCorrection = remaining?.Damage ?? 0
@@ -144,7 +146,7 @@ internal sealed class InventoryTransactionHandler {
                             }] : null
                         }]
                     });
-                    if (!fired) inventory.Inventory.UpdateSlot(slot);
+                    if (!fired) usedInventory.UpdateSlot(usedSlot);
                 }
 
                 return;
@@ -153,10 +155,10 @@ internal sealed class InventoryTransactionHandler {
             ItemStack? item;
             if (attack) {
                 item = inventory.Inventory.GetItem(slot);
-            } else if (!inventory.MatchesItem(slot, descriptor, out item)) {
+            } else if (!inventory.MatchesItem(usedInventory, usedSlot, descriptor, out item)) {
                 if (transaction is ItemUseInventoryTransaction { ActionType: ItemUseInventoryTransactionActionType.Place } predicted)
                     RepairPlacement(player, predicted);
-                inventory.Inventory.UpdateSlot(slot);
+                usedInventory.UpdateSlot(usedSlot);
                 return;
             }
 
@@ -166,28 +168,31 @@ internal sealed class InventoryTransactionHandler {
                         (use.ActionType == ItemUseInventoryTransactionActionType.Use ||
                          use.ActionType == ItemUseInventoryTransactionActionType.Destroy && use.Face == byte.MaxValue ||
                          use.ActionType == ItemUseInventoryTransactionActionType.Place && use.Face > 5)) {
-                        UseFishingRod(player, inventory, item);
+                        UseFishingRod(player, inventory, item, hand);
                         break;
                     }
 
                     if (use.ActionType == ItemUseInventoryTransactionActionType.Destroy && use.Face == byte.MaxValue &&
-                        item is not null && ThrowProjectile(player, inventory, item, slot))
+                        item is not null && ThrowProjectile(player, usedInventory, item, usedSlot))
                         break;
 
                     if (use.ActionType == ItemUseInventoryTransactionActionType.Place && use.Face > 5 &&
-                        item is not null && ThrowProjectile(player, inventory, item, slot))
+                        item is not null && ThrowProjectile(player, usedInventory, item, usedSlot))
                         break;
 
-                    if (use.ActionType == ItemUseInventoryTransactionActionType.Use) {
+                    bool offhandChargeInAir = offhand && use.Face == byte.MaxValue &&
+                        use.ActionType is ItemUseInventoryTransactionActionType.Destroy or ItemUseInventoryTransactionActionType.Place &&
+                        (item?.Type.Identifier == "minecraft:bow" || item?.Type.FoodNutrition > 0);
+                    if (use.ActionType == ItemUseInventoryTransactionActionType.Use || offhandChargeInAir) {
                         if (item?.Type.Identifier == "minecraft:bow") {
-                            inventory.StartBow(player, item);
+                            inventory.StartBow(player, item, hand);
                             break;
                         }
 
-                        if (item is not null && ThrowProjectile(player, inventory, item, slot)) break;
+                        if (item is not null && ThrowProjectile(player, usedInventory, item, usedSlot)) break;
 
                         if (item is not null && item.Type.FoodNutrition > 0) {
-                            player.GetTrait<PlayerHungerTrait>()?.StartEating(slot, item);
+                            player.GetTrait<PlayerHungerTrait>()?.StartEating(usedSlot, item, hand);
                             break;
                         }
 
@@ -204,18 +209,18 @@ internal sealed class InventoryTransactionHandler {
                         player.OnUseItem(item);
                         if (damageItems) item?.DamageDurability(durabilityDamage);
                     } else if (use.ActionType == ItemUseInventoryTransactionActionType.Place) {
-                        bool placed = UseItemOnBlock(player, inventory, item, use);
+                        bool placed = UseItemOnBlock(player, inventory, usedInventory, usedSlot, item, use);
                         if (legacyRequestId != 0) {
-                            ItemStack? remaining = inventory.Inventory.GetItem(slot);
+                            ItemStack? remaining = usedInventory.GetItem(usedSlot);
                             player.SendPacket(new ItemStackResponsePacket {
                                 Responses = [new ItemStackResponseInfo {
                                     ClientRequestId = legacyRequestId,
                                     Result = placed ? ItemStackNetResult.Success : ItemStackNetResult.Error,
                                     Containers = placed ? [new ItemStackResponseContainerInfo {
-                                        ContainerName = inventory.Inventory.GetFullContainerName(),
+                                        ContainerName = usedInventory.GetFullContainerName(),
                                         Slots = [new ItemStackResponseSlotInfo {
-                                            RequestedSlot = (byte)slot,
-                                            Slot = (byte)slot,
+                                            RequestedSlot = (byte)usedSlot,
+                                            Slot = (byte)usedSlot,
                                             Amount = (byte)(remaining?.StackSize ?? 0),
                                             ItemStackNetId = remaining?.NetId
                                         }]
@@ -425,27 +430,35 @@ internal sealed class InventoryTransactionHandler {
 
     private static void ReleaseItem(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {
         if (release.ActionType is not (ItemReleaseInventoryTransactionActionType.Release or ItemReleaseInventoryTransactionActionType.Use) ||
-            release.Hand != HandSlot.Mainhand || (uint)release.Slot >= 9 ||
-            release.Slot != inventory.SelectedSlot)
+            release.Hand is not (HandSlot.Mainhand or HandSlot.Offhand) ||
+            release.Hand == HandSlot.Mainhand && ((uint)release.Slot >= 9 || release.Slot != inventory.SelectedSlot))
             return;
 
-        if (inventory.Inventory.GetItem(release.Slot) is { Type.Identifier: "minecraft:crossbow" } crossbow) {
+        if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release &&
+            inventory.GetHeldItem(release.Hand) is { Type.FoodNutrition: > 0 } food && release.Item.Id == food.Type.NetworkId)
+            player.GetTrait<PlayerHungerTrait>()?.ReleaseFood(release.Hand, food);
+
+        Container usedInventory = release.Hand == HandSlot.Offhand ? inventory.Offhand : inventory.Inventory;
+        int usedSlot = release.Hand == HandSlot.Offhand ? 0 : release.Slot;
+        if (usedInventory.GetItem(usedSlot) is { Type.Identifier: "minecraft:crossbow" } crossbow) {
             inventory.ReleaseCrossbow(crossbow, player.SimulationAge, release.ActionType == ItemReleaseInventoryTransactionActionType.Use);
 
             return;
         }
 
         if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release &&
-            inventory.MatchesItem(release.Slot, release.Item, out ItemStack? item) &&
+            inventory.MatchesItem(usedInventory, usedSlot, release.Item, out ItemStack? item) &&
             item?.Type.Identifier == "minecraft:bow")
             ReleaseBow(player, inventory, release);
     }
 
     private static void ReleaseBow(Player player, PlayerInventoryTrait inventory, ItemReleaseInventoryTransaction release) {
+        if (inventory.ChargingBowHand != release.Hand) return;
+
         ItemStack? bow = inventory.ChargingBow;
         ulong startTick = inventory.BowStartTick;
         inventory.StopBow();
-        if (bow is null || player.Dead || !ReferenceEquals(inventory.Inventory.GetItem(release.Slot), bow) ||
+        if (bow is null || player.Dead || !ReferenceEquals(inventory.GetHeldItem(release.Hand), bow) ||
             player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative))
             return;
 
@@ -462,7 +475,7 @@ internal sealed class InventoryTransactionHandler {
         if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
             PlayerItemUseEvent itemUse = new(player, bow, PlayerItemUseAction.Release, durabilityDamage);
             player.Network.Server.Events.Emit(itemUse);
-            if (player.Dead || player.Disposed || !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), bow) ||
+            if (player.Dead || player.Disposed || !ReferenceEquals(inventory.GetHeldItem(release.Hand), bow) ||
                 !creative && !ReferenceEquals(arrow?.Container, inventory.Inventory) && !ReferenceEquals(arrow?.Container, inventory.Offhand))
                 return;
 
@@ -519,9 +532,9 @@ internal sealed class InventoryTransactionHandler {
         }, 0);
     }
 
-    private static void UseFishingRod(Player player, PlayerInventoryTrait inventory, ItemStack rod) {
+    private static void UseFishingRod(Player player, PlayerInventoryTrait inventory, ItemStack rod, HandSlot hand) {
         if (player.Dead || player.Disposed || player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative) ||
-            !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), rod) ||
+            !ReferenceEquals(inventory.GetHeldItem(hand), rod) ||
             player.SimulationAge < inventory.NextFishingUseTick)
             return;
 
@@ -530,13 +543,16 @@ internal sealed class InventoryTransactionHandler {
             PlayerItemUseEvent use = new(player, rod, PlayerItemUseAction.Use, 0);
             player.Network.Server.Events.Emit(use);
             if (use.IsCanceled() || player.Dead || player.Disposed ||
-                !ReferenceEquals(inventory.Inventory.GetItem(inventory.SelectedSlot), rod))
+                !ReferenceEquals(inventory.GetHeldItem(hand), rod))
                 return;
         }
 
         if (inventory.FishingHook is { } hook) {
+            bool active = hook.Active(inventory);
+            if (active && !ReferenceEquals(hook.Rod, rod)) return;
+
             inventory.FishingHook = null;
-            if (hook.Active(inventory)) {
+            if (active) {
                 int wear = hook.ReelIn();
                 if (!player.Abilities.Get(PlayerAbility.InstantBuild)) rod.DamageDurability(wear, DurabilityCause.ReelIn);
                 return;
@@ -553,7 +569,7 @@ internal sealed class InventoryTransactionHandler {
         movement.Motion.X = direction.X * 0.9f;
         movement.Motion.Y = direction.Y * 0.9f;
         movement.Motion.Z = direction.Z * 0.9f;
-        FishingHookTrait fishing = new(bobber, player, rod, movement);
+        FishingHookTrait fishing = new(bobber, player, rod, hand, movement);
         bobber.AddTrait(movement);
         bobber.AddTrait(fishing);
         bobber.Spawn(player.Dimension);
@@ -566,7 +582,7 @@ internal sealed class InventoryTransactionHandler {
         }, player);
     }
 
-    private static bool ThrowProjectile(Player player, PlayerInventoryTrait inventory, ItemStack item, int slot) {
+    private static bool ThrowProjectile(Player player, Container usedInventory, ItemStack item, int slot) {
         string? projectileIdentifier = ProjectileIdentifier(item);
         if (projectileIdentifier is null || EntityPalette.Find(projectileIdentifier) is null) return false;
 
@@ -594,7 +610,7 @@ internal sealed class InventoryTransactionHandler {
             }
         );
         if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DecrementStack();
-        inventory.Inventory.UpdateSlot(slot);
+        usedInventory.UpdateSlot(slot);
 
         player.Dimension.Broadcast(new LevelSoundEventPacket {
             SoundEvent = projectileIdentifier == "minecraft:wind_charge_projectile" ? "wind_charge.throw" : "throw",
@@ -846,7 +862,7 @@ internal sealed class InventoryTransactionHandler {
         }
     }
 
-    private static bool UseItemOnBlock(Player player, PlayerInventoryTrait inventory, ItemStack? item, ItemUseInventoryTransaction use) {
+    private static bool UseItemOnBlock(Player player, PlayerInventoryTrait inventory, Container usedInventory, int usedSlot, ItemStack? item, ItemUseInventoryTransaction use) {
         PlayerChunkRenderingTrait? rendering = player.GetTrait<PlayerChunkRenderingTrait>();
         if (use.Face > 5 || use.Position.Y < player.Dimension.MinimumY || use.Position.Y > player.Dimension.MaximumY ||
             use.ClientInteractPrediction is not (ItemUseInventoryTransactionPredictedResult.Failure or
@@ -859,7 +875,7 @@ internal sealed class InventoryTransactionHandler {
             rendering is null || !rendering.Viewing(use.Position.X >> 4, use.Position.Z >> 4))
         {
             RepairPlacement(player, use);
-            inventory.Inventory.UpdateSlot(use.Slot);
+            usedInventory.UpdateSlot(usedSlot);
             return false;
         }
 
@@ -869,30 +885,30 @@ internal sealed class InventoryTransactionHandler {
         var clickedChunk = player.Dimension.GetChunk(use.Position.X >> 4, use.Position.Z >> 4);
         if (reachX * reachX + reachY * reachY + reachZ * reachZ > BlockReachSquared || clickedChunk is null) {
             RepairPlacement(player, use);
-            inventory.Inventory.UpdateSlot(use.Slot);
+            usedInventory.UpdateSlot(usedSlot);
             return false;
         }
 
         BlockPermutation clicked = clickedChunk.GetPermutation(use.Position.X & 15, use.Position.Y, use.Position.Z & 15);
         if (unchecked((uint)clicked.Hash) != use.TargetBlockId || clicked.Identifier == "minecraft:air") {
             RepairPlacement(player, use);
-            inventory.Inventory.UpdateSlot(use.Slot);
+            usedInventory.UpdateSlot(usedSlot);
             return false;
         }
 
         var itemTrait = item?.Type.Trait;
-        if (itemTrait?.BeforeBlockInteraction(player, inventory, item!, clicked, use.Position, use.Face, use.Slot) is bool handled)
+        if (itemTrait?.BeforeBlockInteraction(player, usedInventory, item!, clicked, use.Position, use.Face, usedSlot) is bool handled)
             return handled;
 
         if (item is not null && item.Type.Identifier == clicked.Identifier &&
             player.Abilities.Get(PlayerAbility.Build) &&
             player.Dimension.GetBlockActor(clickedChunk, use.Position.X & 15, use.Position.Y, use.Position.Z & 15)
-                ?.OnUseItem(player, item, use.Slot) == true) {
+                ?.OnUseItem(player, item, usedSlot) == true) {
             RepairPlacement(player, use);
             return true;
         }
 
-        if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success &&
+        if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success && use.Hand == HandSlot.Mainhand &&
             !player.Flags.Get(ActorFlag.Sneaking))
         {
             if (player.Dimension.GetBlockActor(clickedChunk, use.Position.X & 15, use.Position.Y, use.Position.Z & 15) is { } actor) {
@@ -904,7 +920,7 @@ internal sealed class InventoryTransactionHandler {
 
         if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success &&
             player.GetTrait<PlayerBucketTrait>() is { } buckets &&
-            buckets.UseOnBlock(inventory, item, clicked, use.Position, use.Face))
+            buckets.UseOnBlock(usedInventory, usedSlot, item, clicked, use.Position, use.Face))
             return true;
 
         if (BlockPalette.OnUseItemOnBlock(
@@ -918,14 +934,14 @@ internal sealed class InventoryTransactionHandler {
         ))
             return true;
 
-        if (itemTrait?.UseOnBlock(player, inventory, item!, use.Position, use.Face, use.Slot) is bool used)
+        if (itemTrait?.UseOnBlock(player, usedInventory, item!, use.Position, use.Face, usedSlot) is bool used)
             return used;
 
         BlockPermutation? permutation = item?.Type.SeedCropPermutation ?? item?.Type.PlacementPermutation;
         if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Failure || permutation is null) {
             if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success) {
                 RepairPlacement(player, use);
-                inventory.Inventory.UpdateSlot(use.Slot);
+                usedInventory.UpdateSlot(usedSlot);
             }
             if (item?.Type.ComponentBased == true && permutation is null &&
                 player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
@@ -935,10 +951,10 @@ internal sealed class InventoryTransactionHandler {
             }
             player.OnUseItemOnBlock(item, clicked, use.Position, use.Face, use.ClickPosition);
             if (item?.Type.Identifier == "minecraft:fishing_rod") {
-                UseFishingRod(player, inventory, item);
+                UseFishingRod(player, inventory, item, use.Hand);
                 return true;
             }
-            return item is not null && ThrowProjectile(player, inventory, item, use.Slot);
+            return item is not null && ThrowProjectile(player, usedInventory, item, usedSlot);
         }
 
         int x = use.Position.X;
@@ -974,7 +990,7 @@ internal sealed class InventoryTransactionHandler {
                 Message = "Can not place blocks outside dimension bounds."
             });
             RepairPlacement(player, use);
-            inventory.Inventory.UpdateSlot(use.Slot);
+            usedInventory.UpdateSlot(usedSlot);
             return false;
         }
 
@@ -986,14 +1002,14 @@ internal sealed class InventoryTransactionHandler {
             permutation.State.Values.ContainsKey("head_piece_bit"))
         {
             RepairPlacement(player, use);
-            inventory.Inventory.UpdateSlot(use.Slot);
+            usedInventory.UpdateSlot(usedSlot);
             return false;
         }
 
         BlockPermutation existing = chunk.GetPermutation(x & 15, y, z & 15);
         if (!mergingSlab && (!BlockPalette.Replaceable(existing) || existing.Identifier == permutation.Identifier)) {
             RepairPlacement(player, use);
-            inventory.Inventory.UpdateSlot(use.Slot);
+            usedInventory.UpdateSlot(usedSlot);
             return false;
         }
 
@@ -1026,7 +1042,7 @@ internal sealed class InventoryTransactionHandler {
 
         if (!BlockPalette.OnPlace(permutation.Identifier, player, x, y, z, use.Face, use.ClickPosition, ref permutation)) {
             RepairPlacement(player, use);
-            inventory.Inventory.UpdateSlot(use.Slot);
+            usedInventory.UpdateSlot(usedSlot);
             return false;
         }
 
@@ -1044,7 +1060,7 @@ internal sealed class InventoryTransactionHandler {
             }
             if (collision) {
                 RepairPlacement(player, use);
-                inventory.Inventory.UpdateSlot(use.Slot);
+                usedInventory.UpdateSlot(usedSlot);
                 return false;
             }
         }
@@ -1059,7 +1075,7 @@ internal sealed class InventoryTransactionHandler {
                     for (uint layer = 0; layer < 2; layer++)
                         SendBlockUpdate(player, x, y + 1, z, layer, broadcast: false);
                 }
-                inventory.Inventory.UpdateSlot(use.Slot);
+                usedInventory.UpdateSlot(usedSlot);
                 return false;
             }
         }
@@ -1074,7 +1090,7 @@ internal sealed class InventoryTransactionHandler {
             if (!player.Abilities.Get(PlayerAbility.InstantBuild)) {
                 item!.DecrementStack();
                 if (use.Item.NetIdVariant is int predictedNetId)
-                    inventory.RememberClientRequestNetId(inventory.Inventory, use.Slot, predictedNetId, inventory.Inventory.GetItem(use.Slot));
+                    inventory.RememberClientRequestNetId(usedInventory, usedSlot, predictedNetId, usedInventory.GetItem(usedSlot));
             }
         } finally {
             SendBlockUpdate(player, x, y, z, 0, broadcast: true);
