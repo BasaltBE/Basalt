@@ -1,4 +1,5 @@
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Entities.Effects;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Basalt.Entities.Enums;
@@ -321,6 +322,7 @@ internal sealed class InventoryTransactionHandler {
         }
 
         float baseDamage = (player.Attributes.Get("minecraft:attack_damage")?.Current ?? 1) + (item?.Type.AttackDamageBonus ?? 0);
+        baseDamage = player.GetTrait<EntityEffectTrait>()?.ModifyMeleeDamage(baseDamage) ?? baseDamage;
         EnchantAttackEntityContext enchantments = default;
         if (item is not null) {
             enchantments = new(item, target);
@@ -404,6 +406,7 @@ internal sealed class InventoryTransactionHandler {
 
     private static bool IsCriticalHit(Player player, EntityMovementTrait? movement, EntityHealthTrait? health) {
         if (movement is null || movement.VerticalCollision ||
+            player.GetTrait<EntityEffectTrait>()?.GetAmplifier(EffectPalette.Blindness) is not null ||
             player.Abilities.Get(PlayerAbility.Flying) ||
             player.Flags.Get(ActorFlag.Swimming) ||
             player.Flags.Get(ActorFlag.Gliding) ||

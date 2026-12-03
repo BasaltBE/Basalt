@@ -125,8 +125,8 @@ public sealed class EntityArmorTrait : EntityTrait {
     }
 
     public override void OnHurt(Events.Entities.EntityHurtEvent hurt) {
-        if (hurt.Cause is EntityDamageCause.Drowning or EntityDamageCause.Void or EntityDamageCause.Starvation or
-            EntityDamageCause.FireTick or EntityDamageCause.Fall ||
+        if (hurt.Cause is EntityDamageCause.Drowning or EntityDamageCause.Void or EntityDamageCause.Starvation or EntityDamageCause.Poison or
+            EntityDamageCause.FireTick or EntityDamageCause.Fall or EntityDamageCause.Wither or EntityDamageCause.Magic ||
             Entity is Player { GameType: GameType.Creative or GameType.Spectator })
             return;
 
@@ -149,7 +149,7 @@ public sealed class EntityArmorTrait : EntityTrait {
     public float ReduceDamage(float damage, EntityDamageCause cause) => ReduceDamage(damage, cause, 0);
 
     internal float ReduceDamage(float damage, EntityDamageCause cause, int breachLevel) {
-        if (cause is EntityDamageCause.Starvation or EntityDamageCause.Void) return damage;
+        if (cause is EntityDamageCause.Starvation or EntityDamageCause.Void or EntityDamageCause.Poison) return damage;
 
         bool fallDamage = cause == EntityDamageCause.Fall;
         int armorProtection = 0;
@@ -167,7 +167,8 @@ public sealed class EntityArmorTrait : EntityTrait {
                 FeatherFallingEnchantment.OnHurt(item, ref context);
         }
 
-        if (!fallDamage && cause is not (EntityDamageCause.FireTick or EntityDamageCause.Drowning)) {
+        if (!fallDamage && cause is not (EntityDamageCause.FireTick or EntityDamageCause.Drowning or
+            EntityDamageCause.Wither or EntityDamageCause.Magic)) {
             float armorReduction = Math.Clamp(armorProtection, 0, 20) * 0.04f;
             if (breachLevel > 0) armorReduction = Math.Max(0, armorReduction - breachLevel * 0.15f);
             context.Damage *= 1 - armorReduction;

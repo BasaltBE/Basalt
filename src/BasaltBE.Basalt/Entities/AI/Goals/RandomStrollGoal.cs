@@ -33,7 +33,7 @@ internal sealed class RandomStrollGoal(
         if (tick < state.NextDecisionTick || !movement.Grounded) return false;
         if (NextRandom(ref state) >= 1f / interval) return false;
 
-        state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, 0.25f);
+        state.Speed = Math.Clamp(movement.EffectiveMovementSpeed * speedMultiplier, 0, 0.25f);
         if (state.Speed <= 0) return false;
 
         if (SelectDestination(entity, dimension, ref state)) {

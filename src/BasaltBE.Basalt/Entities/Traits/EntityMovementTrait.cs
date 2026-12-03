@@ -3,6 +3,7 @@ using System.Numerics;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.Types;
+using BasaltBE.Basalt.Entities.Effects;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Entities.Types.Components;
@@ -41,6 +42,9 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     public bool VerticalDragBeforeGravity;
     public float TerminalVelocity = -3.92f;
     public float MovementSpeed = 0.1f;
+    internal float EffectiveMovementSpeed => Entity.Attributes.Get("minecraft:movement") is { Default: > 0 } attribute
+        ? MovementSpeed * attribute.Current / attribute.Default
+        : MovementSpeed;
     public const float KnockbackHorizontal = 0.4f;
     public const float KnockbackVertical = 0.4f;
     public const float KnockbackVerticalLimit = 0.4f;
@@ -151,8 +155,12 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         bool aiJump = !noAi && AiJump && Grounded && !water && !lava;
         AiJump = false;
         bool gravity = Entity.Flags.Get(ActorFlag.HasGravity);
+
+        EntityEffectTrait? effects = Entity.GetTrait<EntityEffectTrait>();
+        int? levitation = !water && !lava ? effects?.GetAmplifier(EffectPalette.Levitation) : null;
+
         bool stationary = Motion.X == 0 && Motion.Y == 0 && Motion.Z == 0 &&
-            aiMotionX == 0 && aiMotionZ == 0 && !aiJump && !water && !lava;
+            aiMotionX == 0 && aiMotionZ == 0 && !aiJump && !water && !lava && levitation is null;
         if (!gravity && stationary) return;
 
         float width = Entity.CollisionWidth;
@@ -208,21 +216,38 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         } else {
             velocity.X *= horizontalDrag;
             velocity.Z *= horizontalDrag;
-            if (gravity) {
+            if (levitation is int amplifier) {
+                velocity.Y += (0.05f * (amplifier + 1) - velocity.Y) * 0.2f;
+                velocity.Y *= verticalDrag;
+            } else if (gravity) {
+                float acceleration = Math.Max(0, Gravity);
+                if (velocity.Y <= 0 && effects?.GetAmplifier(EffectPalette.SlowFalling) is not null)
+                    acceleration = Math.Min(acceleration, 0.01f);
+
                 velocity.Y = VerticalDragBeforeGravity
-                    ? velocity.Y * verticalDrag - Math.Max(0, Gravity)
-                    : (velocity.Y - Math.Max(0, Gravity)) * verticalDrag;
+                    ? velocity.Y * verticalDrag - acceleration
+                    : (velocity.Y - acceleration) * verticalDrag;
                 velocity.Y = Math.Max(velocity.Y, TerminalVelocity);
             } else if (VerticalDragBeforeGravity) {
                 velocity.Y *= verticalDrag;
             }
         }
 
-        if (aiJump) velocity.Y = MathF.Max(velocity.Y, AiJumpVelocity);
+        if (aiJump) {
+            int jumpBoostLevel = (effects?.GetAmplifier(EffectPalette.JumpBoost) ?? -1) + 1;
+            velocity.Y = MathF.Max(velocity.Y, AiJumpVelocity + 0.1f * jumpBoostLevel);
+        }
 
         Vector3 requested = velocity;
         requested.X += aiMotionX * AiMovementScale;
         requested.Z += aiMotionZ * AiMovementScale;
+
+        if (living && (requested.X != 0 || requested.Y != 0 || requested.Z != 0) &&
+            dimension.GetPermutation((int)MathF.Floor(Entity.Position.X), (int)MathF.Floor(Entity.Position.Y),
+                (int)MathF.Floor(Entity.Position.Z)).Identifier == "minecraft:web") {
+            float speed = effects?.GetAmplifier(EffectPalette.Weaving) is not null ? 0.5f : 0.25f;
+            requested *= speed;
+        }
 
         Vector3 position = new(Entity.Position.X, Entity.Position.Y, Entity.Position.Z);
         Vector3 moved = ClipMotion(dimension, position, requested, width, height);

@@ -268,6 +268,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                         });
                     }
                 }
+                entity.GetTrait<EntityEffectTrait>()?.SendActive(send);
                 state = new EntityRenderState(entity);
                 renderedEntities.Add(entity.RuntimeId, state);
                 visibleEntityIds.TryAdd(entity.RuntimeId, 0);

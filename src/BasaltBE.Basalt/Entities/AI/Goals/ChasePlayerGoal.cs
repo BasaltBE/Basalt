@@ -48,7 +48,7 @@ internal sealed class ChasePlayerGoal(
         state.PathTick = tick;
         state.DirectPath = false;
         state.PathLength = 0;
-        state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, flee ? FleeSpeed : Speed);
+        state.Speed = Math.Clamp(movement.EffectiveMovementSpeed * speedMultiplier, 0, flee ? FleeSpeed : Speed);
         return state.Speed > 0;
     }
 
@@ -71,7 +71,7 @@ internal sealed class ChasePlayerGoal(
             state.DestinationY = target.Position.Y;
         }
         if (!flee) state.DestinationZ = target.Position.Z;
-        state.Speed = Math.Clamp(movement.MovementSpeed * speedMultiplier, 0, flee ? FleeSpeed : Speed);
+        state.Speed = Math.Clamp(movement.EffectiveMovementSpeed * speedMultiplier, 0, flee ? FleeSpeed : Speed);
         return state.Speed > 0;
     }
 
@@ -86,7 +86,8 @@ internal sealed class ChasePlayerGoal(
         float targetDistance = targetDx * targetDx + targetDz * targetDz;
         if (!flee && targetDistance <= StopRangeSquared && MathF.Abs(target.Position.Y - entity.Position.Y) < 1.8f) {
             if (attackDamage > 0 && tick >= state.NextDecisionTick && target.GetTrait<EntityHealthTrait>() is { } health) {
-                health.ApplyDamage(attackDamage, EntityDamageCause.Entity, entity);
+                float damage = entity.GetTrait<EntityEffectTrait>()?.ModifyMeleeDamage(attackDamage) ?? attackDamage;
+                if (damage > 0) health.ApplyDamage(damage, EntityDamageCause.Entity, entity);
                 state.NextDecisionTick = tick + attackInterval;
             }
             return;

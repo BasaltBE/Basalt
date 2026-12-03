@@ -12,7 +12,7 @@ internal sealed class PanicGoal(int priority, int order, float speed, string[]? 
         if (tick >= entity.PanicUntil || tick < state.PathTick || tick < movement.KnockbackUntilTick || !movement.Grounded ||
             damageSources is { Length: > 0 } && Array.IndexOf(damageSources, "all") < 0 &&
             Array.IndexOf(damageSources, entity.PanicCause ?? string.Empty) < 0) return false;
-        state.Speed = Math.Clamp(movement.MovementSpeed * speed, 0, 0.3f);
+        state.Speed = Math.Clamp(movement.EffectiveMovementSpeed * speed, 0, 0.3f);
         return state.Speed > 0 && SelectRoute(entity, dimension, ref state, tick);
     }
 

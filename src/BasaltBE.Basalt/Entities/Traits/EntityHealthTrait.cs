@@ -1,4 +1,6 @@
 using System.Numerics;
+using BasaltBE.Basalt.Entities.Effects;
+using BasaltBE.Basalt.Entities.Effects.Vanilla;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Events.Entities;
 using BasaltBE.Basalt.Blocks;
@@ -26,14 +28,18 @@ namespace BasaltBE.Basalt.Entities.Traits;
 public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     private const float DefaultHealth = 20;
     private const string AttributeName = "minecraft:health";
+    private const string AbsorptionAttribute = "minecraft:absorption";
     private const ulong AttackCooldownTicks = 10;
     private const ulong DeathAnimationTicks = 20;
     private const ulong SuffocationDamageInterval = 10;
     private const ulong FallDamageGraceTicks = 40;
     private const float SafeFallDistance = 3;
     private const float PositionEpsilon = 0.001f;
-    private ulong? lastAttackTick;
-    private float lastAttackDamage;
+    private ulong? lastDamageTick;
+    private float lastDamageAmount;
+    private float healthBoost;
+    private float? savedBoostedHealth;
+    private float? savedAbsorption;
     private float previousY;
     private float highestY;
     private bool falling;
@@ -112,8 +118,15 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     }
 
     public override void Read(CompoundTag entityTag) {
-        if (entityTag.Get<FloatTag>("Health") is { } health && float.IsFinite(health.Value))
+        if (entityTag.Get<FloatTag>("Health") is { } health && float.IsFinite(health.Value)) {
+            savedBoostedHealth = health.Value > Maximum ? health.Value : null;
             Entity.Attributes.SetCurrent(AttributeName, Math.Clamp(health.Value, 0, Maximum));
+        }
+
+        savedAbsorption = entityTag.Get<FloatTag>("AbsorptionAmount") is { } absorption && float.IsFinite(absorption.Value)
+            ? Math.Max(0, absorption.Value)
+            : null;
+
         airSupply = Math.Clamp(entityTag.Get<ShortTag>("Air")?.Value ?? maximumAirSupply, 0, maximumAirSupply);
         drowningTicks = 0;
         sentAirSupply = -1;
@@ -128,12 +141,24 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     }
 
     public override void Write(CompoundTag entityTag) {
-        entityTag.Add("Health", new FloatTag { Value = Current });
+        EntityEffectTrait? effects = Entity.GetTrait<EntityEffectTrait>();
+        float current = effects?.GetAmplifier(EffectPalette.HealthBoost) is not null
+            ? savedBoostedHealth ?? Current
+            : Current;
+        entityTag.Add("Health", new FloatTag { Value = current });
+
+        float? absorption = savedAbsorption ?? Entity.Attributes.Get(AbsorptionAttribute)?.Current;
+        if (absorption is float amount && effects?.GetAmplifier(EffectPalette.Absorption) is not null)
+            entityTag.Add("AbsorptionAmount", new FloatTag { Value = amount });
+
         entityTag.Add("Fire", new ShortTag { Value = checked((short)fireTicks) });
         entityTag.Add("Air", new ShortTag { Value = checked((short)airSupply) });
     }
 
     public override void OnRespawn() {
+        savedBoostedHealth = null;
+        savedAbsorption = null;
+
         sentAirSupply = -1;
         Extinguish();
         airSupply = maximumAirSupply;
@@ -173,10 +198,22 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
 
         FluidContact contact = Entity.GetFluidContact();
         bool invulnerable = Entity is Player protectedPlayer && protectedPlayer.Abilities.Get(PlayerAbility.Invulnerable);
-        bool breathing = invulnerable || (contact.HeadInWater ? breathesWater : contact.HeadInLava ? breathesLava : breathesAir);
-        Entity.SetFlag(ActorFlag.Breathing, breathing);
+
+        EntityEffectTrait? effects = invulnerable || !contact.HeadInWater ? null : Entity.GetTrait<EntityEffectTrait>();
+        bool breathing = invulnerable || (contact.HeadInLava ? breathesLava : breathesAir);
+        if (!invulnerable && contact.HeadInWater) {
+            breathing = breathesWater ||
+                effects?.GetAmplifier(EffectPalette.WaterBreathing) is not null ||
+                effects?.GetAmplifier(EffectPalette.ConduitPower) is not null;
+        }
+
+        bool airPaused = !breathing && effects?.GetAmplifier(EffectPalette.BreathOfTheNautilus) is not null;
+        Entity.SetFlag(ActorFlag.Breathing, breathing || airPaused);
+
         if (breathing) {
             airSupply = Math.Min(maximumAirSupply, airSupply + airRecovery);
+            drowningTicks = 0;
+        } else if (airPaused) {
             drowningTicks = 0;
         } else if (!contact.HeadInWater ||
             Entity.GetTrait<EntityArmorTrait>()?.Armor.GetItem((int)ArmorSlot.Head) is not { } helmet ||
@@ -264,7 +301,10 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             return;
         }
 
-        if (Entity.SimulationAge < fallDamageGraceUntil) {
+        EntityEffectTrait? effects = Entity.GetTrait<EntityEffectTrait>();
+        if (Entity.SimulationAge < fallDamageGraceUntil ||
+            effects?.GetAmplifier(EffectPalette.SlowFalling) is not null ||
+            effects?.GetAmplifier(EffectPalette.Levitation) is not null) {
             ResetFallDamage();
             return;
         }
@@ -312,8 +352,9 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
             cause != EntityDamageCause.Void)
             return false;
 
+        EntityEffectTrait? effects = Entity.GetTrait<EntityEffectTrait>();
         if (cause is EntityDamageCause.Fire or EntityDamageCause.FireTick or EntityDamageCause.Lava or EntityDamageCause.Magma &&
-            Entity.Flags.Get(ActorFlag.FireImmune))
+            (Entity.Flags.Get(ActorFlag.FireImmune) || effects?.GetAmplifier(EffectPalette.FireResistance) is not null))
             return false;
         if (cause == EntityDamageCause.Magma &&
             Entity.GetTrait<EntityArmorTrait>()?.Armor.GetItem((int)ArmorSlot.Feet) is { } boots &&
@@ -337,20 +378,29 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         }
 
         ulong currentTick = Entity.SimulationAge;
-        bool inAttackCooldown = entityHit && lastAttackTick is ulong previousTick &&
+        bool usesDamageCooldown = entityHit ||
+            cause is EntityDamageCause.Poison or EntityDamageCause.Wither or EntityDamageCause.Magic;
+        bool inDamageCooldown = usesDamageCooldown && lastDamageTick is ulong previousTick &&
             currentTick >= previousTick && currentTick - previousTick < AttackCooldownTicks;
-        if (inAttackCooldown && amount <= lastAttackDamage) return false;
+        if (inDamageCooldown && amount <= lastDamageAmount) return false;
 
-        float baseDamage = inAttackCooldown ? amount - lastAttackDamage : amount;
+        float baseDamage = inDamageCooldown ? amount - lastDamageAmount : amount;
         float damage = Entity.GetTrait<EntityArmorTrait>()?.ReduceDamage(baseDamage, cause, breachLevel) ?? baseDamage;
-        damage = Math.Min(damage, health.Current - health.Minimum);
+
+        if (cause is not (EntityDamageCause.Void or EntityDamageCause.Starvation) &&
+            effects?.GetAmplifier(EffectPalette.Resistance) is int resistance)
+            damage *= ResistanceEffect.DamageMultiplier(resistance);
+
+        float absorption = cause == EntityDamageCause.Void ? 0 : Entity.Attributes.Get(AbsorptionAttribute)?.Current ?? 0;
+        damage = Math.Min(damage, health.Current - health.Minimum + absorption);
         if (damage <= 0) return false;
 
         EntityHurtEvent hurt = new(Entity, source, damage, cause);
         if (Entity.SpawnedDimension?.Events is { } events && events.HasSubscribers<EntityHurtEvent>()) events.Emit(hurt);
         if (hurt.IsCanceled()) return false;
 
-        float current = health.Current - damage;
+        float absorbed = Math.Min(absorption, damage);
+        float current = health.Current - (damage - absorbed);
         EntityDeathEvent? death = null;
         if (current <= health.Minimum) {
             death = new EntityDeathEvent(Entity, source, cause);
@@ -361,6 +411,8 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
 
         bool survived = death is not null && Entity is not Player && Entity.ConsumeExtraLife();
         if (ignitionTicks > 0) Ignite(ignitionTicks, source);
+
+        if (absorbed > 0) Entity.Attributes.SetCurrent(AbsorptionAttribute, absorption - absorbed);
         Entity.Attributes.SetCurrent(AttributeName, survived ? health.Maximum : current);
         Entity.PanicUntil = Entity.SimulationAge + 100;
         Entity.PanicCause = cause is EntityDamageCause.Fire or EntityDamageCause.FireTick &&
@@ -377,9 +429,9 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                     _ => cause.ToString().ToLowerInvariant()
                 };
         if (Entity is Player) Entity.GetTrait<PlayerHungerTrait>()?.AddExhaustion(damage * 0.1f);
-        if (entityHit) {
-            lastAttackDamage = amount;
-            if (!inAttackCooldown) lastAttackTick = currentTick;
+        if (usesDamageCooldown) {
+            lastDamageAmount = amount;
+            if (!inDamageCooldown) lastDamageTick = currentTick;
         }
         Entity.OnHurt(hurt);
         if (Entity.SpawnedDimension is { } dimension) {
@@ -510,7 +562,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
                 if (deadDimension.World is not null) Entity.DeathDespawnTick = Entity.SimulationAge + DeathAnimationTicks;
                 else deadDimension.RemoveEntity(Entity);
             }
-        } else if (entityHit && !inAttackCooldown && source is not null) {
+        } else if (entityHit && !inDamageCooldown && source is not null) {
             if (cause == EntityDamageCause.Projectile && source.GetTrait<ProjectileTrait>() is not null)
                 projectileMotion = null;
 
@@ -518,6 +570,40 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         }
 
         return true;
+    }
+
+    internal void SetHealthBoost(float bonus) {
+        if (Entity.Attributes.Get(AttributeName) is not { } health) return;
+
+        float maximum = health.Maximum - healthBoost + bonus;
+        float current = bonus > 0 ? savedBoostedHealth ?? health.Current : health.Current;
+        Entity.Attributes.Set(
+            AttributeName, health.Minimum, maximum, current,
+            health.DefaultMinimum, health.DefaultMaximum, health.Default, health.Modifiers
+        );
+
+        healthBoost = bonus;
+        savedBoostedHealth = null;
+    }
+
+    internal void SetAbsorption(float capacity) {
+        float amount = capacity > 0 ? savedAbsorption ?? capacity : 0;
+        Entity.Attributes.Set(AbsorptionAttribute, 0, capacity, amount, 0, capacity, 0);
+        savedAbsorption = null;
+    }
+
+    internal void SuspendEffectHealth(bool boosted, bool absorbing) {
+        if (boosted) {
+            float current = Current;
+            SetHealthBoost(0);
+            savedBoostedHealth = current;
+        }
+
+        if (absorbing) {
+            float? amount = Entity.Attributes.Get(AbsorptionAttribute)?.Current;
+            SetAbsorption(0);
+            savedAbsorption = amount;
+        }
     }
 
     public bool Heal(float amount) {
@@ -555,13 +641,16 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     private void Land(Player player) {
         EntityMovementTrait? movement = Entity.GetTrait<EntityMovementTrait>();
         float damageMultiplier = GetLandingDamageMultiplier(player);
+        int jumpBoostLevel = (Entity.GetTrait<EntityEffectTrait>()?.GetAmplifier(EffectPalette.JumpBoost) ?? -1) + 1;
+        float safeDistance = SafeFallDistance + jumpBoostLevel;
+
         if ((player.GameType is GameType.Survival or GameType.Adventure) &&
             player.Dimension.World?.GameRules.Get(GameRule.FallDamage) != false &&
             movement?.VerticalCollision == true &&
             !player.Abilities.Get(PlayerAbility.Flying) &&
             !player.Flags.Get(ActorFlag.Swimming) &&
-            damageMultiplier > 0 && FallDistance > SafeFallDistance) {
-            float damage = MathF.Floor((FallDistance - SafeFallDistance) * damageMultiplier);
+            damageMultiplier > 0 && FallDistance > safeDistance) {
+            float damage = MathF.Floor((FallDistance - safeDistance) * damageMultiplier);
             if (damage > 0) ApplyDamage(damage, EntityDamageCause.Fall);
         }
 

@@ -465,16 +465,21 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     }
 
     private void WindBurst(Dimension dimension) {
-        int minCellX = (int)MathF.Floor((Entity.Position.X - WindChargeRadius) / 8);
-        int maxCellX = (int)MathF.Floor((Entity.Position.X + WindChargeRadius) / 8);
-        int minCellZ = (int)MathF.Floor((Entity.Position.Z - WindChargeRadius) / 8);
-        int maxCellZ = (int)MathF.Floor((Entity.Position.Z + WindChargeRadius) / 8);
-        Vector3 origin = new(Entity.Position.X, Entity.Position.Y + Entity.CollisionHeight * 0.5f, Entity.Position.Z);
+        EmitWindBurst(dimension, Entity, WindChargeRadius);
+        Remove();
+    }
+
+    internal static void EmitWindBurst(Dimension dimension, Entity source, float radius) {
+        int minCellX = (int)MathF.Floor((source.Position.X - radius) / 8);
+        int maxCellX = (int)MathF.Floor((source.Position.X + radius) / 8);
+        int minCellZ = (int)MathF.Floor((source.Position.Z - radius) / 8);
+        int maxCellZ = (int)MathF.Floor((source.Position.Z + radius) / 8);
+        Vector3 origin = new(source.Position.X, source.Position.Y + source.GetCollisionHeight() * 0.5f, source.Position.Z);
 
         for (int x = minCellX; x <= maxCellX; x++) {
             for (int z = minCellZ; z <= maxCellZ; z++) {
                 foreach (Entity target in dimension.EntityIndex.GetCellEntities(x, z)) {
-                    if (ReferenceEquals(target, Entity) || target.Dead || target.GetTrait<ProjectileTrait>() is not null ||
+                    if (ReferenceEquals(target, source) || target.Dead || target.GetTrait<ProjectileTrait>() is not null ||
                         target.GetTrait<EntityMovementTrait>() is not { } targetMovement)
                         continue;
 
@@ -485,24 +490,31 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
                     );
                     Vector3 direction = center - origin;
                     float distance = direction.Length();
-                    if (distance > WindChargeRadius) continue;
+                    if (distance > radius) continue;
                     if (distance < 0.05f) direction = Vector3.UnitY;
                     else direction /= distance;
 
-                    float strength = (1 - distance / WindChargeRadius) * 1.5f;
-                    targetMovement.Motion.X += direction.X * strength;
-                    targetMovement.Motion.Y += direction.Y * strength + 0.25f;
-                    targetMovement.Motion.Z += direction.Z * strength;
-                    dimension.Broadcast(new SetActorMotionPacket {
+                    float strength = (1 - distance / radius) * 1.5f;
+                    Vector3 motion = targetMovement.CombatMotion + direction * strength;
+                    motion.Y += 0.25f;
+                    targetMovement.ApplyCombatMotion(dimension, new SetActorMotionPacket {
                         TargetRuntimeId = target.RuntimeId,
-                        Motion = targetMovement.Motion
-                    }, target);
+                        Motion = new Vec3 { X = motion.X, Y = motion.Y, Z = motion.Z }
+                    });
                 }
             }
         }
 
-        ProjectileSound(dimension, "wind_charge.burst");
-        Remove();
+        dimension.Broadcast(new LevelSoundEventPacket {
+            SoundEvent = "wind_charge.burst",
+            Position = source.Position,
+            ActorIdentifier = source.Type?.Identifier ?? string.Empty,
+            ActorUniqueId = unchecked((long)source.RuntimeId)
+        }, source);
+        dimension.Broadcast(new LevelEventPacket {
+            EventId = (int)BasaltBE.Protocol.Enums.LevelEvent.ParticlesWindExplosion,
+            Position = new Vec3 { X = origin.X, Y = origin.Y, Z = origin.Z }
+        }, source);
     }
 
     private void Hatch(Dimension dimension) {

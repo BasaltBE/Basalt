@@ -8,5 +8,6 @@ public enum LevelEvent {
     ParticleWaterWake = 0x4000 | 27,
     StartBlockCracking = 3600,
     StopBlockCracking = 3601,
-    UpdateBlockCracking = 3602
+    UpdateBlockCracking = 3602,
+    ParticlesWindExplosion = 3614
 }

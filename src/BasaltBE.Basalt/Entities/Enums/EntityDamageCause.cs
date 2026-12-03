@@ -14,7 +14,10 @@ public enum EntityDamageCause {
     FireTick,
     Projectile,
     Thorns,
-    Magma
+    Magma,
+    Poison,
+    Wither,
+    Magic
 }
 
 internal static class EntityDamageCauseExtensions {
@@ -34,6 +37,8 @@ internal static class EntityDamageCauseExtensions {
         EntityDamageCause.Void => ("outOfWorld", false),
         EntityDamageCause.Fall => ("fall", false),
         EntityDamageCause.Starvation => ("starve", false),
+        EntityDamageCause.Wither => ("wither", false),
+        EntityDamageCause.Magic => ("magic", false),
         _ => ("generic", false)
     };
 }

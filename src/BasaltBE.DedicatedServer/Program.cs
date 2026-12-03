@@ -88,6 +88,7 @@ internal static class Program {
             EntityPalette.RegisterTrait<ProjectileTrait>();
             EntityPalette.RegisterTrait<PrimedTntTrait>();
             EntityPalette.RegisterTrait<EntityHealthTrait>();
+            EntityPalette.RegisterTrait<EntityEffectTrait>();
             EntityPalette.RegisterTrait<PlayerHungerTrait>();
             EntityPalette.RegisterTrait<PlayerExperienceTrait>();
             EntityPalette.RegisterTrait<ExperienceOrbTrait>();
@@ -169,6 +170,7 @@ internal static class Program {
             server.Commands.Register(new StatusCommand());
             server.Commands.Register(new GiveCommand());
             server.Commands.Register(new ExperienceCommand());
+            server.Commands.Register(new EffectCommand());
             server.Commands.Register(new EnchantCommand(server.Enchantments));
             server.Commands.Register(new ListCommand());
             server.Commands.Register(new OpCommand());

@@ -173,10 +173,20 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
                 new ItemEntity(remaining, player, randomly: false).Spawn(player.Dimension);
         }
 
-        Entity.Attributes.SetCurrent(HungerAttribute, Hunger + Math.Max(0, eat.Nutrition));
-        saturation = Math.Clamp(saturation + Math.Max(0, eat.Saturation), 0, Hunger);
-        Entity.Attributes.SetCurrent(SaturationAttribute, saturation);
+        RestoreFood(Math.Max(0, eat.Nutrition), Math.Max(0, eat.Saturation));
         return true;
+    }
+
+    internal bool RestoreFood(float nutrition, float saturationAmount) {
+        float previousHunger = Hunger;
+        Entity.Attributes.SetCurrent(HungerAttribute, previousHunger + nutrition);
+        float nextSaturation = Math.Clamp(saturation + saturationAmount, 0, Hunger);
+        bool changed = Hunger != previousHunger || nextSaturation != saturation;
+
+        saturation = nextSaturation;
+        Entity.Attributes.SetCurrent(SaturationAttribute, saturation);
+
+        return changed;
     }
 
     internal void StartEating(int slot, ItemStack item, HandSlot hand = HandSlot.Mainhand) {

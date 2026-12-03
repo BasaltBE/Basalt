@@ -3,6 +3,8 @@ using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.BlockActors.Types;
 using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Entities.Effects;
+using BasaltBE.Basalt.Entities.Effects.Vanilla;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Events.Players;
@@ -184,8 +186,12 @@ internal sealed class PlayerAuthInputHandler {
         }
         player.SetFlag(ActorFlag.Sneaking, sneaking);
         player.GetTrait<PlayerInventoryTrait>()?.UpdateShield();
-        if (inputs[(int)PlayerAuthInputData.StartSprinting] != inputs[(int)PlayerAuthInputData.StopSprinting])
+
+        if (player.GetTrait<EntityEffectTrait>()?.GetAmplifier(EffectPalette.Blindness) is not null)
+            player.SetFlag(ActorFlag.Sprinting, false);
+        else if (inputs[(int)PlayerAuthInputData.StartSprinting] != inputs[(int)PlayerAuthInputData.StopSprinting])
             player.SetFlag(ActorFlag.Sprinting, inputs[(int)PlayerAuthInputData.StartSprinting]);
+
         if (inputs[(int)PlayerAuthInputData.StartSwimming] || inputs[(int)PlayerAuthInputData.StopSwimming])
             player.SetFlag(ActorFlag.Swimming, !inputs[(int)PlayerAuthInputData.StopSwimming]);
         if (inputs[(int)PlayerAuthInputData.StartGliding] || inputs[(int)PlayerAuthInputData.StopGliding])
@@ -365,6 +371,17 @@ internal sealed class PlayerAuthInputHandler {
             : 1;
         EnchantMiningContext mining = new(miningSpeed);
         if (tool is not null) EfficiencyEnchantment.OnMineBlock(tool, ref mining);
+
+        if (player.GetTrait<EntityEffectTrait>() is { } effects) {
+            int haste = effects.GetAmplifier(EffectPalette.Haste) ?? -1;
+            int conduitPower = effects.GetAmplifier(EffectPalette.ConduitPower) ?? -1;
+            int speedBoost = Math.Max(haste, conduitPower);
+            if (speedBoost >= 0) mining.Speed *= HasteEffect.MiningMultiplier(speedBoost);
+
+            if (effects.GetAmplifier(EffectPalette.MiningFatigue) is int fatigue)
+                mining.Speed *= MiningFatigueEffect.MiningMultiplier(fatigue);
+        }
+
         if (player.GetFluidContact().HeadInWater) {
             if (player.GetTrait<EntityArmorTrait>()?.Armor.GetItem((int)ArmorSlot.Head) is { } helmet)
                 AquaAffinityEnchantment.OnMineBlock(helmet, ref mining);
