@@ -25,6 +25,7 @@ public sealed partial class Dimension {
     readonly Queue<long> dirtyQueue = new();
     readonly HashSet<long> queuedDirtyChunks = new(ChunkKeyComparer.Instance);
     internal readonly ConcurrentQueue<WorldStorageCompletion> CompletedStorage = new();
+    readonly HashSet<long> unreadableChunks = new(ChunkKeyComparer.Instance);
     long nextStorageRequestId;
     long nextSaveGroupId;
     long snapshotGroupId;
@@ -54,6 +55,8 @@ public sealed partial class Dimension {
     }
 
     bool QueueChunk(int chunkX, int chunkZ, long key) {
+        if (unreadableChunks.Contains(key)) return false;
+
         chunks.Add(key, null);
         pendingRequestCount++;
         if (World?.Storage is { } storage) {
@@ -177,6 +180,7 @@ public sealed partial class Dimension {
         }
 
         if (completion.Error is not null) {
+            if (completion.Error is InvalidDataException) unreadableChunks.Add(key);
             chunks.Remove(key);
             pendingRequestCount--;
             return 0;

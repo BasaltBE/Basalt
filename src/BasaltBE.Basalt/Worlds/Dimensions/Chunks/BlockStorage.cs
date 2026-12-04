@@ -322,7 +322,7 @@ public sealed class BlockStorage {
 
         nativeNbt = reader.Buffer[start..reader.Offset].ToArray();
         BlockPermutation? permutation = ReadPermutation(state);
-        if (permutation is null) throw new InvalidDataException("A stored block palette entry has an unknown block state.");
+        if (permutation is null) throw new InvalidDataException($"Unknown stored block state for {state.Get<StringTag>("name")?.Value} ({string.Join(", ", state.Get<CompoundTag>("states")?.Tags.Select(pair => pair.Value is StringTag value ? $"{pair.Key}={value.Value}" : pair.Key) ?? [])}).");
         if (cacheIndex >= 0 && nativeNbt.Length is >= 32 and <= 1024) {
             nativePermutations![cacheIndex + 1] = nativePermutations[cacheIndex];
             nativePermutations[cacheIndex] = (permutation, nativeNbt);
@@ -336,7 +336,9 @@ public sealed class BlockStorage {
             state.Get<CompoundTag>("states") is not { } blockStates)
             return null;
 
-        BlockType? type = BlockPalette.FindType(identifier.Value);
+        string blockName = LegacyBlockNames.Resolve(identifier.Value, blockStates);
+
+        BlockType? type = BlockPalette.FindType(blockName);
         if (type is null) return null;
 
         BlockState blockState = new();
@@ -361,7 +363,12 @@ public sealed class BlockStorage {
             blockState.Values.Add(name, stateValue);
         }
 
-        return BlockPalette.FindStored(identifier.Value, blockState);
+        if (Array.IndexOf(type.States, "minecraft:vertical_half") >= 0 &&
+            !blockState.Values.ContainsKey("minecraft:vertical_half") &&
+            blockStates.Get<ByteTag>("top_slot_bit") is { } top)
+            blockState.Values.Add("minecraft:vertical_half", top.Value == 0 ? "bottom" : "top");
+
+        return BlockPalette.FindStored(blockName, blockState);
     }
 
     internal static int GetIndex(int x, int y, int z) {

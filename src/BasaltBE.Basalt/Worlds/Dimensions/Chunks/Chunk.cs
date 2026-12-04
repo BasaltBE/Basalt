@@ -479,11 +479,20 @@ public sealed class Chunk(int x, int z) {
         Chunk chunk = new(x, z);
         int minimumSubChunkY = dimension.MinimumY >> 4;
         int subChunkCount = dimension.HeightRange >> 4;
+        byte? version = null;
         ChunkStorageEntry? data3D = null;
+        ChunkStorageEntry? data2D = null;
         ChunkStorageEntry? actors = null;
         ChunkStorageEntry? pendingTicks = null;
         foreach (ChunkStorageEntry entry in entries) {
             switch (entry.Type) {
+                case ChunkStorageType.Version:
+                    if (entry.Data.Length != 1) throw new InvalidDataException("Invalid chunk version record.");
+                    version = entry.Data[0];
+                    break;
+                case ChunkStorageType.Data2D:
+                    data2D = entry;
+                    break;
                 case ChunkStorageType.Data3D:
                     data3D = entry;
                     break;
@@ -519,34 +528,18 @@ public sealed class Chunk(int x, int z) {
             }
         }
 
-        if (data3D is null) throw new InvalidDataException("The LevelDB chunk is missing its biome record.");
-
-        int dataOffset = 0;
-        BinaryReader dataReader = new(data3D.Value.Data, ref dataOffset);
-        if (dataReader.Remaining < 512) throw new InvalidDataException("The LevelDB chunk heightmap is incomplete.");
-        dataReader.Offset += 512;
-        for (int subChunkY = minimumSubChunkY; subChunkY < minimumSubChunkY + subChunkCount; subChunkY++) {
-            byte header = dataReader.ReadUInt8();
-            if ((header >> 1) == 127) continue;
-            dataReader.Offset--;
-            SubChunk? subChunk = chunk.GetSubChunk(subChunkY);
-            BiomeStorage? biomes = BiomeStorage.Deserialize(ref dataReader, ChunkSerializationMode.LevelDb, subChunk is not null);
-            if (subChunk is not null) {
-                subChunk.Biomes = biomes!;
-            } else if (biomes is { Empty: false }) {
-                chunk.GetOrCreateSubChunk(subChunkY).Biomes = biomes;
-            }
-        }
-        if (dataReader.Remaining > 0) {
-            // Vanilla can store one biome section above the build limit
-            int upperOffset = dataReader.Offset;
-            byte header = dataReader.ReadUInt8();
-            if ((header >> 1) != 127) {
-                dataReader.Offset--;
-                BiomeStorage.Deserialize(ref dataReader, ChunkSerializationMode.LevelDb, false);
-            }
-            if (dataReader.Remaining != 0) throw new InvalidDataException("The LevelDB biome record has trailing data.");
-            chunk.upperBiomeData = data3D.Value.Data.AsSpan(upperOffset).ToArray();
+        byte storedVersion = version ?? (data2D.HasValue ? LegacyChunkDecoder.Version : ModernChunkDecoder.Version);
+        switch (storedVersion) {
+            case LegacyChunkDecoder.Version when data2D is { } legacyBiomes:
+                LegacyChunkDecoder.DecodeBiomes(chunk, legacyBiomes.Data, minimumSubChunkY, subChunkCount);
+                break;
+            case ModernChunkDecoder.Version when data3D is { } modernBiomes:
+                chunk.upperBiomeData = ModernChunkDecoder.DecodeBiomes(chunk, modernBiomes.Data, minimumSubChunkY, subChunkCount);
+                break;
+            case LegacyChunkDecoder.Version or ModernChunkDecoder.Version:
+                throw new InvalidDataException($"Chunk version {storedVersion} is missing its biome record.");
+            default:
+                throw new InvalidDataException($"Unsupported chunk version {storedVersion}.");
         }
 
         if (actors is { } actorEntry) {

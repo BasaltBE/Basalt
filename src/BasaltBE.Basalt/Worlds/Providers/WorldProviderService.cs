@@ -357,7 +357,7 @@ internal sealed class WorldProviderService : IDisposable {
                     } else if (Interlocked.Add(ref pendingBytes, entryBytes) > MaximumPendingBytes) {
                         Interlocked.Add(ref pendingBytes, -entryBytes);
                         entries = null;
-                        error = new InvalidDataException("Storage completion queue is full.");
+                        error = new IOException("Storage completion queue is full.");
                     } else {
                         dataBytes = entryBytes;
                         long decodeStart = Stopwatch.GetTimestamp();

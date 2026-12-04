@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Worlds.Providers.Types;
+using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using LevelDB.Core.Api;
 using LevelDB.Core.Db;
 using LevelDB.Core.Util;
@@ -13,7 +14,7 @@ namespace BasaltBE.Basalt.Worlds.Providers;
 public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntityProvider {
     private const int MinimumSubChunkY = -32;
     private const int SubChunkCount = 64;
-    private const byte BedrockChunkVersion = 42;
+    private const byte BedrockChunkVersion = ModernChunkDecoder.Version;
     private static readonly byte[] DimensionKeyPrefix = "BasaltBE.Dimension."u8.ToArray();
     private static readonly byte[] ActorCounterKey = "ActorIdCounter"u8.ToArray();
     private static readonly byte[] LegacyWorldDataKey = "BasaltBE.WorldData"u8.ToArray();
@@ -28,7 +29,8 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         ChunkStorageType.FinalizedState,
         ChunkStorageType.MetadataHash,
         ChunkStorageType.BlendingData,
-        ChunkStorageType.ActorDigestVersion
+        ChunkStorageType.ActorDigestVersion,
+        ChunkStorageType.Data2D
     ];
     private readonly IDB database;
     private readonly ReadOptions readOptions = new();
@@ -64,6 +66,8 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
             ReadOnlySpan<byte> prefixBytes = prefix.Span;
             int recordTypeOffset = prefixBytes.Length;
             bool hasVersion = false;
+            bool legacy = false;
+            bool hasTerrain = false;
             for (iterator.Seek(prefix); iterator.Valid; iterator.Next()) {
                 ReadOnlySpan<byte> recordKey = iterator.Key.Span;
                 if (!recordKey.StartsWith(prefixBytes)) break;
@@ -84,9 +88,17 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
                         throw new InvalidDataException("The LevelDB chunk version is unsupported.");
 
                     hasVersion = true;
-                } else if (!hasVersion && type > ChunkStorageType.Version) {
-                    break;
+                } else if (type == ChunkStorageType.LegacyVersion) {
+                    Slice version = iterator.Value;
+                    legacy = version.Length == 1 && version.Span[0] == LegacyChunkDecoder.Version;
+                    if (!hasVersion) {
+                        if (!legacy) throw new InvalidDataException("The legacy LevelDB chunk version is unsupported.");
+                        chunkEntries[Array.IndexOf(RequiredChunkTypes, ChunkStorageType.Version)] =
+                            new(ChunkStorageType.Version, 0, version.ToArray());
+                    }
                 }
+
+                hasTerrain |= type is ChunkStorageType.Data3D or ChunkStorageType.Data2D or ChunkStorageType.SubChunk;
 
                 int slot = type switch {
                     ChunkStorageType.SubChunk => RequiredChunkTypes.Length + subChunkY - MinimumSubChunkY,
@@ -97,14 +109,14 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
                 if (slot >= 0) chunkEntries[slot] = new(type, subChunkY, iterator.Value.ToArray());
             }
             iterator.Status.ThrowIfNotOk();
-            if (!hasVersion) return null;
-
-            int entryCount = RequiredChunkTypes.Length;
-            for (int slot = 0; slot < entryCount; slot++) {
-                if (chunkEntries[slot].Data is null) chunkEntries[slot] = new(RequiredChunkTypes[slot], 0, []);
+            if (!hasVersion && !legacy) {
+                if (hasTerrain) throw new InvalidDataException("Stored terrain has no supported chunk version.");
+                return null;
             }
 
-            for (int slot = entryCount; slot < chunkEntries.Length; slot++) {
+            if (hasVersion) chunkEntries[Array.IndexOf(RequiredChunkTypes, ChunkStorageType.Data2D)] = default;
+            int entryCount = 0;
+            for (int slot = 0; slot < chunkEntries.Length; slot++) {
                 if (chunkEntries[slot].Data is not null) chunkEntries[entryCount++] = chunkEntries[slot];
             }
 
@@ -169,6 +181,8 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         int prefixLength = CreateKey(key).Length;
         batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.Data3D));
         batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.Version));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.LegacyVersion));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.Data2D));
         batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.FinalizedState));
         batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.MetadataHash));
         batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.BlendingData));
