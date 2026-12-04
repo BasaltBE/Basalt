@@ -340,12 +340,15 @@ public static class ItemPalette {
                 tag is "minecraft:is_pickaxe" or "minecraft:is_axe" or "minecraft:is_shovel" or "minecraft:is_hoe" or
                     "minecraft:is_sword" or "minecraft:is_spear" or "minecraft:is_trident" or "minecraft:is_shears") ? 1 : 0;
 
-            string identifier = type.BlockIdentifier ?? type.Identifier;
+            string? identifier = type.BlockIdentifier;
             if (type.PropertiesPayload.Values.GetValueOrDefault("minecraft:block_placer") is CompoundTag placer &&
                 placer.Get<StringTag>("block") is { } block)
                 identifier = block.Value;
-            type.PlacementPermutation = BlockPalette.FindDefaultPermutation(identifier) ??
-                (type.LegacyName is { } legacyName ? BlockPalette.FindDefaultPermutation(legacyName) : null);
+            if (identifier is not null || type.Identifier is not ("minecraft:wheat" or "minecraft:beetroot")) {
+                type.PlacementPermutation = BlockPalette.FindDefaultPermutation(identifier ?? type.Identifier) ??
+                    (type.LegacyName is { } legacyName ? BlockPalette.FindDefaultPermutation(legacyName) : null);
+            }
+
             if (type.PropertiesPayload.Values.GetValueOrDefault("minecraft:seed") is CompoundTag seed &&
                 seed.Get<StringTag>("crop_result") is { } crop && crop.Value is
                     "minecraft:wheat" or "minecraft:carrots" or "minecraft:potatoes" or "minecraft:beetroot" or

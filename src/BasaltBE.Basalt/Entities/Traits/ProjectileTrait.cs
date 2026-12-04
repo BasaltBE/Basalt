@@ -32,9 +32,11 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
     private const int MaximumLifeTicks = 6000;
     private const int ArrowGroundLifetimeTicks = 6000;
     private const float MaximumSpeed = 64;
+    private const float MinimumPlayerFlightRange = 256;
     private const float WindChargeRadius = 4;
     private EntityMovementTrait? movement;
     private Entity? owner;
+    private Dimension? flightDimension;
     private int life;
     private int ownerGraceTicks;
     private float eyeLaunchY;
@@ -67,11 +69,25 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
     }
 
     public override void OnDespawn() {
+        flightDimension?.PlayerProjectiles.Remove(this);
+        flightDimension = null;
         owner = null;
     }
 
+    public override void OnRemove() {
+        flightDimension?.PlayerProjectiles.Remove(this);
+        flightDimension = null;
+    }
+
     public override void OnSpawn() {
-        if (owner is null || Entity.SpawnedDimension is not { } dimension) return;
+        if (Entity.SpawnedDimension is not { } dimension) return;
+
+        if (owner is Player || loyalty > 0 && tridentOwnerXuid is not null) {
+            flightDimension = dimension;
+            dimension.PlayerProjectiles.Add(this);
+        }
+
+        if (owner is null) return;
 
         SpawnPosition = new Vec3 { X = Entity.Position.X, Y = Entity.Position.Y, Z = Entity.Position.Z };
         SpawnTick = dimension.TickValue;
@@ -144,6 +160,10 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
             throw new ArgumentOutOfRangeException(nameof(velocity), $"Projectile speed must be greater than 0 and no more than {MaximumSpeed}.");
 
         owner = shooter;
+        if (shooter is Player && Entity.SpawnedDimension is { } dimension) {
+            flightDimension = dimension;
+            dimension.PlayerProjectiles.Add(this);
+        }
         ownerGraceTicks = OwnerGraceTicks;
         eyeLaunchY = Entity.Position.Y;
         damage = float.IsFinite(arrowDamage) ? Math.Clamp(arrowDamage, 0, 1000) : 2;
@@ -160,6 +180,29 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
         FaceMotion(new Vector3(velocity.X, velocity.Y, velocity.Z));
     }
 
+    internal bool ContinuesOutsideSimulation(Dimension dimension) {
+        if ((inGround && loyalty == 0) || PlayerOwner(dimension) is not { } player) return false;
+
+        float range = Math.Max(MinimumPlayerFlightRange, (dimension.SimulationRadius + 1) * 16);
+        float deltaX = player.Position.X - Entity.Position.X;
+        float deltaZ = player.Position.Z - Entity.Position.Z;
+        return deltaX * deltaX + deltaZ * deltaZ <= range * range;
+    }
+
+    private Player? PlayerOwner(Dimension dimension) {
+        if (owner is Player { Dead: false, Disposed: false, Spawned: true } player &&
+            player.SpawnedDimension == dimension && player.GameType != BasaltBE.Protocol.Enums.GameType.Spectator)
+            return player;
+
+        if (tridentOwnerXuid is not { } xuid ||
+            dimension.World?.GetPlayerByXuid(xuid) is not { Dead: false, Disposed: false, Spawned: true } restored ||
+            restored.SpawnedDimension != dimension || restored.GameType == BasaltBE.Protocol.Enums.GameType.Spectator)
+            return null;
+
+        owner = restored;
+        return restored;
+    }
+
     public override void Tick() {
         if (Entity.Dead || Entity.SpawnedDimension is not { } dimension || movement is null ||
             ++life > MaximumLifeTicks) {
@@ -168,15 +211,10 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
         }
 
         if (ownerGraceTicks > 0) ownerGraceTicks--;
-        if (owner is null && tridentOwnerXuid is { } xuid && dimension.World?.GetPlayerByXuid(xuid) is { } restoredOwner &&
-            restoredOwner.SpawnedDimension == dimension) {
-            owner = restoredOwner;
-        }
-
+        Player? tridentOwner = tridentOwnerXuid is not null ? PlayerOwner(dimension) : null;
         if (trident is not null && loyalty > 0 && (tridentHit || inGround || Entity.Position.Y < dimension.MinimumY - 8) &&
-            owner is Player { Dead: false, Disposed: false, Spawned: true } returnOwner &&
-            returnOwner.SpawnedDimension == dimension && returnOwner.GameType != BasaltBE.Protocol.Enums.GameType.Spectator) {
-            ReturnTrident(dimension, returnOwner);
+            tridentOwner is not null) {
+            ReturnTrident(dimension, tridentOwner);
             return;
         }
 
@@ -230,6 +268,23 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
 
         Vector3 start = new(Entity.Position.X, Entity.Position.Y + Entity.CollisionHeight * 0.5f, Entity.Position.Z);
         Vector3 end = start + velocity;
+        float radius = Entity.CollisionWidth * 0.5f;
+        int minChunkX = (int)MathF.Floor(MathF.Min(start.X, end.X) - radius) >> 4;
+        int maxChunkX = (int)MathF.Floor(MathF.Max(start.X, end.X) + radius) >> 4;
+        int minChunkZ = (int)MathF.Floor(MathF.Min(start.Z, end.Z) - radius) >> 4;
+        int maxChunkZ = (int)MathF.Floor(MathF.Max(start.Z, end.Z) + radius) >> 4;
+        bool terrainReady = true;
+        for (int x = minChunkX; x <= maxChunkX; x++) {
+            for (int z = minChunkZ; z <= maxChunkZ; z++) {
+                if (dimension.GetChunk(x, z) is not null) continue;
+
+                dimension.Request(x, z);
+                terrainReady = false;
+            }
+        }
+
+        if (!terrainReady) return;
+
         float? blockTime = FindBlockHit(dimension, start, end, out var hitBlock);
         while (!tridentHit && FindEntityHit(dimension, start, end, blockTime, out float entityTime) is { } target) {
             Entity.Position.X = start.X + velocity.X * entityTime;
@@ -532,6 +587,11 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
     private void Stick() {
         inGround = true;
         life = 0;
+        if (loyalty == 0) {
+            flightDimension?.PlayerProjectiles.Remove(this);
+            flightDimension = null;
+        }
+
         Entity.SetFlag(ActorFlag.HasGravity, false);
         movement!.Motion.X = movement.Motion.Y = movement.Motion.Z = 0;
     }

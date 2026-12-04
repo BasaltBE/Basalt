@@ -45,6 +45,7 @@ public sealed partial class Dimension : IDisposable {
     readonly List<Player> expiredAreas = [];
     readonly Dictionary<string, long[]> tickingAreas = new(StringComparer.Ordinal);
     readonly List<Entity> simulation = [];
+    internal readonly HashSet<ProjectileTrait> PlayerProjectiles = [];
     internal ulong TickValue;
     internal long ChunkSendBudgetRemaining;
     internal long PathfindBudgetDeadline;
@@ -939,10 +940,15 @@ public sealed partial class Dimension : IDisposable {
             }
         }
 
-        if (simulatedChunks.Count != 0) {
+        if (simulatedChunks.Count != 0 || PlayerProjectiles.Count != 0) {
             using TickMetrics.PhaseScope timing = TickMetrics.Measure(TickPhase.Simulation);
             using ProfilerZone zone = Profiler.Zone("Dimension.SimulateChunks");
             EntityIndex.Collect(simulatedChunks, simulation);
+            foreach (ProjectileTrait projectile in PlayerProjectiles) {
+                Entity entity = projectile.Entity;
+                if (!simulatedChunks.Contains(entity.SpatialChunk) && projectile.ContinuesOutsideSimulation(this))
+                    simulation.Add(entity);
+            }
             var server = World?.Server;
             int minimumSubChunkY = MinimumY >> 4;
             int maximumSubChunkY = MaximumY >> 4;
