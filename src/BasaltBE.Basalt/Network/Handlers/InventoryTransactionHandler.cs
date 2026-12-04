@@ -1,6 +1,7 @@
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Effects;
 using BasaltBE.Basalt.Blocks;
+using BasaltBE.Basalt.Blocks.BlockActors;
 using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Traits;
@@ -183,8 +184,12 @@ internal sealed class InventoryTransactionHandler {
 
                     bool offhandChargeInAir = offhand && use.Face == byte.MaxValue &&
                         use.ActionType is ItemUseInventoryTransactionActionType.Destroy or ItemUseInventoryTransactionActionType.Place &&
-                        (item?.Type.Identifier == "minecraft:bow" || item?.Type.FoodNutrition > 0);
-                    if (use.ActionType == ItemUseInventoryTransactionActionType.Use || offhandChargeInAir) {
+                        item is not null && (item.Type.Identifier == "minecraft:bow" || item.Type.FoodNutrition > 0);
+                    bool consumeInAir = use.Face == byte.MaxValue &&
+                        use.ActionType is ItemUseInventoryTransactionActionType.Destroy or ItemUseInventoryTransactionActionType.Place &&
+                        item is not null && (PotionPalette.Drink(item) ||
+                            item.Type.FoodNutrition > 0 && item.Type.FoodCanAlwaysEat);
+                    if (use.ActionType == ItemUseInventoryTransactionActionType.Use || offhandChargeInAir || consumeInAir) {
                         if (item?.Type.Identifier == "minecraft:bow") {
                             inventory.StartBow(player, item, hand);
                             break;
@@ -192,7 +197,7 @@ internal sealed class InventoryTransactionHandler {
 
                         if (item is not null && ThrowProjectile(player, usedInventory, item, usedSlot)) break;
 
-                        if (item is not null && item.Type.FoodNutrition > 0) {
+                        if (item is not null && (item.Type.FoodNutrition > 0 || PotionPalette.Drink(item))) {
                             player.GetTrait<PlayerHungerTrait>()?.StartEating(usedSlot, item, hand);
                             break;
                         }
@@ -437,9 +442,12 @@ internal sealed class InventoryTransactionHandler {
             release.Hand == HandSlot.Mainhand && ((uint)release.Slot >= 9 || release.Slot != inventory.SelectedSlot))
             return;
 
-        if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release &&
-            inventory.GetHeldItem(release.Hand) is { Type.FoodNutrition: > 0 } food && release.Item.Id == food.Type.NetworkId)
-            player.GetTrait<PlayerHungerTrait>()?.ReleaseFood(release.Hand, food);
+        if (inventory.GetHeldItem(release.Hand) is { } food && release.Item.Id == food.Type.NetworkId) {
+            if (PotionPalette.Drink(food))
+                player.GetTrait<PlayerHungerTrait>()?.ReleaseDrink(release.Hand, food, release.ActionType);
+            else if (release.ActionType == ItemReleaseInventoryTransactionActionType.Release && food.Type.FoodNutrition > 0)
+                player.GetTrait<PlayerHungerTrait>()?.ReleaseFood(release.Hand, food);
+        }
 
         Container usedInventory = release.Hand == HandSlot.Offhand ? inventory.Offhand : inventory.Inventory;
         int usedSlot = release.Hand == HandSlot.Offhand ? 0 : release.Slot;
@@ -491,7 +499,7 @@ internal sealed class InventoryTransactionHandler {
 
         Vec3 direction = player.GetLookDirection();
         float velocity = power * 3;
-        ProjectileLaunchOptions launch = new() { Critical = charge >= 1, Pickup = !creative };
+        ProjectileLaunchOptions launch = new() { Critical = charge >= 1, Pickup = !creative, ArrowMetadata = arrow?.Metadata ?? 0 };
         EnchantShootBowContext enchantments = new(bow, arrow, launch);
         PowerEnchantment.OnShootBow(ref enchantments);
         PunchEnchantment.OnShootBow(ref enchantments);
@@ -588,16 +596,25 @@ internal sealed class InventoryTransactionHandler {
     private static bool ThrowProjectile(Player player, Container usedInventory, ItemStack item, int slot) {
         string? projectileIdentifier = ProjectileIdentifier(item);
         if (projectileIdentifier is null || EntityPalette.Find(projectileIdentifier) is null) return false;
+        bool potion = PotionPalette.Bottle(item.Type);
+        PlayerInventoryTrait? inventory = potion ? player.GetTrait<PlayerInventoryTrait>() : null;
+        if (potion && (inventory is null || !ReferenceEquals(usedInventory.GetItem(slot), item) ||
+            player.Dead || player.Disposed || player.SimulationAge < inventory.NextPotionThrowTick ||
+            player.GameType is not (GameType.Survival or GameType.Adventure or GameType.Creative)))
+            return true;
 
         if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
             PlayerItemUseEvent itemUse = new(player, item, PlayerItemUseAction.Use, 0);
             player.Network.Server.Events.Emit(itemUse);
-            if (itemUse.IsCanceled()) return true;
+            if (itemUse.IsCanceled() || player.Dead || player.Disposed ||
+                !ReferenceEquals(usedInventory.GetItem(slot), item))
+                return true;
         }
 
         Vec3 direction = player.GetLookDirection();
-        float eyeLift = projectileIdentifier == "minecraft:eye_of_ender_signal" ? 0.5f : 0;
-        float speed = 1.5f;
+        float eyeLift = projectileIdentifier == "minecraft:eye_of_ender_signal" ? 0.5f : potion ? 0.3f : 0;
+        float speed = potion ? 0.5f : 1.5f;
+        if (inventory is not null) inventory.NextPotionThrowTick = player.SimulationAge + 4;
         player.Dimension.LaunchProjectile(
             projectileIdentifier,
             player,
@@ -610,10 +627,18 @@ internal sealed class InventoryTransactionHandler {
                 X = direction.X * speed,
                 Y = (direction.Y + eyeLift) * speed,
                 Z = direction.Z * speed
-            }
+            },
+            potion ? new ProjectileLaunchOptions { PotionMetadata = item.Metadata } : null
         );
         if (!player.Abilities.Get(PlayerAbility.InstantBuild)) item.DecrementStack();
         usedInventory.UpdateSlot(slot);
+
+        if (potion) {
+            player.Dimension.Broadcast(new PlaySoundPacket {
+                Name = "random.bow", Position = player.Position, Volume = 0.5f, Pitch = 0.8f
+            }, player.Position);
+            return true;
+        }
 
         player.Dimension.Broadcast(new LevelSoundEventPacket {
             SoundEvent = projectileIdentifier == "minecraft:wind_charge_projectile" ? "wind_charge.throw" : "throw",
@@ -633,6 +658,7 @@ internal sealed class InventoryTransactionHandler {
         "minecraft:ender_pearl" => "minecraft:ender_pearl",
         "minecraft:ender_eye" => "minecraft:eye_of_ender_signal",
         "minecraft:wind_charge" => "minecraft:wind_charge_projectile",
+        "minecraft:splash_potion" or "minecraft:lingering_potion" when item.Metadata < PotionPalette.Count => item.Type.Identifier,
         _ => null
     };
 
@@ -903,6 +929,11 @@ internal sealed class InventoryTransactionHandler {
         if (itemTrait?.BeforeBlockInteraction(player, usedInventory, item!, clicked, use.Position, use.Face, usedSlot) is bool handled)
             return handled;
 
+        if (item is not null && clicked.Identifier == "minecraft:cauldron" &&
+            player.Dimension.GetBlockActor(clickedChunk, use.Position.X & 15, use.Position.Y, use.Position.Z & 15)
+                is CauldronBlockActor cauldron && cauldron.OnUseItem(player, item, usedSlot))
+            return true;
+
         if (item is not null && item.Type.Identifier == clicked.Identifier &&
             player.Abilities.Get(PlayerAbility.Build) &&
             player.Dimension.GetBlockActor(clickedChunk, use.Position.X & 15, use.Position.Y, use.Position.Z & 15)
@@ -955,6 +986,10 @@ internal sealed class InventoryTransactionHandler {
             player.OnUseItemOnBlock(item, clicked, use.Position, use.Face, use.ClickPosition);
             if (item?.Type.Identifier == "minecraft:fishing_rod") {
                 UseFishingRod(player, inventory, item, use.Hand);
+                return true;
+            }
+            if (item is not null && PotionPalette.Drink(item)) {
+                player.GetTrait<PlayerHungerTrait>()?.StartEating(usedSlot, item, use.Hand);
                 return true;
             }
             return item is not null && ThrowProjectile(player, usedInventory, item, usedSlot);

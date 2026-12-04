@@ -91,6 +91,8 @@ public sealed class ItemType {
     [JsonIgnore]
     public int FoodNutrition;
 
+    internal (int Id, int Duration, int Amplifier, float Chance)[] FoodEffects = [];
+
     [JsonIgnore]
     public float FoodSaturationModifier;
 

@@ -31,6 +31,7 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
     internal ulong NextLungeTick;
     internal FishingHookTrait? FishingHook;
     internal ulong NextFishingUseTick;
+    internal ulong NextPotionThrowTick;
 
     internal void StartBow(Player player, ItemStack bow, HandSlot hand = HandSlot.Mainhand) {
         if (ChargingBow is not null || player.Dead ||

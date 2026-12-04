@@ -23,6 +23,10 @@ public sealed class ItemPropertiesPayload {
             if (identifier == "item_properties") continue;
 
             Tag? value = Values.GetValueOrDefault(identifier);
+            if (identifier == "minecraft:foil" && value is IntTag foil) {
+                value = new ByteTag { Value = foil.Value == 0 ? (byte)0 : (byte)1 };
+            }
+
             if (value is null && identifier == "minecraft:entity_placer" &&
                 EntityPlacer?.GetValueOrDefault("entity") is { Length: > 0 } entity) {
                 value = new CompoundTag()

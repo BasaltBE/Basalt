@@ -1106,6 +1106,13 @@ internal sealed class ItemStackRequestHandler {
             return false;
         }
 
+        if (container.Type == ContainerType.BrewingStand && info.ContainerName.ContainerName != container.GetContainerName(localSlot)) {
+            key = default;
+            item = null;
+            state.FailureReason ??= $"brewing slot {info.Slot} does not match {info.ContainerName.ContainerName}";
+            return false;
+        }
+
         key = new SlotKey(container, localSlot);
         bool cursorSlot = ReferenceEquals(container, state.Cursor);
         if (!state.Staged.TryGetValue(key, out item)) {
@@ -1154,6 +1161,13 @@ internal sealed class ItemStackRequestHandler {
                 name.ContainerName == ContainerEnumName.SmokerIngredient && furnaceContainer.Type == ContainerType.Smoker) &&
             (name.DynamicId is null or 0)) {
             container = furnaceContainer;
+            return true;
+        }
+
+        if (state.OpenedContainer is { Type: ContainerType.BrewingStand } brewing &&
+            name.ContainerName is ContainerEnumName.BrewingStandInput or ContainerEnumName.BrewingStandResult or ContainerEnumName.BrewingStandFuel &&
+            (brewing.DynamicId == name.DynamicId || name.DynamicId is null or 0)) {
+            container = brewing;
             return true;
         }
 

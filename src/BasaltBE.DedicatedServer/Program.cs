@@ -148,6 +148,8 @@ internal static class Program {
             server.BlockActors.Register("minecraft:dispenser", static context => new DispenserBlockActor(context));
             server.BlockActors.Register("minecraft:dropper", static context => new DropperBlockActor(context));
             server.BlockActors.Register("minecraft:mob_spawner", static context => new MobSpawnerBlockActor(context), tick: true);
+            server.BlockActors.Register("minecraft:brewing_stand", static context => new BrewingStandBlockActor(context), tick: true);
+            server.BlockActors.Register("minecraft:cauldron", static context => new CauldronBlockActor(context));
             server.BlockActors.Register("minecraft:piston", static context => new PistonArmBlockActor(context));
             server.BlockActors.Register("minecraft:sticky_piston", static context => new PistonArmBlockActor(context));
             server.BlockActors.Register("minecraft:powered_comparator", static context => new ComparatorBlockActor(context));

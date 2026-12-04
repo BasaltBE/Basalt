@@ -42,9 +42,14 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     public bool VerticalDragBeforeGravity;
     public float TerminalVelocity = -3.92f;
     public float MovementSpeed = 0.1f;
-    internal float EffectiveMovementSpeed => Entity.Attributes.Get("minecraft:movement") is { Default: > 0 } attribute
-        ? MovementSpeed * attribute.Current / attribute.Default
-        : MovementSpeed;
+    internal float EffectiveMovementSpeed {
+        get {
+            float speed = Entity.Attributes.Get("minecraft:movement") is { Default: > 0 } attribute
+                ? MovementSpeed * attribute.Current / attribute.Default
+                : MovementSpeed;
+            return speed * (Entity.GetTrait<EntityHealthTrait>()?.FreezeMovementMultiplier ?? 1);
+        }
+    }
     public const float KnockbackHorizontal = 0.4f;
     public const float KnockbackVertical = 0.4f;
     public const float KnockbackVerticalLimit = 0.4f;

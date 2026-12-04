@@ -7,4 +7,6 @@ public sealed class ProjectileLaunchOptions {
     public bool Critical;
     public int Piercing;
     public bool Pickup = true;
+    internal uint? PotionMetadata;
+    internal uint ArrowMetadata;
 }

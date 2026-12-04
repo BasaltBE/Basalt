@@ -16,11 +16,12 @@ namespace BasaltBE.Basalt.Entities.Traits;
 
 [EntityTraitAppliesTo(Identifiers = [
     "minecraft:arrow", "minecraft:egg", "minecraft:ender_pearl", "minecraft:eye_of_ender_signal",
-    "minecraft:snowball", "minecraft:wind_charge_projectile"
+    "minecraft:snowball", "minecraft:wind_charge_projectile", "minecraft:splash_potion", "minecraft:lingering_potion"
 ])]
 public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     private const float ArrowGravity = 0.05f;
     private const float ThrowableGravity = 0.03f;
+    private const float PotionGravity = 0.05f;
     private const float EnderPearlGravity = 0.025f;
     private const float EyeFlightHeight = 10;
     private const float AirDrag = 0.01f;
@@ -45,6 +46,8 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     private float damage = 2;
     private float knockback;
     private int ignitionTicks;
+    private uint? potionMetadata;
+    private uint arrowMetadata;
     internal Vec3? SpawnPosition;
     internal ulong SpawnTick;
 
@@ -54,6 +57,10 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         Entity.MovementUpdateInterval = 1;
         Entity.SetFlag(ActorFlag.HasCollision, true);
         Entity.SetFlag(ActorFlag.HasGravity, true);
+        if (Entity.Type?.Identifier is "minecraft:splash_potion" or "minecraft:lingering_potion") {
+            SetPotion(0);
+            Entity.SetFlag(ActorFlag.Lingering, Entity.Type.Identifier == "minecraft:lingering_potion");
+        }
         movement = new EntityMovementTrait(Entity) { ProjectileControlled = true };
         Entity.AddTrait(movement);
     }
@@ -75,6 +82,10 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         inGround = tag.Get<ByteTag>("inGround") is { Value: not 0 };
         critical = tag.Get<ByteTag>("IsCritical") is { Value: not 0 };
         Pickup = tag.Get<ByteTag>("pickup") is not { Value: 0 };
+        if (potionMetadata is not null && tag.Get<ShortTag>("Potion") is { Value: >= 0 } potion)
+            SetPotion((uint)potion.Value);
+        if (Entity.Type?.Identifier == "minecraft:arrow" && tag.Get<ShortTag>("ArrowMetadata") is { Value: > 0 } arrow)
+            SetArrowMetadata((uint)arrow.Value);
 
         Piercing = tag.Get<ByteTag>("PiercingLevel")?.Value ?? 0;
         piercedCount = Math.Min(Piercing, tag.Get<ByteTag>("PiercedCount")?.Value ?? 0);
@@ -98,9 +109,25 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         if (Piercing > 0) tag.Add("PiercingLevel", new ByteTag { Value = (byte)Piercing });
         if (piercedCount > 0) tag.Add("PiercedCount", new ByteTag { Value = (byte)piercedCount });
         tag.Add("damage", new FloatTag { Value = damage });
+        if (potionMetadata is uint potion) tag.Add("Potion", new ShortTag { Value = (short)potion });
+        if (arrowMetadata != 0) tag.Add("ArrowMetadata", new ShortTag { Value = (short)arrowMetadata });
 
         if (knockback > 0) tag.Add("Punch", new ByteTag { Value = (byte)Math.Min(knockback, byte.MaxValue) });
         if (ignitionTicks > 0) tag.Add("Fire", new ShortTag { Value = (short)Math.Min(ignitionTicks, short.MaxValue) });
+    }
+
+    internal void SetPotion(uint metadata) {
+        potionMetadata = metadata < PotionPalette.Count ? metadata : 0;
+        Entity.Flags.PotionAuxValue = (short)potionMetadata.Value;
+        Entity.Flags.Dirty = true;
+    }
+
+    internal void SetArrowMetadata(uint metadata) {
+        if (metadata == 0 || metadata > PotionPalette.Count) return;
+
+        arrowMetadata = metadata;
+        Entity.Flags.PotionAuxValue = (short)metadata;
+        Entity.Flags.Dirty = true;
     }
 
     public void Launch(Entity shooter, Vec3 velocity, float arrowDamage = 2, int punch = 0, int flameTicks = 0, bool isCritical = false) {
@@ -170,7 +197,8 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             velocity.Z *= inertia;
         }
         if (!arrow && !eye) {
-            velocity.Y -= Entity.Type?.Identifier == "minecraft:ender_pearl" ? EnderPearlGravity : ThrowableGravity;
+            velocity.Y -= potionMetadata.HasValue ? PotionGravity :
+                Entity.Type?.Identifier == "minecraft:ender_pearl" ? EnderPearlGravity : ThrowableGravity;
             if (!water) velocity *= 1 - AirDrag;
         }
 
@@ -341,7 +369,9 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     }
 
     private bool HitEntity(Dimension dimension, Entity target, Vector3 velocity) {
-        if (Entity.Type?.Identifier == "minecraft:ender_pearl") {
+        if (potionMetadata is uint potion) {
+            SplashPotion(dimension, potion, target);
+        } else if (Entity.Type?.Identifier == "minecraft:ender_pearl") {
             TeleportOwner(dimension);
         } else if (Entity.Type?.Identifier == "minecraft:wind_charge_projectile") {
             WindBurst(dimension);
@@ -352,7 +382,10 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             bool damaged = target.GetTrait<EntityHealthTrait>()?.ApplyDamage(
                 arrowDamage, EntityDamageCause.Projectile, source, ignitionTicks, velocity, bypassShield: Piercing > 0
             ) == true;
-            if (damaged) PunchEnchantment.OnArrowHit(dimension, target, velocity, knockback);
+            if (damaged) {
+                PunchEnchantment.OnArrowHit(dimension, target, velocity, knockback);
+                if (arrowMetadata != 0) PotionPalette.Find(arrowMetadata - 1).Apply(target, 0.125f, 1, source);
+            }
             ProjectileSound(dimension, "projectile.hit");
             if (damaged && piercedCount < Piercing) {
                 piercedCount++;
@@ -370,7 +403,8 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     }
 
     private void HitBlock(Dimension dimension) {
-        if (Entity.Type?.Identifier == "minecraft:ender_pearl") TeleportOwner(dimension);
+        if (potionMetadata is uint potion) SplashPotion(dimension, potion, null);
+        else if (Entity.Type?.Identifier == "minecraft:ender_pearl") TeleportOwner(dimension);
         else if (Entity.Type?.Identifier == "minecraft:wind_charge_projectile") WindBurst(dimension);
         else if (Entity.Type?.Identifier == "minecraft:arrow") Stick();
         else {
@@ -378,6 +412,90 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             if (Entity.Type?.Identifier == "minecraft:egg") Hatch(dimension);
             Remove();
         }
+    }
+
+    private void SplashPotion(Dimension dimension, uint metadata, Entity? directHit) {
+        PotionPalette.Potion potion = PotionPalette.Find(metadata);
+        Entity? source = owner?.SpawnedDimension == dimension ? owner : null;
+        Vec3 position = new() { X = Entity.Position.X, Y = Entity.Position.Y + Entity.CollisionHeight * 0.5f, Z = Entity.Position.Z };
+        int color = unchecked((int)0xff000000) | potion.Color;
+        dimension.Broadcast(new LevelEventPacket {
+            EventId = (int)BasaltBE.Protocol.Enums.LevelEvent.ParticlesPotionSplash,
+            Position = position,
+            Data = color
+        }, Entity);
+        dimension.Broadcast(new PlaySoundPacket {
+            Name = "random.glass", Position = position, Volume = 1, Pitch = 1
+        }, position);
+
+        if (potion.EffectId != 0 && Entity.Type?.Identifier == "minecraft:lingering_potion") {
+            Entity cloud = new("minecraft:area_effect_cloud") { Persistent = false };
+            cloud.Position.X = position.X;
+            cloud.Position.Y = position.Y;
+            cloud.Position.Z = position.Z;
+            cloud.AddTrait(new PotionCloudTrait(cloud, potion, source, color));
+            cloud.Spawn(dimension);
+        } else if (potion.EffectId != 0 || metadata == 0) {
+            if (metadata == 0 && directHit is null &&
+                BlockPalette.FindDefaultPermutation("minecraft:air") is { } air) {
+                int blockX = (int)MathF.Floor(position.X);
+                int blockY = (int)MathF.Floor(position.Y);
+                int blockZ = (int)MathF.Floor(position.Z);
+                ReadOnlySpan<(int X, int Y, int Z)> offsets = [
+                    (0, 0, 0), (0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)
+                ];
+                foreach ((int dx, int dy, int dz) in offsets) {
+                    int x = blockX + dx;
+                    int y = blockY + dy;
+                    int z = blockZ + dz;
+                    if (y < dimension.MinimumY || y > dimension.MaximumY ||
+                        dimension.GetChunk(x >> 4, z >> 4) is null ||
+                        dimension.GetPermutation(x, y, z).Identifier is not ("minecraft:fire" or "minecraft:soul_fire") ||
+                        !dimension.SetPermutation(x, y, z, air))
+                        continue;
+
+                    dimension.BroadcastBlockUpdate(x, y, z, air);
+                    dimension.UpdateNeighbors(x, y, z);
+                }
+            }
+
+            int minCellX = (int)MathF.Floor(position.X - 4) >> 3;
+            int maxCellX = (int)MathF.Floor(position.X + 4) >> 3;
+            int minCellZ = (int)MathF.Floor(position.Z - 4) >> 3;
+            int maxCellZ = (int)MathF.Floor(position.Z + 4) >> 3;
+            List<Entity> targets = [];
+            for (int x = minCellX; x <= maxCellX; x++) {
+                for (int z = minCellZ; z <= maxCellZ; z++) {
+                    targets.AddRange(dimension.EntityIndex.GetCellEntities(x, z));
+                }
+            }
+
+            foreach (Entity target in targets) {
+                if (target.Dead || target.SpawnedDimension != dimension ||
+                    target is Player { GameType: BasaltBE.Protocol.Enums.GameType.Spectator } ||
+                    target.GetTrait<EntityHealthTrait>() is not { } health)
+                    continue;
+
+                float deltaX = target.Position.X - position.X;
+                float deltaY = target.Position.Y + target.GetCollisionHeight() * 0.5f - position.Y;
+                float deltaZ = target.Position.Z - position.Z;
+                float distanceSquared = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
+                bool direct = ReferenceEquals(target, directHit);
+                if (!direct && (MathF.Abs(deltaY) > 2 || distanceSquared >= 16)) continue;
+
+                if (metadata == 0) {
+                    if (target.Flags.Get(ActorFlag.OnFire)) health.Extinguish();
+                    if (target.Type?.Identifier is "minecraft:blaze" or "minecraft:enderman" or
+                        "minecraft:snow_golem" or "minecraft:strider")
+                        health.ApplyDamage(1, EntityDamageCause.Magic, source);
+                } else {
+                    float intensity = direct ? 1 : 1 - MathF.Sqrt(distanceSquared) * 0.25f;
+                    potion.Apply(target, intensity, intensity, source);
+                }
+            }
+        }
+
+        Remove();
     }
 
     private void Stick() {
@@ -404,7 +522,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
                 player.GetTrait<PlayerInventoryTrait>() is not { } inventory)
                 continue;
 
-            if (inventory.Inventory.AddItem(new ItemStack(arrow)) is not null) continue;
+            if (inventory.Inventory.AddItem(new ItemStack(arrow, metadata: arrowMetadata)) is not null) continue;
             dimension.Broadcast(new TakeItemActorPacket {
                 ItemRuntimeId = Entity.RuntimeId,
                 ActorRuntimeId = player.RuntimeId

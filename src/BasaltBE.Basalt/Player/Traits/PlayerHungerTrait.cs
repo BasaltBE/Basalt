@@ -1,4 +1,5 @@
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Entities.Effects;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items;
@@ -12,6 +13,7 @@ namespace BasaltBE.Basalt.Entities.Traits;
 
 [EntityTraitAppliesTo(Identifiers = ["minecraft:player"])]
 public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
+    private const int DrinkDurationTicks = 32;
     private const string HungerAttribute = "minecraft:player.hunger";
     private const string SaturationAttribute = "minecraft:player.saturation";
     private const string ExhaustionAttribute = "minecraft:player.exhaustion";
@@ -174,6 +176,13 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
         }
 
         RestoreFood(Math.Max(0, eat.Nutrition), Math.Max(0, eat.Saturation));
+        if (item.Type.FoodEffects.Length != 0 && player.GetTrait<EntityEffectTrait>() is { } effects) {
+            foreach ((int id, int duration, int amplifier, float chance) in item.Type.FoodEffects) {
+                if ((chance >= 1 || Random.Shared.NextSingle() < chance) && EffectPalette.Find(id) is { } effect)
+                    effects.Apply(effect, duration, amplifier);
+            }
+        }
+
         return true;
     }
 
@@ -191,13 +200,15 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
 
     internal void StartEating(int slot, ItemStack item, HandSlot hand = HandSlot.Mainhand) {
         ArgumentNullException.ThrowIfNull(item);
+        bool drink = PotionPalette.Drink(item);
         if (Entity is not Player player || player.Dead || !player.Spawned || player.Disposed ||
-            player.GameType is not (GameType.Survival or GameType.Adventure) ||
-            item.Type.FoodNutrition <= 0 ||
+            player.GameType is not (GameType.Survival or GameType.Adventure) &&
+                (!drink || player.GameType != GameType.Creative) ||
+            !drink && item.Type.FoodNutrition <= 0 ||
             player.GetTrait<PlayerInventoryTrait>() is not { } inventory ||
             (hand == HandSlot.Offhand ? slot != 0 : inventory.SelectedSlot != slot) ||
             !ReferenceEquals(inventory.GetHeldItem(hand), item) ||
-            Hunger >= Maximum && !item.Type.FoodCanAlwaysEat) {
+            !drink && Hunger >= Maximum && !item.Type.FoodCanAlwaysEat) {
             CancelEating();
             return;
         }
@@ -207,13 +218,24 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
         pendingFoodSlot = slot;
         pendingFoodHand = hand;
         pendingFoodNetId = item.NetId;
-        pendingFoodFinishAge = Entity.SimulationAge + (ulong)item.Type.FoodUseDurationTicks;
+        pendingFoodFinishAge = Entity.SimulationAge + (ulong)(drink ? DrinkDurationTicks : item.Type.FoodUseDurationTicks);
         pendingFoodSoundAge = Entity.SimulationAge + 4;
         player.SetFlag(ActorFlag.UsingItem, true);
     }
 
     internal void ReleaseFood(HandSlot hand, ItemStack item) {
         if (pendingFoodSlot >= 0 && pendingFoodHand == hand && pendingFoodNetId == item.NetId) CancelEating();
+    }
+
+    internal void ReleaseDrink(HandSlot hand, ItemStack item, ItemReleaseInventoryTransactionActionType action) {
+        if (pendingFoodSlot < 0 || pendingFoodHand != hand || pendingFoodNetId != item.NetId) return;
+
+        if (Entity is Player player && Entity.SimulationAge + 1 >= pendingFoodFinishAge) {
+            pendingFoodFinishAge = Entity.SimulationAge;
+            TickEating(player);
+        } else if (action == ItemReleaseInventoryTransactionActionType.Release) {
+            CancelEating();
+        }
     }
 
     internal void CancelEating() {
@@ -253,29 +275,79 @@ public sealed class PlayerHungerTrait(Entity entity) : EntityTrait(entity) {
 
         PlayerInventoryTrait? inventory = player.GetTrait<PlayerInventoryTrait>();
         ItemStack? item = inventory?.GetHeldItem(pendingFoodHand);
-        if (inventory is null || pendingFoodHand == HandSlot.Mainhand && inventory.SelectedSlot != pendingFoodSlot || item is null ||
-            item.NetId != pendingFoodNetId || item.Type.FoodNutrition <= 0) {
+        if (inventory is null || pendingFoodHand == HandSlot.Mainhand && inventory.SelectedSlot != pendingFoodSlot ||
+            item is null || item.NetId != pendingFoodNetId || player.GameType == GameType.Spectator) {
+            CancelEating();
+            return;
+        }
+
+        bool drink = PotionPalette.Drink(item);
+        if (!drink && item.Type.FoodNutrition <= 0 ||
+            player.GameType is not (GameType.Survival or GameType.Adventure) &&
+                (!drink || player.GameType != GameType.Creative)) {
             CancelEating();
             return;
         }
 
         if (Entity.SimulationAge >= pendingFoodSoundAge && Entity.SimulationAge < pendingFoodFinishAge) {
-            player.SpawnedDimension?.Broadcast(new LevelSoundEventPacket {
-                SoundEvent = "eat",
-                Position = player.Position,
-                ActorIdentifier = player.Type?.Identifier ?? string.Empty,
-                ActorUniqueId = unchecked((long)player.RuntimeId)
-            }, player.Position);
+            if (drink) {
+                player.SpawnedDimension?.Broadcast(new PlaySoundPacket {
+                    Name = "random.drink", Position = player.Position, Volume = 0.5f, Pitch = 1
+                }, player.Position);
+            } else {
+                player.SpawnedDimension?.Broadcast(new LevelSoundEventPacket {
+                    SoundEvent = "eat",
+                    Position = player.Position,
+                    ActorIdentifier = player.Type?.Identifier ?? string.Empty,
+                    ActorUniqueId = unchecked((long)player.RuntimeId)
+                }, player.Position);
+            }
+
             pendingFoodSoundAge += 4;
         }
 
         if (Entity.SimulationAge < pendingFoodFinishAge) return;
 
         CancelEating();
-        if (Eat(item)) {
+        if (drink) FinishDrink(player, inventory, item);
+        else if (Eat(item)) {
             player.SpawnedDimension?.Broadcast(new LevelSoundEventPacket {
                 SoundEvent = "burp",
                 Position = player.Position
+            }, player.Position);
+        }
+    }
+
+    private static void FinishDrink(Player player, PlayerInventoryTrait inventory, ItemStack item) {
+        if (item.Container is not { } container) return;
+
+        int slot = item.Slot;
+        bool offhand = ReferenceEquals(container, inventory.Offhand);
+        bool milk = item.Type.Identifier == "minecraft:milk_bucket";
+        if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
+            PlayerItemUseEvent use = new(player, item, PlayerItemUseAction.Use, 0);
+            player.Network.Server.Events.Emit(use);
+            if (use.IsCanceled() || player.Dead || player.Disposed ||
+                !ReferenceEquals(container.GetItem(slot), item) || !offhand && inventory.SelectedSlot != slot)
+                return;
+        }
+
+        if (!player.Abilities.Get(PlayerAbility.InstantBuild)) {
+            if (container.TakeItem(slot) is null) return;
+            if (ItemPalette.Find(milk ? "minecraft:bucket" : "minecraft:glass_bottle") is { } empty) {
+                ItemStack remainder = new(empty);
+                if (container.GetItem(slot) is null) container.SetItem(slot, remainder);
+                else if (inventory.Inventory.AddItem(remainder) is { } remaining)
+                    new ItemEntity(remaining, player, randomly: false).Spawn(player.Dimension);
+            }
+        }
+
+        if (milk) {
+            player.GetTrait<EntityEffectTrait>()?.Clear();
+        } else {
+            PotionPalette.Find(item.Metadata).Apply(player, 1, 1);
+            player.SpawnedDimension?.Broadcast(new PlaySoundPacket {
+                Name = "bottle.empty", Position = player.Position, Volume = 1, Pitch = 1
             }, player.Position);
         }
     }

@@ -48,6 +48,8 @@ public sealed partial class Dimension {
         trait.Launch(owner, velocity, launch.Damage, launch.Knockback, launch.FireTicks, launch.Critical);
         trait.Pickup = launch.Pickup;
         trait.Piercing = launch.Piercing;
+        if (launch.PotionMetadata is uint metadata) trait.SetPotion(metadata);
+        if (launch.ArrowMetadata != 0) trait.SetArrowMetadata(launch.ArrowMetadata);
         projectile.Spawn(this);
         return projectile;
     }

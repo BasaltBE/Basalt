@@ -126,7 +126,8 @@ public sealed class EntityArmorTrait : EntityTrait {
 
     public override void OnHurt(Events.Entities.EntityHurtEvent hurt) {
         if (hurt.Cause is EntityDamageCause.Drowning or EntityDamageCause.Void or EntityDamageCause.Starvation or EntityDamageCause.Poison or
-            EntityDamageCause.FireTick or EntityDamageCause.Fall or EntityDamageCause.Wither or EntityDamageCause.Magic ||
+            EntityDamageCause.FireTick or EntityDamageCause.Fall or EntityDamageCause.Wither or EntityDamageCause.Magic or
+            EntityDamageCause.Freezing ||
             Entity is Player { GameType: GameType.Creative or GameType.Spectator })
             return;
 
@@ -168,7 +169,7 @@ public sealed class EntityArmorTrait : EntityTrait {
         }
 
         if (!fallDamage && cause is not (EntityDamageCause.FireTick or EntityDamageCause.Drowning or
-            EntityDamageCause.Wither or EntityDamageCause.Magic)) {
+            EntityDamageCause.Wither or EntityDamageCause.Magic or EntityDamageCause.Freezing)) {
             float armorReduction = Math.Clamp(armorProtection, 0, 20) * 0.04f;
             if (breachLevel > 0) armorReduction = Math.Max(0, armorReduction - breachLevel * 0.15f);
             context.Damage *= 1 - armorReduction;

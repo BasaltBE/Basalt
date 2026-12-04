@@ -109,7 +109,8 @@ internal sealed class PlayerAuthInputHandler {
 
         if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
             playerInventory is { } foodInventory &&
-            foodInventory.Inventory.GetItem(foodInventory.SelectedSlot) is { Type.FoodNutrition: > 0 } food)
+            foodInventory.Inventory.GetItem(foodInventory.SelectedSlot) is { } food &&
+            (food.Type.FoodNutrition > 0 || PotionPalette.Drink(food)))
             player.GetTrait<PlayerHungerTrait>()?.StartEating(foodInventory.SelectedSlot, food);
 
         if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&

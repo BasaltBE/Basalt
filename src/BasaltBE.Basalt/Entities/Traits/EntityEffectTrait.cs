@@ -21,7 +21,8 @@ public sealed class EntityEffectTrait(Entity entity) : EntityTrait(entity) {
         Entity.SpawnedDimension?.World?.CheckOwnership();
         if (Entity.Dead || !ReferenceEquals(EffectPalette.Find(effect.BedrockId), effect)) return false;
         if ((effect is OozingEffect && Entity.Type?.Identifier == "minecraft:slime") ||
-            (effect is InfestedEffect && Entity.Type?.Identifier == "minecraft:silverfish"))
+            (effect is InfestedEffect && Entity.Type?.Identifier == "minecraft:silverfish") ||
+            (effect is FreezingEffect && FreezingEffect.Immune(Entity)))
             return false;
 
         if (effect is InstantEffect instant)

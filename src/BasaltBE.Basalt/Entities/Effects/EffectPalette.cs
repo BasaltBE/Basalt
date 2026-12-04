@@ -20,6 +20,7 @@ public static class EffectPalette {
     internal static readonly InfestedEffect Infested = new();
     internal static readonly HealthBoostEffect HealthBoost = new();
     internal static readonly AbsorptionEffect Absorption = new();
+    internal static readonly FreezingEffect Freezing = new();
 
     private static readonly Lock sync = new();
     private static readonly Dictionary<string, Effect> byName = new(StringComparer.Ordinal);
@@ -63,6 +64,7 @@ public static class EffectPalette {
         Register(Weaving);
         Register(Oozing);
         Register(Infested);
+        Register(Freezing);
     }
 
     public static void Register(Effect effect) {

@@ -28,6 +28,13 @@ public sealed class ActorFlags {
     short? airSupply;
     short maximumAirSupply;
     float? scale;
+    internal short? PotionAuxValue;
+    internal int PotionColor;
+    internal float? AreaEffectCloudRadius;
+    internal int AreaEffectCloudDuration;
+    internal int AreaEffectCloudParticle;
+    internal int AreaEffectCloudWait;
+    internal float? FreezingEffectStrength;
     internal float? CollisionWidth;
     internal float CollisionHeight;
     public bool Dirty;
@@ -93,7 +100,9 @@ public sealed class ActorFlags {
 
     internal ActorDataItem[] CreateSnapshot() {
         int baseLength = (airSupply.HasValue ? 5 : 3) + (CollisionWidth.HasValue ? 2 : 0);
-        ActorDataItem[] data = new ActorDataItem[baseLength + (scale.HasValue ? 1 : 0) + (nameTag is null ? 0 : 1)];
+        int extraLength = (nameTag is null ? 0 : 1) + (PotionAuxValue.HasValue ? 1 : 0) +
+            (AreaEffectCloudRadius.HasValue ? 5 : 0) + (FreezingEffectStrength.HasValue ? 1 : 0);
+        ActorDataItem[] data = new ActorDataItem[baseLength + (scale.HasValue ? 1 : 0) + extraLength];
         data[0] = new() { Id = (uint)ActorDataId.Reserved0, Type = DataItemType.Int64, Value = unchecked((long)(ulong)value) };
         data[1] = new() { Id = (uint)ActorDataId.AlwaysShowNameTag, Type = DataItemType.Byte, Value = (sbyte)(Get(ActorFlag.AlwaysShowName) ? 1 : 0) };
         data[2] = new() { Id = (uint)ActorDataId.Reserved092, Type = DataItemType.Int64, Value = unchecked((long)(ulong)(value >> 64)) };
@@ -107,9 +116,21 @@ public sealed class ActorFlags {
             data[collisionIndex + 1] = new() { Id = (uint)ActorDataId.BoundingBoxHeight, Type = DataItemType.Float, Value = CollisionHeight };
         }
         if (scale is float entityScale)
-            data[baseLength] = new() { Id = (uint)ActorDataId.Scale, Type = DataItemType.Float, Value = entityScale };
+            data[baseLength++] = new() { Id = (uint)ActorDataId.Scale, Type = DataItemType.Float, Value = entityScale };
         if (nameTag is { } name)
-            data[^1] = new() { Id = (uint)ActorDataId.NameTag, Type = DataItemType.String, Value = name };
+            data[baseLength++] = new() { Id = (uint)ActorDataId.NameTag, Type = DataItemType.String, Value = name };
+        if (PotionAuxValue is short potion)
+            data[baseLength++] = new() { Id = (uint)ActorDataId.PotionAuxValue, Type = DataItemType.Short, Value = potion };
+
+        if (AreaEffectCloudRadius is float radius) {
+            data[baseLength++] = new() { Id = (uint)ActorDataId.PotionColor, Type = DataItemType.Int, Value = PotionColor };
+            data[baseLength++] = new() { Id = (uint)ActorDataId.AreaEffectCloudRadius, Type = DataItemType.Float, Value = radius };
+            data[baseLength++] = new() { Id = (uint)ActorDataId.AreaEffectCloudWaiting, Type = DataItemType.Int, Value = AreaEffectCloudWait };
+            data[baseLength++] = new() { Id = (uint)ActorDataId.AreaEffectCloudParticle, Type = DataItemType.Int, Value = AreaEffectCloudParticle };
+            data[baseLength++] = new() { Id = (uint)ActorDataId.AreaEffectCloudDuration, Type = DataItemType.Int, Value = AreaEffectCloudDuration };
+        }
+        if (FreezingEffectStrength is float freezing)
+            data[baseLength] = new() { Id = (uint)ActorDataId.FreezingEffectStrength, Type = DataItemType.Float, Value = freezing };
 
         return data;
     }

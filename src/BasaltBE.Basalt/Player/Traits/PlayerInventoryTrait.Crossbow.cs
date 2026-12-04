@@ -30,7 +30,8 @@ public sealed partial class PlayerInventoryTrait {
             return false;
 
         bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
-        bool loaded = crossbow.Nbt?.Get<CompoundTag>(ChargedItem)?.Get<StringTag>("Name")?.Value == Arrow;
+        CompoundTag? ammo = crossbow.Nbt?.Get<CompoundTag>(ChargedItem);
+        bool loaded = ammo?.Get<StringTag>("Name")?.Value == Arrow;
         if (!loaded) {
             if (!legacyAirUse || !fire) StartCrossbow(player, crossbow, hand);
             return false;
@@ -52,6 +53,7 @@ public sealed partial class PlayerInventoryTrait {
 
         Vec3 forward = player.GetLookDirection();
         var dimension = player.Dimension;
+        uint arrowMetadata = unchecked((ushort)(ammo?.Get<ShortTag>("Damage")?.Value ?? 0));
         crossbow.Nbt!.Remove(ChargedItem);
         if (crossbow.Nbt.Tags.Count == 0) crossbow.Nbt = null;
         nextCrossbowUseTick = player.SimulationAge + 1;
@@ -72,7 +74,9 @@ public sealed partial class PlayerInventoryTrait {
                 X = x * speed,
                 Y = forward.Y * cos * speed,
                 Z = z * speed
-            }, new ProjectileLaunchOptions { Critical = true, Piercing = piercing, Pickup = !creative && shot == 0 });
+            }, new ProjectileLaunchOptions {
+                Critical = true, Piercing = piercing, Pickup = !creative && shot == 0, ArrowMetadata = arrowMetadata
+            });
         }
 
         int previousNetId = crossbow.NetId;
@@ -112,7 +116,7 @@ public sealed partial class PlayerInventoryTrait {
             return;
 
         bool creative = player.Abilities.Get(PlayerAbility.InstantBuild);
-        ItemStack? arrow = creative ? null : Offhand.GetItem(Arrow) ?? Inventory.GetItem(Arrow);
+        ItemStack? arrow = Offhand.GetItem(Arrow) ?? Inventory.GetItem(Arrow);
         if (!creative && arrow is null) return;
 
         if (player.Network.Server.Events.HasSubscribers<PlayerItemUseEvent>()) {
@@ -127,11 +131,11 @@ public sealed partial class PlayerInventoryTrait {
         CompoundTag ammo = new();
         ammo.Add("Name", new StringTag { Value = Arrow });
         ammo.Add("Count", new ByteTag { Value = 1 });
-        ammo.Add("Damage", new ShortTag());
+        ammo.Add("Damage", new ShortTag { Value = arrow?.Metadata <= PotionPalette.Count ? (short)arrow.Metadata : (short)0 });
         ammo.Add("WasPickedUp", new ByteTag());
         crossbow.Nbt ??= new CompoundTag();
         crossbow.Nbt.Add(ChargedItem, ammo);
-        arrow?.DecrementStack();
+        if (!creative) arrow?.DecrementStack();
         crossbow.RefreshNetId();
         nextCrossbowUseTick = player.SimulationAge + CrossbowLoadRecoveryTicks;
 

@@ -22,9 +22,26 @@ public sealed class PlayerBucketTrait(Entity entity) : EntityTrait(entity) {
         if (item is null || face > 5) return false;
 
         string bucket = item.Type.Identifier;
+        Player player = (Player)Entity;
+        if (bucket == "minecraft:glass_bottle") {
+            if (clicked.Identifier != "minecraft:water" ||
+                clicked.State.Values.GetValueOrDefault("liquid_depth") is not 0 ||
+                player.GetTrait<PlayerInventoryTrait>() is not { } inventory)
+                return false;
+
+            ItemStack bottle = new("minecraft:potion");
+            if (!player.Abilities.Get(PlayerAbility.InstantBuild)) usedInventory.TakeItem(usedSlot);
+            if (usedInventory.GetItem(usedSlot) is null && usedInventory.CanContain(usedSlot, bottle))
+                usedInventory.SetItem(usedSlot, bottle);
+            else if (inventory.Inventory.AddItem(bottle) is { } remaining)
+                new ItemEntity(remaining, player, randomly: false).Spawn(player.Dimension);
+
+            PlaySound(player, position.X, position.Y, position.Z, "bottle.fill");
+            return true;
+        }
+
         if (bucket is not ("minecraft:bucket" or "minecraft:water_bucket" or "minecraft:lava_bucket")) return false;
 
-        Player player = (Player)Entity;
         if (bucket == "minecraft:bucket") {
             if (clicked.Identifier is not ("minecraft:water" or "minecraft:lava") ||
                 clicked.State.Values.GetValueOrDefault("liquid_depth") is not 0)

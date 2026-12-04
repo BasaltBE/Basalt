@@ -34,12 +34,14 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     private const ulong SuffocationDamageInterval = 10;
     private const ulong FallDamageGraceTicks = 40;
     private const float SafeFallDistance = 3;
+    private const int FullyFrozenTicks = 140;
     private const float PositionEpsilon = 0.001f;
     private ulong? lastDamageTick;
     private float lastDamageAmount;
     private float healthBoost;
     private float? savedBoostedHealth;
     private float? savedAbsorption;
+    private int frozenTicks;
     private float previousY;
     private float highestY;
     private bool falling;
@@ -62,6 +64,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
 
     public int FireTicks => fireTicks;
     public bool Burning => fireTicks > 0;
+    internal float FreezeMovementMultiplier => 1 - 0.5f * frozenTicks / FullyFrozenTicks;
 
     public float FallDistance { get; private set; }
 
@@ -158,6 +161,9 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
     public override void OnRespawn() {
         savedBoostedHealth = null;
         savedAbsorption = null;
+        frozenTicks = 0;
+        Entity.Flags.FreezingEffectStrength = 0;
+        Entity.Flags.Dirty = true;
 
         sentAirSupply = -1;
         Extinguish();
@@ -196,10 +202,40 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         if (Entity.Dead || (Entity is Player currentPlayer ? currentPlayer.Dimension : Entity.SpawnedDimension) is not { } dimension)
             return;
 
+        EntityEffectTrait? activeEffects = Entity.GetTrait<EntityEffectTrait>();
+        bool freezing = activeEffects?.GetAmplifier(EffectPalette.Freezing) is not null;
+        if (freezing || frozenTicks > 0) {
+            bool protectedFromFreezing = Burning;
+            if (!protectedFromFreezing && Entity.GetTrait<EntityArmorTrait>() is { } armor) {
+                for (int slot = 0; slot < armor.Armor.ContainerSize; slot++) {
+                    if (armor.Armor.GetItem(slot)?.Type.Identifier.StartsWith("minecraft:leather_", StringComparison.Ordinal) != true)
+                        continue;
+
+                    protectedFromFreezing = true;
+                    break;
+                }
+            }
+
+            int previous = frozenTicks;
+            frozenTicks = freezing && !protectedFromFreezing
+                ? Math.Min(FullyFrozenTicks, frozenTicks + 1)
+                : Math.Max(0, frozenTicks - 2);
+            if (previous != frozenTicks) {
+                Entity.Flags.FreezingEffectStrength = (float)frozenTicks / FullyFrozenTicks;
+                Entity.Flags.Dirty = true;
+            }
+
+            if (frozenTicks == FullyFrozenTicks && Entity.SimulationAge % 40 == 0) {
+                bool vulnerable = Entity.Type?.Identifier is "minecraft:blaze" or "minecraft:magma_cube" or "minecraft:strider";
+                ApplyDamage(vulnerable ? 7.5f : 1.5f, EntityDamageCause.Freezing);
+                if (Entity.Dead) return;
+            }
+        }
+
         FluidContact contact = Entity.GetFluidContact();
         bool invulnerable = Entity is Player protectedPlayer && protectedPlayer.Abilities.Get(PlayerAbility.Invulnerable);
 
-        EntityEffectTrait? effects = invulnerable || !contact.HeadInWater ? null : Entity.GetTrait<EntityEffectTrait>();
+        EntityEffectTrait? effects = invulnerable || !contact.HeadInWater ? null : activeEffects;
         bool breathing = invulnerable || (contact.HeadInLava ? breathesLava : breathesAir);
         if (!invulnerable && contact.HeadInWater) {
             breathing = breathesWater ||

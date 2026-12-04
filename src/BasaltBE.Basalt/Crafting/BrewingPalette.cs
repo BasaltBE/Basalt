@@ -1,0 +1,83 @@
+using System.Text.Json;
+using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Types;
+using BasaltBE.Protocol.Packets;
+using BasaltBE.Protocol.Types;
+
+namespace BasaltBE.Basalt.Crafting;
+
+internal sealed class BrewingPalette {
+    private readonly Dictionary<(int Input, int Reagent, uint Metadata, uint ReagentMetadata), (ItemType Type, uint Metadata)> potions;
+    private readonly Dictionary<(int Input, int Reagent), ItemType> containers = [];
+    private readonly HashSet<int> reagents = [];
+
+    internal BrewingPalette(JsonElement root, CraftingDataPacket packet) {
+        JsonElement potionMixes = root.GetProperty("potionMixes");
+        potions = new(potionMixes.GetArrayLength() + 6);
+        List<PotionMixDataEntry> potionEntries = new(potionMixes.GetArrayLength() + 6);
+        foreach (JsonElement mix in potionMixes.EnumerateArray()) {
+            if (ItemPalette.Find(mix.GetProperty("inputId").GetString()!) is not { } input ||
+                ItemPalette.Find(mix.GetProperty("reagentId").GetString()!) is not { } reagent ||
+                ItemPalette.Find(mix.GetProperty("outputId").GetString()!) is not { } output)
+                continue;
+
+            AddPotion(input, mix.GetProperty("inputMeta").GetUInt32(), reagent,
+                mix.GetProperty("reagentMeta").GetUInt32(), output, mix.GetProperty("outputMeta").GetUInt32(), potionEntries);
+        }
+
+        foreach (string identifier in PotionPalette.BottleIdentifiers) {
+            if (ItemPalette.Find(identifier) is not { } bottle) continue;
+
+            if (ItemPalette.Find("minecraft:ice_ball") is { } iceBall)
+                AddPotion(bottle, 4, iceBall, 0, bottle, 47, potionEntries);
+            if (ItemPalette.Find("minecraft:redstone") is { } redstone)
+                AddPotion(bottle, 47, redstone, 0, bottle, 48, potionEntries);
+        }
+
+        JsonElement containerMixes = root.GetProperty("containerMixes");
+        List<ContainerMixDataEntry> containerEntries = new(containerMixes.GetArrayLength());
+        foreach (JsonElement mix in containerMixes.EnumerateArray()) {
+            if (ItemPalette.Find(mix.GetProperty("inputId").GetString()!) is not { } input ||
+                ItemPalette.Find(mix.GetProperty("reagentId").GetString()!) is not { } reagent ||
+                ItemPalette.Find(mix.GetProperty("outputId").GetString()!) is not { } output)
+                continue;
+
+            containers.Add((input.NetworkId, reagent.NetworkId), output);
+            reagents.Add(reagent.NetworkId);
+            containerEntries.Add(new() { FromItemId = input.NetworkId, ReagentItemId = reagent.NetworkId, ToItemId = output.NetworkId });
+        }
+
+        packet.PotionMixes = potionEntries.ToArray();
+        packet.ContainerMixes = containerEntries.ToArray();
+    }
+
+    internal bool IsIngredient(ItemStack item) => reagents.Contains(item.Type.NetworkId);
+
+    internal (ItemType Type, uint Metadata)? Find(ItemStack? bottle, ItemStack ingredient) {
+        if (bottle is null || !PotionPalette.Bottle(bottle.Type) || bottle.Metadata >= PotionPalette.Count) return null;
+
+        int input = bottle.Type.NetworkId;
+        int reagent = ingredient.Type.NetworkId;
+        if (potions.TryGetValue((input, reagent, bottle.Metadata, ingredient.Metadata), out var result)) return result;
+
+        return ingredient.Metadata == 0 && containers.TryGetValue((input, reagent), out ItemType? output)
+            ? (output, bottle.Metadata)
+            : null;
+    }
+
+    private void AddPotion(ItemType input, uint inputMetadata, ItemType reagent, uint reagentMetadata,
+        ItemType output, uint outputMetadata, List<PotionMixDataEntry> entries) {
+        if (!potions.TryAdd((input.NetworkId, reagent.NetworkId, inputMetadata, reagentMetadata), (output, outputMetadata)))
+            return;
+
+        reagents.Add(reagent.NetworkId);
+        entries.Add(new() {
+            FromPotionId = input.NetworkId,
+            FromItemAux = (int)inputMetadata,
+            ReagentItemId = reagent.NetworkId,
+            ReagentItemAux = (int)reagentMetadata,
+            ToPotionId = output.NetworkId,
+            ToItemAux = (int)outputMetadata
+        });
+    }
+}

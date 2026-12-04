@@ -151,6 +151,11 @@ public static class ItemPalette {
 
             string groupName = type.Catalog.GroupIdentifier?.Name ?? string.Empty;
             string groupIcon = type.Catalog.GroupIdentifier?.Icon ?? string.Empty;
+            bool potion = PotionPalette.Bottle(type);
+            bool arrow = type.Identifier == "minecraft:arrow";
+            if (potion && groupName.StartsWith("minecraft:", StringComparison.Ordinal))
+                groupName = groupName["minecraft:".Length..];
+
             (CreativeItemCategory Category, string Name) groupKey = (category, groupName);
             if (!groupIndices.TryGetValue(groupKey, out int groupIndex)) {
                 ItemType iconType = Find(groupIcon) ?? Find("minecraft:air")!;
@@ -170,19 +175,25 @@ public static class ItemPalette {
             }
 
             int blockRuntimeId = type.PlacementPermutation?.NetworkId ?? 0;
-            entries.Add(new CreativeItemEntryPayload {
-                CreativeNetId = entries.Count + 1,
-                ItemInstance = new NetworkItemInstanceDescriptor {
-                    Id = type.NetworkId,
-                    StackSize = 1,
-                    BlockRuntimeId = blockRuntimeId
-                },
-                GroupIndex = checked((uint)groupIndex)
-            });
-            ByCreativeNetId.Add(
-                checked((uint)entries.Count),
-                new ItemStack(type, checked((ushort)type.MaxAmount))
-            );
+            int variants = potion ? PotionPalette.Count : arrow ? PotionPalette.Count + 1 : 1;
+            for (uint metadata = 0; metadata < variants; metadata++) {
+                if (arrow && metadata is >= 1 and <= 5) continue;
+
+                entries.Add(new CreativeItemEntryPayload {
+                    CreativeNetId = entries.Count + 1,
+                    ItemInstance = new NetworkItemInstanceDescriptor {
+                        Id = type.NetworkId,
+                        StackSize = 1,
+                        AuxValue = metadata,
+                        BlockRuntimeId = blockRuntimeId
+                    },
+                    GroupIndex = checked((uint)groupIndex)
+                });
+                ByCreativeNetId.Add(
+                    checked((uint)entries.Count),
+                    new ItemStack(type, checked((ushort)type.MaxAmount), metadata)
+                );
+            }
         }
 
         ItemType enchantedBookType = Find("minecraft:enchanted_book")
@@ -357,7 +368,25 @@ public static class ItemPalette {
                   float.IsFinite(floatSaturation) && floatSaturation > 0
                     ? floatSaturation
                     : 0;
-        type.FoodCanAlwaysEat = (food.Get<IntTag>("can_always_eat")?.Value ?? 0) != 0;
+        if (food.Get<IntTag>("can_always_eat") is { } alwaysEat) {
+            food.Add("can_always_eat", new ByteTag { Value = alwaysEat.Value == 0 ? (byte)0 : (byte)1 });
+        }
+
+        type.FoodCanAlwaysEat = food.Get<ByteTag>("can_always_eat") is { Value: not 0 };
+        if (food.Get<ListTag>("effects") is { Value.Count: > 0 } effects) {
+            List<(int Id, int Duration, int Amplifier, float Chance)> foodEffects = new(effects.Value.Count);
+            foreach (Tag value in effects.Value) {
+                if (value is not CompoundTag entry || entry.Get<IntTag>("id") is not { Value: > 0 } id ||
+                    entry.Get<IntTag>("duration") is not { Value: > 0 and <= int.MaxValue / 20 } duration)
+                    continue;
+
+                int amplifier = entry.Get<IntTag>("amplifier")?.Value ?? 0;
+                float chance = entry.Get<FloatTag>("chance")?.Value ?? entry.Get<IntTag>("chance")?.Value ?? 1;
+                if (amplifier is >= 0 and <= 31 && chance > 0)
+                    foodEffects.Add((id.Value, duration.Value * 20, amplifier, chance));
+            }
+            type.FoodEffects = foodEffects.ToArray();
+        }
 
         if (type.PropertiesPayload.Values.GetValueOrDefault("item_properties") is not CompoundTag itemProperties) {
             itemProperties = new CompoundTag();

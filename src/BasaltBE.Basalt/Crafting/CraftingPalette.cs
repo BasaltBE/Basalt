@@ -11,14 +11,15 @@ namespace BasaltBE.Basalt.Crafting;
 internal static class CraftingPalette {
     private static readonly Dictionary<int, CraftingRecipe> recipes;
     internal static readonly CraftingDataPacket Packet;
+    internal static readonly BrewingPalette Brewing;
 
     static CraftingPalette() {
-        Packet = CreatePacket(out recipes);
+        Packet = CreatePacket(out recipes, out Brewing);
     }
 
     internal static CraftingRecipe? FindRecipe(int netId) => recipes.GetValueOrDefault(netId);
 
-    static CraftingDataPacket CreatePacket(out Dictionary<int, CraftingRecipe> recipeMap) {
+    static CraftingDataPacket CreatePacket(out Dictionary<int, CraftingRecipe> recipeMap, out BrewingPalette brewing) {
         Assembly assembly = Assembly.Load("BasaltBE.Data");
         using Stream stream = assembly.GetManifestResourceStream("BasaltBE.Data.Data.recipes.json")
             ?? throw new InvalidOperationException("Recipe data file 'recipes.json' is missing.");
@@ -44,7 +45,7 @@ internal static class CraftingPalette {
             if (result is null) continue;
 
             ushort resultCount = checked((ushort)Math.Clamp(ReadInt(output, "count", 1), 1, ushort.MaxValue));
-            uint resultMetadata = unchecked((uint)ReadInt(output, "auxValue", 0));
+            uint resultMetadata = unchecked((uint)ReadInt(output, "auxValue", ReadInt(output, "damage", 0)));
             NetworkItemInstanceDescriptor resultItem = new() {
                 Id = result.NetworkId,
                 StackSize = resultCount,
@@ -159,11 +160,40 @@ internal static class CraftingPalette {
             });
         }
 
-        return new CraftingDataPacket {
+        if (ItemPalette.Find("minecraft:arrow") is { } arrow &&
+            ItemPalette.Find("minecraft:lingering_potion") is { } lingering) {
+            RecipeIngredient plainArrow = new() { Descriptor = "name", DescriptorValue = arrow.Identifier, AuxValue = 0, StackSize = 1 };
+            for (int metadata = 47; metadata < PotionPalette.Count; metadata++) {
+                string identifier = $"weapon_arrow_recipe_{metadata}";
+                int recipeNetId = checked((int)netId);
+                uint resultMetadata = (uint)(metadata + 1);
+                RecipeIngredient potion = new() {
+                    Descriptor = "name", DescriptorValue = lingering.Identifier, AuxValue = metadata, StackSize = 1
+                };
+                RecipeIngredient[] ingredients = [
+                    plainArrow, plainArrow, plainArrow,
+                    plainArrow, potion, plainArrow,
+                    plainArrow, plainArrow, plainArrow
+                ];
+
+                recipeMap.Add(recipeNetId, new CraftingRecipe(identifier, recipeNetId, "crafting_table",
+                    3, 3, ingredients, arrow, 8, resultMetadata, true));
+                shaped.Add(new ShapedRecipePayload {
+                    RecipeId = identifier, Width = 3, Height = 3, Ingredients = ingredients,
+                    Results = [new NetworkItemInstanceDescriptor { Id = arrow.NetworkId, StackSize = 8, AuxValue = resultMetadata }],
+                    Uuid = CreateUuid(Guid.NewGuid()), Tag = "crafting_table", Priority = 50, AssumeSymmetry = true,
+                    UnlockingRequirement = new RecipeUnlockingRequirement { UnlockingContext = 1 }, NetId = netId++
+                });
+            }
+        }
+
+        CraftingDataPacket packet = new() {
             ShapedRecipes = shaped.ToArray(),
             ShapelessRecipes = shapeless.ToArray(),
             ClearRecipes = true
         };
+        brewing = new BrewingPalette(document.RootElement, packet);
+        return packet;
     }
 
     static RecipeIngredient? CreateIngredient(JsonElement value) {
