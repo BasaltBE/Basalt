@@ -190,14 +190,19 @@ internal sealed class InventoryTransactionHandler {
 
                     bool offhandChargeInAir = offhand && use.Face == byte.MaxValue &&
                         use.ActionType is ItemUseInventoryTransactionActionType.Destroy or ItemUseInventoryTransactionActionType.Place &&
-                        item is not null && (item.Type.Identifier == "minecraft:bow" || item.Type.FoodNutrition > 0);
+                        item is not null && (item.Type.Identifier is "minecraft:bow" or "minecraft:trident" || item.Type.FoodNutrition > 0);
                     bool consumeInAir = use.Face == byte.MaxValue &&
                         use.ActionType is ItemUseInventoryTransactionActionType.Destroy or ItemUseInventoryTransactionActionType.Place &&
                         item is not null && (PotionPalette.Drink(item) ||
-                            item.Type.FoodNutrition > 0 && item.Type.FoodCanAlwaysEat);
+                            item.Type.Identifier == "minecraft:trident" || item.Type.FoodNutrition > 0 && item.Type.FoodCanAlwaysEat);
                     if (use.ActionType == ItemUseInventoryTransactionActionType.Use || offhandChargeInAir || consumeInAir) {
                         if (item?.Type.Identifier == "minecraft:bow") {
                             inventory.StartBow(player, item, hand);
+                            break;
+                        }
+
+                        if (item?.Type.Identifier == "minecraft:trident") {
+                            inventory.StartTrident(player, item, hand);
                             break;
                         }
 
@@ -457,6 +462,12 @@ internal sealed class InventoryTransactionHandler {
 
         Container usedInventory = release.Hand == HandSlot.Offhand ? inventory.Offhand : inventory.Inventory;
         int usedSlot = release.Hand == HandSlot.Offhand ? 0 : release.Slot;
+        if (usedInventory.GetItem(usedSlot) is { Type.Identifier: "minecraft:trident" } trident) {
+            if (inventory.MatchesItem(usedInventory, usedSlot, release.Item, out _))
+                inventory.ReleaseTrident(player, release.Hand, trident);
+            return;
+        }
+
         if (usedInventory.GetItem(usedSlot) is { Type.Identifier: "minecraft:crossbow" } crossbow) {
             inventory.ReleaseCrossbow(crossbow, player.SimulationAge, release.ActionType == ItemReleaseInventoryTransactionActionType.Use);
 
@@ -1003,6 +1014,10 @@ internal sealed class InventoryTransactionHandler {
             }
             if (item is not null && PotionPalette.Drink(item)) {
                 player.GetTrait<PlayerHungerTrait>()?.StartEating(usedSlot, item, use.Hand);
+                return true;
+            }
+            if (item?.Type.Identifier == "minecraft:trident") {
+                inventory.StartTrident(player, item, use.Hand);
                 return true;
             }
             return item is not null && ThrowProjectile(player, usedInventory, item, usedSlot);

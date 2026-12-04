@@ -16,9 +16,10 @@ namespace BasaltBE.Basalt.Entities.Traits;
 
 [EntityTraitAppliesTo(Identifiers = [
     "minecraft:arrow", "minecraft:egg", "minecraft:ender_pearl", "minecraft:eye_of_ender_signal",
-    "minecraft:snowball", "minecraft:wind_charge_projectile", "minecraft:splash_potion", "minecraft:lingering_potion"
+    "minecraft:snowball", "minecraft:wind_charge_projectile", "minecraft:splash_potion", "minecraft:lingering_potion",
+    "minecraft:thrown_trident"
 ])]
-public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
+public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     private const float ArrowGravity = 0.05f;
     private const float ThrowableGravity = 0.03f;
     private const float PotionGravity = 0.05f;
@@ -82,6 +83,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         inGround = tag.Get<ByteTag>("inGround") is { Value: not 0 };
         critical = tag.Get<ByteTag>("IsCritical") is { Value: not 0 };
         Pickup = tag.Get<ByteTag>("pickup") is not { Value: 0 };
+        if (Entity.Type?.Identifier == "minecraft:thrown_trident") ReadTrident(tag);
         if (potionMetadata is not null && tag.Get<ShortTag>("Potion") is { Value: >= 0 } potion)
             SetPotion((uint)potion.Value);
         if (Entity.Type?.Identifier == "minecraft:arrow" && tag.Get<ShortTag>("ArrowMetadata") is { Value: > 0 } arrow)
@@ -111,6 +113,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         tag.Add("damage", new FloatTag { Value = damage });
         if (potionMetadata is uint potion) tag.Add("Potion", new ShortTag { Value = (short)potion });
         if (arrowMetadata != 0) tag.Add("ArrowMetadata", new ShortTag { Value = (short)arrowMetadata });
+        if (trident is not null) WriteTrident(tag);
 
         if (knockback > 0) tag.Add("Punch", new ByteTag { Value = (byte)Math.Min(knockback, byte.MaxValue) });
         if (ignitionTicks > 0) tag.Add("Fire", new ShortTag { Value = (short)Math.Min(ignitionTicks, short.MaxValue) });
@@ -165,15 +168,35 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         }
 
         if (ownerGraceTicks > 0) ownerGraceTicks--;
+        if (owner is null && tridentOwnerXuid is { } xuid && dimension.World?.GetPlayerByXuid(xuid) is { } restoredOwner &&
+            restoredOwner.SpawnedDimension == dimension) {
+            owner = restoredOwner;
+        }
+
+        if (trident is not null && loyalty > 0 && (tridentHit || inGround || Entity.Position.Y < dimension.MinimumY - 8) &&
+            owner is Player { Dead: false, Disposed: false, Spawned: true } returnOwner &&
+            returnOwner.SpawnedDimension == dimension && returnOwner.GameType != BasaltBE.Protocol.Enums.GameType.Spectator) {
+            ReturnTrident(dimension, returnOwner);
+            return;
+        }
+
+        if (returningTrident) {
+            returningTrident = false;
+            Entity.Flags.OwnerUniqueId = -1;
+            Entity.SetFlag(ActorFlag.ReturnTrident, false);
+            Entity.SetFlag(ActorFlag.HasGravity, !inGround);
+            Entity.SetFlag(ActorFlag.HasCollision, true);
+        }
+
         if (inGround) {
-            if (Entity.Type?.Identifier == "minecraft:arrow") {
+            if (Entity.Type?.Identifier is "minecraft:arrow" or "minecraft:thrown_trident") {
                 PickUp(dimension);
                 if (life >= ArrowGroundLifetimeTicks) Remove();
             }
             return;
         }
 
-        bool arrow = Entity.Type?.Identifier == "minecraft:arrow";
+        bool arrow = Entity.Type?.Identifier == "minecraft:arrow" || trident is not null;
         bool eye = Entity.Type?.Identifier == "minecraft:eye_of_ender_signal";
         if (eye && (life > 80 || Entity.Position.Y >= eyeLaunchY + EyeFlightHeight)) {
             if (Random.Shared.Next(5) != 0 && ItemPalette.Find("minecraft:ender_eye") is { } eyeItem) {
@@ -190,7 +213,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
 
         bool water = Entity.GetFluidContact().WaterDepth > 0;
         Vector3 velocity = new(movement.Motion.X, movement.Motion.Y, movement.Motion.Z);
-        if (water) {
+        if (water && trident is null) {
             float inertia = arrow ? 1 - ArrowWaterDrag : 1 - ThrowableWaterDrag;
             velocity.X *= inertia;
             velocity.Y *= inertia;
@@ -207,8 +230,8 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
 
         Vector3 start = new(Entity.Position.X, Entity.Position.Y + Entity.CollisionHeight * 0.5f, Entity.Position.Z);
         Vector3 end = start + velocity;
-        float? blockTime = FindBlockHit(dimension, start, end);
-        while (FindEntityHit(dimension, start, end, blockTime, out float entityTime) is { } target) {
+        float? blockTime = FindBlockHit(dimension, start, end, out var hitBlock);
+        while (!tridentHit && FindEntityHit(dimension, start, end, blockTime, out float entityTime) is { } target) {
             Entity.Position.X = start.X + velocity.X * entityTime;
             Entity.Position.Y = start.Y + velocity.Y * entityTime - Entity.CollisionHeight * 0.5f;
             Entity.Position.Z = start.Z + velocity.Z * entityTime;
@@ -221,7 +244,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
             Entity.Position.Y = start.Y + velocity.Y * hitTime - Entity.CollisionHeight * 0.5f;
             Entity.Position.Z = start.Z + velocity.Z * hitTime;
             Entity.OnMove();
-            HitBlock(dimension);
+            HitBlock(dimension, hitBlock);
             return;
         }
 
@@ -240,7 +263,8 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         movement.Motion.Z = velocity.Z;
     }
 
-    private float? FindBlockHit(Dimension dimension, Vector3 start, Vector3 end) {
+    private float? FindBlockHit(Dimension dimension, Vector3 start, Vector3 end, out (int X, int Y, int Z) hitBlock) {
+        hitBlock = default;
         float? nearest = null;
         float radius = Entity.CollisionWidth * 0.5f;
         float halfHeight = Entity.CollisionHeight * 0.5f;
@@ -301,6 +325,7 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
                                 continue;
 
                             nearest = time;
+                            hitBlock = (blockX, blockY, blockZ);
                         }
                     }
                 }
@@ -369,7 +394,9 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
     }
 
     private bool HitEntity(Dimension dimension, Entity target, Vector3 velocity) {
-        if (potionMetadata is uint potion) {
+        if (trident is not null) {
+            HitWithTrident(dimension, target, velocity);
+        } else if (potionMetadata is uint potion) {
             SplashPotion(dimension, potion, target);
         } else if (Entity.Type?.Identifier == "minecraft:ender_pearl") {
             TeleportOwner(dimension);
@@ -402,8 +429,12 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         return false;
     }
 
-    private void HitBlock(Dimension dimension) {
-        if (potionMetadata is uint potion) SplashPotion(dimension, potion, null);
+    private void HitBlock(Dimension dimension, (int X, int Y, int Z) hit) {
+        if (trident is not null) {
+            Stick();
+            ProjectileSound(dimension, "item.trident.hit_ground");
+            ChannelLightningRod(dimension, hit);
+        } else if (potionMetadata is uint potion) SplashPotion(dimension, potion, null);
         else if (Entity.Type?.Identifier == "minecraft:ender_pearl") TeleportOwner(dimension);
         else if (Entity.Type?.Identifier == "minecraft:wind_charge_projectile") WindBurst(dimension);
         else if (Entity.Type?.Identifier == "minecraft:arrow") Stick();
@@ -511,18 +542,19 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
 
         foreach (Player player in dimension.GetPlayers()) {
             if (player.SpawnedDimension != dimension || !player.Spawned || player.Disposed || player.Dead) continue;
+            if (trident is not null && owner is not null && !ReferenceEquals(player, owner)) continue;
 
             float dx = player.Position.X - Entity.Position.X;
             float dy = player.Position.Y - Entity.Position.Y;
             float dz = player.Position.Z - Entity.Position.Z;
-            if (MathF.Abs(dy) > 2f || dx * dx + dz * dz > 6.25f) continue;
+            if (MathF.Abs(dy) > 2f || dx * dx + dz * dz > (trident is null ? 6.25f : 1)) continue;
 
             using Lock.Scope sync = player.Sync.EnterScope();
             if (player.SpawnedDimension != dimension || !player.Spawned || player.Disposed || player.Dead ||
                 player.GetTrait<PlayerInventoryTrait>() is not { } inventory)
                 continue;
 
-            if (inventory.Inventory.AddItem(new ItemStack(arrow, metadata: arrowMetadata)) is not null) continue;
+            if (inventory.Inventory.AddItem(trident ?? new ItemStack(arrow, metadata: arrowMetadata)) is not null) continue;
             dimension.Broadcast(new TakeItemActorPacket {
                 ItemRuntimeId = Entity.RuntimeId,
                 ActorRuntimeId = player.RuntimeId
@@ -664,7 +696,8 @@ public sealed class ProjectileTrait(Entity entity) : EntityTrait(entity) {
         float z = velocity.Z / scale;
         float horizontal = MathF.Sqrt(x * x + z * z);
 
-        float rotationScale = Entity.Type?.Identifier == "minecraft:arrow" ? 180 / MathF.PI : -180 / MathF.PI;
+        bool arrowRotation = Entity.Type?.Identifier is "minecraft:arrow" or "minecraft:thrown_trident";
+        float rotationScale = arrowRotation ? 180 / MathF.PI : -180 / MathF.PI;
         Entity.Rotation.X = MathF.Atan2(y, horizontal) * rotationScale;
         Entity.Rotation.Y = MathF.Atan2(x, z) * rotationScale;
         Entity.HeadRotation = Entity.Rotation.Y;

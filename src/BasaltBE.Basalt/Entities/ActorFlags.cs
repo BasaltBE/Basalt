@@ -29,6 +29,7 @@ public sealed class ActorFlags {
     short maximumAirSupply;
     float? scale;
     internal short? PotionAuxValue;
+    internal long? OwnerUniqueId;
     internal int PotionColor;
     internal float? AreaEffectCloudRadius;
     internal int AreaEffectCloudDuration;
@@ -101,7 +102,8 @@ public sealed class ActorFlags {
     internal ActorDataItem[] CreateSnapshot() {
         int baseLength = (airSupply.HasValue ? 5 : 3) + (CollisionWidth.HasValue ? 2 : 0);
         int extraLength = (nameTag is null ? 0 : 1) + (PotionAuxValue.HasValue ? 1 : 0) +
-            (AreaEffectCloudRadius.HasValue ? 5 : 0) + (FreezingEffectStrength.HasValue ? 1 : 0);
+            (AreaEffectCloudRadius.HasValue ? 5 : 0) + (FreezingEffectStrength.HasValue ? 1 : 0) +
+            (OwnerUniqueId.HasValue ? 1 : 0);
         ActorDataItem[] data = new ActorDataItem[baseLength + (scale.HasValue ? 1 : 0) + extraLength];
         data[0] = new() { Id = (uint)ActorDataId.Reserved0, Type = DataItemType.Int64, Value = unchecked((long)(ulong)value) };
         data[1] = new() { Id = (uint)ActorDataId.AlwaysShowNameTag, Type = DataItemType.Byte, Value = (sbyte)(Get(ActorFlag.AlwaysShowName) ? 1 : 0) };
@@ -121,6 +123,8 @@ public sealed class ActorFlags {
             data[baseLength++] = new() { Id = (uint)ActorDataId.NameTag, Type = DataItemType.String, Value = name };
         if (PotionAuxValue is short potion)
             data[baseLength++] = new() { Id = (uint)ActorDataId.PotionAuxValue, Type = DataItemType.Short, Value = potion };
+        if (OwnerUniqueId is long owner)
+            data[baseLength++] = new() { Id = (uint)ActorDataId.Owner, Type = DataItemType.Int64, Value = owner };
 
         if (AreaEffectCloudRadius is float radius) {
             data[baseLength++] = new() { Id = (uint)ActorDataId.PotionColor, Type = DataItemType.Int, Value = PotionColor };

@@ -299,7 +299,8 @@ internal sealed partial class RedstoneController {
 
         if (IsTorch(previous.Identifier) || IsTorch(current.Identifier)) return previous.Identifier != current.Identifier;
 
-        if (previous.Identifier == "minecraft:observer" || current.Identifier == "minecraft:observer")
+        if (previous.Identifier is "minecraft:observer" or "minecraft:lightning_rod" ||
+            current.Identifier is "minecraft:observer" or "minecraft:lightning_rod")
             return previous.Identifier != current.Identifier ||
                 previous.State.Values.GetValueOrDefault("powered_bit") != current.State.Values.GetValueOrDefault("powered_bit");
 
@@ -877,6 +878,8 @@ internal sealed partial class RedstoneController {
         source ??= dimension.GetLoadedPermutation(x, y, z);
         if (source is null) return null;
         if (source.Identifier == "minecraft:lever") return source.State.Values.GetValueOrDefault("open_bit") is true ? 15 : 0;
+        if (source.Identifier == "minecraft:lightning_rod")
+            return source.State.Values.GetValueOrDefault("powered_bit") is true ? 15 : 0;
         if (source.State.Values.GetValueOrDefault("button_pressed_bit") is true) return 15;
         if (IsWire(source)) return source.State.Values.GetValueOrDefault("redstone_signal") is int wirePower ? wirePower : 0;
         if (source.Identifier is "minecraft:daylight_detector" or "minecraft:daylight_detector_inverted")

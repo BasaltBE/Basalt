@@ -391,6 +391,7 @@ public sealed class Player : Entity, IDisposable {
         SendPacket(Attributes.CreateUpdate(RuntimeId, all: true, tick: inputTick)!);
         SendPacket(Flags.CreateUpdate(RuntimeId, inputTick));
         SendPacket(Abilities.CreateUpdate(UniqueId, Permissions));
+        Dimension.SendWeather(this);
     }
 
     public void Dispose() {

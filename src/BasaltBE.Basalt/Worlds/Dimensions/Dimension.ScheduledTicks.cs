@@ -322,7 +322,7 @@ public sealed partial class Dimension {
         QueueScheduledChunk(key, state);
     }
 
-    void CancelScheduledBlockUpdate(int x, int y, int z) {
+    internal void CancelScheduledBlockUpdate(int x, int y, int z) {
         using ProfilerZone profile = Profiler.Zone("Dimension.CancelScheduledBlockUpdate");
         long key = GetKey(x >> 4, z >> 4);
         if (!scheduledChunks.TryGetValue(key, out ScheduledChunk? state)) return;

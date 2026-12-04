@@ -124,6 +124,11 @@ internal sealed class PlayerAuthInputHandler {
             bowInventory.StartBow(player, bow);
 
         if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
+            playerInventory is { } tridentInventory &&
+            tridentInventory.GetHeldItem(HandSlot.Mainhand) is { Type.Identifier: "minecraft:trident" } trident)
+            tridentInventory.StartTrident(player, trident);
+
+        if (inputs[(int)PlayerAuthInputData.StartUsingItem] &&
             playerInventory is { } crossbowInventory &&
             crossbowInventory.Inventory.GetItem(crossbowInventory.SelectedSlot) is { Type.Identifier: "minecraft:crossbow" } crossbow)
             crossbowInventory.StartCrossbow(player, crossbow);
@@ -310,8 +315,10 @@ internal sealed class PlayerAuthInputHandler {
         switch (action.PlayerActionType) {
             case PlayerActionType.StartUsingItem:
                 if (player.GetTrait<PlayerInventoryTrait>() is { } inventory &&
-                    inventory.Inventory.GetItem(inventory.SelectedSlot) is { Type.Identifier: "minecraft:crossbow" } crossbow)
-                    inventory.StartCrossbow(player, crossbow);
+                    inventory.GetHeldItem(HandSlot.Mainhand) is { } chargingItem) {
+                    if (chargingItem.Type.Identifier == "minecraft:crossbow") inventory.StartCrossbow(player, chargingItem);
+                    else if (chargingItem.Type.Identifier == "minecraft:trident") inventory.StartTrident(player, chargingItem);
+                }
                 break;
             case PlayerActionType.StartDestroyBlock:
             case PlayerActionType.CrackBlock:

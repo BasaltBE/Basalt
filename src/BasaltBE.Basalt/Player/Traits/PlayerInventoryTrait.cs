@@ -112,6 +112,9 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
         }
         if (ChargingBow is { } bow && (player.Dead || !ReferenceEquals(GetHeldItem(ChargingBowHand), bow)))
             StopBow();
+        if (chargingTrident is { } trident && (player.Dead || !ReferenceEquals(GetHeldItem(chargingTridentHand), trident)))
+            StopTrident();
+        if (riptideTrident is not null) UpdateRiptide(player);
 
         if (chargingCrossbow is { } crossbow) {
             if (player.Dead || !ReferenceEquals(GetHeldItem(chargingCrossbowHand), crossbow))
@@ -152,6 +155,7 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
 
         StopBow();
         StopCrossbow();
+        StopTrident();
         Inventory.SetItem(slot, nextHeld);
         Offhand.SetItem(0, nextOffhand);
         player.Dimension.Broadcast(new MobEquipmentPacket {
@@ -224,6 +228,8 @@ public sealed partial class PlayerInventoryTrait : EntityTrait {
 
         StopBow();
         StopCrossbow();
+        StopTrident();
+        StopRiptide();
         FishingHook?.Entity.Despawn();
         FishingHook = null;
         NextFishingUseTick = 0;

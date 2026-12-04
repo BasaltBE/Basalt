@@ -92,6 +92,8 @@ internal sealed class ResourcePackClientResponseHandler {
                     Settings = new LevelSettings {
                         Experiments = PreviewExperiments,
                         Rules = player.Dimension.World?.GameRules.CreatePacketData() ?? new GameRulesChangedPacketData(),
+                        RainLevel = player.Dimension.Raining ? 1 : 0,
+                        LightningLevel = player.Dimension.Thundering ? 1 : 0,
                         SpawnSettings = new SpawnSettings {
                             SpawnBiomeType = SpawnBiomeType.Default,
                             Dimension = player.Dimension.RuntimeId

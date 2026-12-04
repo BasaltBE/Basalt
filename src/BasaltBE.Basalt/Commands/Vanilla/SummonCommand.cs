@@ -66,6 +66,8 @@ public sealed class SummonCommand : Command {
             rider.SetFlag(ActorFlag.Baby, true);
             rider.Spawn(dimension);
             chicken.GetTrait<RideableTrait>()!.AttachRider(rider);
+        } else if (type.Identifier == "minecraft:lightning_bolt") {
+            LightningStrikeTrait.Strike(dimension, new Vec3 { X = x, Y = y, Z = z });
         } else {
             Entity entity = new(type);
             entity.Position.X = x;

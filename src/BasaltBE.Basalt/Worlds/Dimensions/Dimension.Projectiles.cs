@@ -38,7 +38,7 @@ public sealed partial class Dimension {
         if (launch.Piercing < 0 || launch.Piercing > byte.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "Piercing must be between 0 and 255.");
 
-        Entity projectile = new(identifier);
+        Entity projectile = new(identifier) { Persistent = launch.Trident is null || launch.Pickup };
         if (projectile.GetTrait<ProjectileTrait>() is not { } trait)
             throw new ArgumentException($"Entity type '{identifier}' is not a projectile.", nameof(identifier));
 
@@ -50,6 +50,7 @@ public sealed partial class Dimension {
         trait.Piercing = launch.Piercing;
         if (launch.PotionMetadata is uint metadata) trait.SetPotion(metadata);
         if (launch.ArrowMetadata != 0) trait.SetArrowMetadata(launch.ArrowMetadata);
+        if (launch.Trident is { } trident) trait.SetTrident(trident, owner);
         projectile.Spawn(this);
         return projectile;
     }

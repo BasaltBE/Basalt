@@ -1,3 +1,5 @@
+using BasaltBE.Basalt.Items;
+
 namespace BasaltBE.Basalt.Entities.Types;
 
 public sealed class ProjectileLaunchOptions {
@@ -9,4 +11,5 @@ public sealed class ProjectileLaunchOptions {
     public bool Pickup = true;
     internal uint? PotionMetadata;
     internal uint ArrowMetadata;
+    internal ItemStack? Trident;
 }

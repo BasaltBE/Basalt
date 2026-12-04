@@ -111,6 +111,7 @@ internal static class Program {
             BlockPalette.RegisterTrait<RedstoneTorchTrait>();
             BlockPalette.RegisterTrait<RedstoneDeviceTrait>();
             BlockPalette.RegisterTrait<ObserverTrait>();
+            BlockPalette.RegisterTrait<LightningRodTrait>();
             BlockPalette.RegisterTrait<PistonTrait>();
             BlockPalette.RegisterTrait<HopperTrait>();
             BlockPalette.RegisterTrait<DispenserTrait>();
@@ -182,6 +183,7 @@ internal static class Program {
             server.Commands.Register(new SummonCommand());
             server.Commands.Register(new GameModeCommand());
             server.Commands.Register(new GameRuleCommand());
+            server.Commands.Register(new WeatherCommand());
             server.Commands.Register(new WorldsCommand());
             server.Commands.Register(new TeleportCommand());
             server.Commands.Register(new SetWorldSpawnCommand());

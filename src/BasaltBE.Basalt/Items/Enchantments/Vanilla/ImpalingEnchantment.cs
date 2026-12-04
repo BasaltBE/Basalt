@@ -11,7 +11,7 @@ internal sealed class ImpalingEnchantment() : Enchantment(
         if (!enchantment.AppliesTo(context.Item.Type)) return;
 
         int level = context.Item.GetEnchantmentLevel(enchantment);
-        if (level > 0 && context.Target.GetFluidContact().WaterDepth > 0)
+        if (level > 0 && context.Target.SpawnedDimension?.Wet(context.Target) == true)
             context.TargetDamageBonus += level * 2.5f;
     }
 }

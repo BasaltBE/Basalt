@@ -18,7 +18,8 @@ public enum EntityDamageCause {
     Poison,
     Wither,
     Magic,
-    Freezing
+    Freezing,
+    Lightning
 }
 
 internal static class EntityDamageCauseExtensions {
@@ -41,6 +42,7 @@ internal static class EntityDamageCauseExtensions {
         EntityDamageCause.Wither => ("wither", false),
         EntityDamageCause.Magic => ("magic", false),
         EntityDamageCause.Freezing => ("freeze", false),
+        EntityDamageCause.Lightning => ("lightningBolt", false),
         _ => ("generic", false)
     };
 }
