@@ -4,6 +4,7 @@ public enum LevelEvent {
     ParticlesDestroyBlock = 2001,
     ParticlesPotionSplash = 2002,
     ParticlesCropGrowth = 2005,
+    ParticlesDestroyBlockNoSound = 2021,
     ParticlesHugeExplosion = 2025,
     ParticleBubble = 0x4000 | 1,
     ParticleWaterWake = 0x4000 | 27,

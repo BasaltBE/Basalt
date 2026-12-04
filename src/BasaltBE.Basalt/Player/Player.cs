@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
 using System.Text;
+using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Network;
+using BasaltBE.Basalt.Network.Handlers;
 using BasaltBE.Basalt.UI.Forms;
 using BasaltBE.Basalt.UI.Scoreboards;
 using BasaltBE.Basalt.Warmup;
@@ -60,8 +62,11 @@ public sealed class Player : Entity, IDisposable {
     public bool Spawned;
     public GameType GameType = GameType.Survival;
     internal BlockPos? BreakingBlock;
-    internal ulong BlockBreakStartTick;
+    internal BlockPermutation? BlockBreakPermutation;
+    internal ulong BlockBreakTick;
     internal uint BlockBreakDurationTicks;
+    internal double BlockBreakProgress;
+    internal bool BlockBreakCracking;
     internal Container? OpenedContainer;
     internal ulong VirtualContainerSessionId;
     internal ulong ClosingVirtualContainerSessionId;
@@ -124,9 +129,11 @@ public sealed class Player : Entity, IDisposable {
     public override void Tick() {
         if (Movement is { } movement) movement.PlayerCombatMotion = default;
         base.Tick();
-        if (!Spawned || Disposed || scoreboards is null) return;
+        if (!Spawned || Disposed) return;
 
-        foreach (Scoreboard? board in scoreboards) board?.Update();
+        if (BreakingBlock is not null) PlayerAuthInputHandler.AdvanceBlockBreak(this);
+        if (scoreboards is not null)
+            foreach (Scoreboard? board in scoreboards) board?.Update();
     }
 
     internal void HandleFormResponse(ModalFormResponsePacket packet) => forms.Handle(packet);
@@ -324,6 +331,7 @@ public sealed class Player : Entity, IDisposable {
             throw new InvalidOperationException("The target world already contains this player's identity.");
 
         OpenedContainer?.Close(this);
+        PlayerAuthInputHandler.StopBlockBreak(this);
         ChunkRendering?.UnloadChunks();
         OnDespawn();
         sourceWorld.RemovePlayer(this);

@@ -99,7 +99,12 @@ internal sealed class PlayerAuthInputHandler {
         }
 
         PlayerInventoryTrait? playerInventory = player.GetTrait<PlayerInventoryTrait>();
-        if (inputs[(int)PlayerAuthInputData.PerformItemInteraction] && packet.ItemUseTransaction is { } interaction) {
+        if (packet.ItemUseTransaction is { } interaction &&
+            (inputs[(int)PlayerAuthInputData.PerformItemInteraction] ||
+             interaction.ItemUseTransaction is {
+                 ActionType: ItemUseInventoryTransactionActionType.Place,
+                 TriggerType: ItemUseInventoryTransactionTriggerType.SimulationTick
+             })) {
             playerInventory?.QueueTransaction(
                 interaction.ItemUseTransaction,
                 interaction.LegacyRequestId,
@@ -277,8 +282,9 @@ internal sealed class PlayerAuthInputHandler {
 
         bool blockDestroyed = false;
         if (packet.PlayerBlockActions is { Length: > 0 } blockActions) {
+            if (player.BreakingBlock is not null) AdvanceBlockBreak(player);
             foreach (PlayerBlockActionData action in blockActions)
-                HandleBlockAction(player, action, packet.ClientTick.Tick, ref blockDestroyed);
+                HandleBlockAction(player, action, ref blockDestroyed);
         }
 
         if (inputs[(int)PlayerAuthInputData.PerformItemStackRequest] && packet.ItemStackRequest is { } request) {
@@ -300,7 +306,7 @@ internal sealed class PlayerAuthInputHandler {
         }
     }
 
-    private static void HandleBlockAction(Player player, PlayerBlockActionData action, ulong tick, ref bool blockDestroyed) {
+    private static void HandleBlockAction(Player player, PlayerBlockActionData action, ref bool blockDestroyed) {
         switch (action.PlayerActionType) {
             case PlayerActionType.StartUsingItem:
                 if (player.GetTrait<PlayerInventoryTrait>() is { } inventory &&
@@ -309,12 +315,12 @@ internal sealed class PlayerAuthInputHandler {
                 break;
             case PlayerActionType.StartDestroyBlock:
             case PlayerActionType.CrackBlock:
-                StartBlockBreak(player, action.Position, tick);
+                StartBlockBreak(player, action.Position);
                 break;
             case PlayerActionType.ContinueDestroyBlock:
                 if (player.BreakingBlock is null || !SameBlock(player.BreakingBlock, action.Position))
-                    StartBlockBreak(player, action.Position, tick);
-                else if (player.BlockBreakDurationTicks > 1) {
+                    StartBlockBreak(player, action.Position);
+                else if (player.BlockBreakCracking) {
                     LevelEventPacket crack = blockBreakEvent ?? new();
                     blockBreakEvent = null;
                     try {
@@ -334,7 +340,7 @@ internal sealed class PlayerAuthInputHandler {
                 StopBlockBreak(player);
                 break;
             case PlayerActionType.PredictDestroyBlock:
-                PredictBlockBreak(player, action.Position, tick, ref blockDestroyed);
+                PredictBlockBreak(player, action.Position, ref blockDestroyed);
                 break;
             case PlayerActionType.CreativeDestroyBlock:
                 if (player.Abilities.Get(PlayerAbility.InstantBuild)) {
@@ -345,7 +351,7 @@ internal sealed class PlayerAuthInputHandler {
         }
     }
 
-    private static void StartBlockBreak(Player player, BlockPos position, ulong tick) {
+    private static void StartBlockBreak(Player player, BlockPos position) {
         bool canMine = player.Abilities.Get(PlayerAbility.Mine);
         bool validTarget = ValidBlockTarget(player, position);
         if (!canMine || !validTarget) {
@@ -357,8 +363,55 @@ internal sealed class PlayerAuthInputHandler {
         StopBlockBreak(player);
 
         BlockPermutation block = player.Dimension.GetPermutation(position.X, position.Y, position.Z);
+        uint duration = GetBlockBreakDuration(player, block);
+        if (duration == 0) return;
+
+        player.BreakingBlock = new BlockPos { X = position.X, Y = position.Y, Z = position.Z };
+        player.BlockBreakPermutation = block;
+        player.BlockBreakTick = player.SimulationAge;
+        player.BlockBreakDurationTicks = duration;
+        player.BlockBreakCracking = duration > 1;
+        if (!player.BlockBreakCracking) return;
+
+        LevelEventPacket crack = blockBreakEvent ?? new();
+        blockBreakEvent = null;
+        try {
+            crack.Position.X = position.X + 0.5f;
+            crack.Position.Y = position.Y + 0.5f;
+            crack.Position.Z = position.Z + 0.5f;
+            crack.EventId = (int)LevelEvent.StartBlockCracking;
+            crack.Data = unchecked((int)player.RuntimeId);
+            player.Dimension.Broadcast(crack, crack.Position);
+
+            crack.EventId = (int)LevelEvent.UpdateBlockCracking;
+            crack.Data = (int)Math.Max(1U, ushort.MaxValue / duration);
+            player.Dimension.Broadcast(crack, crack.Position);
+        } finally {
+            blockBreakEvent ??= crack;
+        }
+    }
+
+    internal static void AdvanceBlockBreak(Player player) {
+        if (player.BreakingBlock is not { } target) return;
+
+        if (player.Dead || !player.Abilities.Get(PlayerAbility.Mine) || !ValidBlockTarget(player, target) ||
+            player.BlockBreakPermutation is not { } permutation ||
+            player.Dimension.GetPermutation(target.X, target.Y, target.Z) != permutation) {
+            StopBlockBreak(player);
+            return;
+        }
+
+        ulong age = player.SimulationAge;
+        ulong elapsed = age - player.BlockBreakTick;
+        uint duration = player.BlockBreakDurationTicks;
+        player.BlockBreakProgress = Math.Min(1, player.BlockBreakProgress + (double)elapsed / duration);
+        player.BlockBreakTick = age;
+        player.BlockBreakDurationTicks = GetBlockBreakDuration(player, permutation);
+    }
+
+    private static uint GetBlockBreakDuration(Player player, BlockPermutation block) {
         BlockType? type = BlockPalette.FindType(block.Identifier);
-        if (type is null || type.Hardness < 0) return;
+        if (type is null || type.Hardness < 0) return 0;
 
         ItemStack? tool = player.GetTrait<PlayerInventoryTrait>() is { } inventory
             ? inventory.Inventory.GetItem(inventory.SelectedSlot)
@@ -392,33 +445,10 @@ internal sealed class PlayerAuthInputHandler {
             (!movement.VerticalCollision || movement.Motion.Y > 0))
             mining.Speed *= 0.2f;
 
-        uint duration = BreakDurationTicks(type.Hardness, mining.Speed, canHarvest);
-        if (duration == 0) return;
-
-        player.BreakingBlock = new BlockPos { X = position.X, Y = position.Y, Z = position.Z };
-        player.BlockBreakStartTick = tick;
-        player.BlockBreakDurationTicks = duration;
-        if (duration <= 1) return;
-
-        LevelEventPacket crack = blockBreakEvent ?? new();
-        blockBreakEvent = null;
-        try {
-            crack.Position.X = position.X + 0.5f;
-            crack.Position.Y = position.Y + 0.5f;
-            crack.Position.Z = position.Z + 0.5f;
-            crack.EventId = (int)LevelEvent.StartBlockCracking;
-            crack.Data = unchecked((int)player.RuntimeId);
-            player.Dimension.Broadcast(crack, crack.Position);
-
-            crack.EventId = (int)LevelEvent.UpdateBlockCracking;
-            crack.Data = (int)Math.Max(1U, ushort.MaxValue / player.BlockBreakDurationTicks);
-            player.Dimension.Broadcast(crack, crack.Position);
-        } finally {
-            blockBreakEvent ??= crack;
-        }
+        return BreakDurationTicks(type.Hardness, mining.Speed, canHarvest);
     }
 
-    private static void PredictBlockBreak(Player player, BlockPos position, ulong tick, ref bool blockDestroyed) {
+    private static void PredictBlockBreak(Player player, BlockPos position, ref bool blockDestroyed) {
         BlockPos target = position.X == 0 && position.Y == 0 && position.Z == 0 && player.BreakingBlock is { } active
             ? active
             : position;
@@ -437,13 +467,9 @@ internal sealed class PlayerAuthInputHandler {
             return;
         }
 
-        bool valid = player.BreakingBlock is { } breaking && SameBlock(breaking, target) &&
-            tick >= player.BlockBreakStartTick;
-        if (valid) {
-            ulong elapsed = tick - player.BlockBreakStartTick;
-            uint duration = player.BlockBreakDurationTicks;
-            valid = duration <= 1 || elapsed >= duration || duration - elapsed <= BreakToleranceTicks;
-        }
+        uint duration = player.BlockBreakDurationTicks;
+        bool valid = player.BreakingBlock is { } breaking && SameBlock(breaking, target) && duration > 0 &&
+            (duration <= 1 || player.BlockBreakProgress + (double)BreakToleranceTicks / duration >= 1);
 
         if (valid) {
             StopBlockBreak(player);
@@ -520,7 +546,7 @@ internal sealed class PlayerAuthInputHandler {
         LevelEventPacket particles = blockBreakEvent ?? new();
         blockBreakEvent = null;
         try {
-            particles.EventId = (int)LevelEvent.ParticlesDestroyBlock;
+            particles.EventId = (int)LevelEvent.ParticlesDestroyBlockNoSound;
             particles.Position.X = x + 0.5f;
             particles.Position.Y = y + 0.5f;
             particles.Position.Z = z + 0.5f;
@@ -602,10 +628,10 @@ internal sealed class PlayerAuthInputHandler {
         return true;
     }
 
-    private static void StopBlockBreak(Player player) {
+    internal static void StopBlockBreak(Player player) {
         if (player.BreakingBlock is not { } position) return;
 
-        if (player.BlockBreakDurationTicks > 1) {
+        if (player.BlockBreakCracking) {
             LevelEventPacket stop = blockBreakEvent ?? new();
             blockBreakEvent = null;
             try {
@@ -621,8 +647,11 @@ internal sealed class PlayerAuthInputHandler {
         }
 
         player.BreakingBlock = null;
-        player.BlockBreakStartTick = 0;
+        player.BlockBreakPermutation = null;
+        player.BlockBreakTick = 0;
         player.BlockBreakDurationTicks = 0;
+        player.BlockBreakProgress = 0;
+        player.BlockBreakCracking = false;
     }
 
     private static bool ValidBlockTarget(Player player, BlockPos position) {

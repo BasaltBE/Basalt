@@ -33,7 +33,6 @@ internal sealed class InventoryTransactionHandler {
         using Lock.Scope tickSync = player.TickSync.EnterScope();
         if (player.Disposed || !player.Spawned) return;
 
-
         player.GetTrait<PlayerInventoryTrait>()?.QueueTransaction(
             packet.Transaction,
             packet.LegacyRequestId,
@@ -110,7 +109,6 @@ internal sealed class InventoryTransactionHandler {
                 (offhand ? attack : (uint)slot >= 9 || slot != inventory.SelectedSlot) ||
                 !float.IsFinite(origin.X) || !float.IsFinite(origin.Y) || !float.IsFinite(origin.Z))
             {
-
                 return;
             }
             Container usedInventory = offhand ? inventory.Offhand : inventory.Inventory;
@@ -157,7 +155,15 @@ internal sealed class InventoryTransactionHandler {
             ItemStack? item;
             if (attack) {
                 item = inventory.Inventory.GetItem(slot);
-            } else if (!inventory.MatchesItem(usedInventory, usedSlot, descriptor, out item)) {
+            } else if (!inventory.MatchesItem(usedInventory, usedSlot, descriptor, out item) &&
+                !(transaction is ItemUseInventoryTransaction {
+                    ActionType: ItemUseInventoryTransactionActionType.Place,
+                    TriggerType: ItemUseInventoryTransactionTriggerType.SimulationTick,
+                    Face: <= 5
+                } && item is { StackSize: > 0 } &&
+                    (item.Type.PlacementPermutation is not null || item.Type.SeedCropPermutation is not null) &&
+                    descriptor.Id == item.Type.NetworkId && descriptor.AuxValue == item.Metadata &&
+                    descriptor.StackSize > 0 && descriptor.StackSize <= item.Type.MaxAmount)) {
                 if (transaction is ItemUseInventoryTransaction { ActionType: ItemUseInventoryTransactionActionType.Place } predicted)
                     RepairPlacement(player, predicted);
                 usedInventory.UpdateSlot(usedSlot);
@@ -893,19 +899,25 @@ internal sealed class InventoryTransactionHandler {
 
     private static bool UseItemOnBlock(Player player, PlayerInventoryTrait inventory, Container usedInventory, int usedSlot, ItemStack? item, ItemUseInventoryTransaction use) {
         PlayerChunkRenderingTrait? rendering = player.GetTrait<PlayerChunkRenderingTrait>();
+        bool heldPlacement = use.TriggerType == ItemUseInventoryTransactionTriggerType.SimulationTick;
+        Vec3 click = use.ClickPosition;
+        bool outsideFace = click.X < 0 || click.X > 1 || click.Y < 0 || click.Y > 1 || click.Z < 0 || click.Z > 1;
         if (use.Face > 5 || use.Position.Y < player.Dimension.MinimumY || use.Position.Y > player.Dimension.MaximumY ||
             use.ClientInteractPrediction is not (ItemUseInventoryTransactionPredictedResult.Failure or
                 ItemUseInventoryTransactionPredictedResult.Success) ||
-            !float.IsFinite(use.ClickPosition.X) || !float.IsFinite(use.ClickPosition.Y) ||
-            !float.IsFinite(use.ClickPosition.Z) ||
-            use.ClickPosition.X < 0 || use.ClickPosition.X > 1 ||
-            use.ClickPosition.Y < 0 || use.ClickPosition.Y > 1 ||
-            use.ClickPosition.Z < 0 || use.ClickPosition.Z > 1 ||
+            !float.IsFinite(click.X) || !float.IsFinite(click.Y) || !float.IsFinite(click.Z) ||
+            (!heldPlacement && outsideFace) ||
             rendering is null || !rendering.Viewing(use.Position.X >> 4, use.Position.Z >> 4))
         {
             RepairPlacement(player, use);
             usedInventory.UpdateSlot(usedSlot);
             return false;
+        }
+
+        if (outsideFace) {
+            click.X = Math.Clamp(click.X, 0, 1);
+            click.Y = Math.Clamp(click.Y, 0, 1);
+            click.Z = Math.Clamp(click.Z, 0, 1);
         }
 
         float reachX = use.Position.X + use.ClickPosition.X - player.Position.X;
@@ -972,7 +984,8 @@ internal sealed class InventoryTransactionHandler {
             return used;
 
         BlockPermutation? permutation = item?.Type.SeedCropPermutation ?? item?.Type.PlacementPermutation;
-        if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Failure || permutation is null) {
+        bool predicted = use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success;
+        if (permutation is null || (!predicted && !heldPlacement)) {
             if (use.ClientInteractPrediction == ItemUseInventoryTransactionPredictedResult.Success) {
                 RepairPlacement(player, use);
                 usedInventory.UpdateSlot(usedSlot);
@@ -1180,7 +1193,8 @@ internal sealed class InventoryTransactionHandler {
             SendBlockUpdate(player, x, y, z, layer, broadcast: false);
     }
 
-    private static void SendBlockUpdate(Player player, int x, int y, int z, uint layer, bool broadcast, bool playPlaceSound = true) {
+    private static void SendBlockUpdate(Player player, int x, int y, int z, uint layer, bool broadcast,
+        bool playPlaceSound = true) {
         if (y < player.Dimension.MinimumY || y > player.Dimension.MaximumY || player.Dimension.GetChunk(x >> 4, z >> 4) is not { } chunk ||
             (!broadcast && player.GetTrait<PlayerChunkRenderingTrait>()?.Viewing(x >> 4, z >> 4) != true))
             return;
