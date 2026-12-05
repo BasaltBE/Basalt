@@ -11,8 +11,10 @@ namespace BasaltBE.Basalt.Items.Containers;
 public class Container {
     private readonly Lock sync = new();
     private readonly ItemStack?[] items;
+
     private readonly HashSet<Player> viewers = [];
     private readonly HashSet<Player> persistentViewers = [];
+
     private readonly IReadOnlySet<ItemType>? bannedItems;
     private readonly ContainerEnumName[]? slotNames;
 
@@ -21,6 +23,7 @@ public class Container {
     public readonly ContainerType Type;
     public readonly uint? DynamicId;
     public readonly int SlotOffset;
+
     public int ContainerSize => items.Length;
     internal bool HasViewers {
         get {
@@ -28,6 +31,7 @@ public class Container {
                 return viewers.Count > 0;
         }
     }
+
     public event Action? FirstViewerOpened;
     public event Action? LastViewerClosed;
     public event Action? Changed;
@@ -44,6 +48,7 @@ public class Container {
     ) {
         ArgumentOutOfRangeException.ThrowIfNegative(size);
         ArgumentOutOfRangeException.ThrowIfNegative(slotOffset);
+
         items = new ItemStack?[size];
         ContainerId = containerId;
         ContainerName = containerName;
@@ -51,8 +56,10 @@ public class Container {
         DynamicId = dynamicId;
         SlotOffset = slotOffset;
         this.bannedItems = bannedItems;
+
         if (slotNames is not null && slotNames.Length != size)
             throw new ArgumentException("Slot container names must match the container size.", nameof(slotNames));
+
         this.slotNames = slotNames;
     }
 

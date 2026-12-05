@@ -1,10 +1,10 @@
-using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities.Enums;
 using BasaltBE.Basalt.Entities.Traits;
-using BasaltBE.Basalt.Blocks;
-using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
+using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items.Types;
+using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -23,7 +23,8 @@ internal sealed class AnvilContainer(Player player, BlockPos position) : BlockCo
         ContainerEnumName.AnvilInput,
         ContainerEnumName.AnvilMaterial,
         ContainerEnumName.AnvilResultPreview
-    ]) {
+    ]
+) {
     internal bool Crafting;
 
     internal void Use() {
@@ -53,6 +54,7 @@ internal sealed class AnvilContainer(Player player, BlockPos position) : BlockCo
             _ => block.Identifier
         };
         if (identifier.Length == 0) return null;
+
         return BlockPalette.Find(identifier, block.State) ?? BlockPalette.FindDefaultPermutation(identifier);
     }
 
