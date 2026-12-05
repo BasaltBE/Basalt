@@ -50,19 +50,17 @@
 
 Requires the .NET 10 SDK.
 
-## Build
+## Run
 
-```sh
-dotnet build BasaltBE.sln -c Release
+```powershell
+clear; dotnet run -c Release --project src/BasaltBE.DedicatedServer/BasaltBE.DedicatedServer.csproj
 ```
 
-Publish a standalone executable for Windows:
+Add `--roslyn` to compile source plugins on startup or `--tracy` to enable Tracy profiling. To enable both, run this.
 
-```sh
-dotnet publish src/BasaltBE.DedicatedServer -c Release -r win-x64 --self-contained true
+```powershell
+clear; dotnet run -c Release --project src/BasaltBE.DedicatedServer/BasaltBE.DedicatedServer.csproj--tracy --roslyn
 ```
-
-Use `linux-x64` or `osx-x64` for Linux or macOS.
 
 ## CLI
 
