@@ -1,58 +1,55 @@
-using System.Net;
 using System.Diagnostics;
-using BasaltBE.Logging;
+using System.Net;
+using BasaltBE.Basalt.Blocks.BlockActors;
+using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Commands;
 using BasaltBE.Basalt.Crafting;
-using BasaltBE.Basalt.Blocks;
-using BasaltBE.Basalt.Blocks.BlockActors;
-using BasaltBE.Basalt.Entities;
-using BasaltBE.Basalt.Entities.Types;
-using BasaltBE.Basalt.Events;
-using BasaltBE.Basalt.Events.Server;
 using BasaltBE.Basalt.Entities.Experience;
+using BasaltBE.Basalt.Entities.Permissions;
+using BasaltBE.Basalt.Entities.Types;
+using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Events.Server;
+using BasaltBE.Basalt.Events;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.LootTables;
-using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.Network.ResourcePacks;
-using BasaltBE.Basalt.Entities.Permissions;
+using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.PlayerData;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Properties;
 using BasaltBE.Basalt.Warmup;
-using BasaltBE.Basalt.Worlds;
-using BasaltBE.Basalt.Worlds.Ticking;
 using BasaltBE.Basalt.Worlds.Dimensions;
+using BasaltBE.Basalt.Worlds.Features;
 using BasaltBE.Basalt.Worlds.Providers;
 using BasaltBE.Basalt.Worlds.Structures;
-using BasaltBE.Basalt.Worlds.Features;
-using BasaltBE.Network;
+using BasaltBE.Basalt.Worlds.Ticking;
+using BasaltBE.Basalt.Worlds;
+using BasaltBE.Logging;
 using BasaltBE.Network.Types;
-using BasaltBE.Protocol;
+using BasaltBE.Network;
 using BasaltBE.Protocol.Packets;
+using BasaltBE.Protocol;
 
 namespace BasaltBE.Basalt;
 
 public sealed class Server : IDisposable {
     private static readonly ScopedLogger Log = Logger.Scoped("DedicatedServer");
-    private int stopping;
-    private int disposed;
-    private int coordinatorThread;
-    internal bool Started;
-    internal readonly ReaderWriterLockSlim Gameplay = new();
-    private WorldTickWorker[] workers = [];
-    private ChunkGenerationService? generation;
-    IReadOnlyList<World> autosaveWorlds = [];
-    long autosaveStarted;
-    ulong nextAutosaveTick;
-    int autosaveRequest;
-    private IReadOnlyList<World> worldSnapshot = Array.AsReadOnly(Array.Empty<World>());
+
     public readonly ServerProperties Properties;
     public readonly NetworkManager Network;
     public readonly EventEmitter Events = new();
+    public readonly CommandRegistry Commands;
+    public readonly PermissionStore Permissions;
+    internal readonly PlayerDataStore PlayerData;
+
     public readonly ChunkGeneratorRegistry Generators = new();
     public readonly CustomDimensionRegistry CustomDimensions;
     public readonly WorldProviderRegistry Providers = new();
+    public readonly StructureRegistry Structures = new();
+    public readonly FeatureRegistry Features = new();
+    public readonly FeatureRuleRegistry FeatureRules = new();
+
     public readonly LootTableManager LootTables = new();
     public readonly ExperienceDropManager ExperienceDrops = new();
     public readonly EnchantmentRegistry Enchantments = new();
@@ -60,17 +57,27 @@ public sealed class Server : IDisposable {
     public readonly BlockRegistry Blocks;
     public readonly EntityRegistry Entities = new();
     public readonly BlockActorRegistry BlockActors = new();
-    public readonly StructureRegistry Structures = new();
-    public readonly FeatureRegistry Features = new();
-    public readonly FeatureRuleRegistry FeatureRules = new();
+
     private readonly List<World> worlds = [];
+    private IReadOnlyList<World> worldSnapshot = Array.AsReadOnly(Array.Empty<World>());
     public IReadOnlyList<World> Worlds => Volatile.Read(ref worldSnapshot);
-    public readonly CommandRegistry Commands;
-    public readonly PermissionStore Permissions;
-    internal readonly PlayerDataStore PlayerData;
+
+    private int stopping;
+    private int disposed;
+    internal bool Started;
+    public bool Stopping => Volatile.Read(ref stopping) != 0;
+
+    internal readonly ReaderWriterLockSlim Gameplay = new();
+    private int coordinatorThread;
+    private WorldTickWorker[] workers = [];
+    private ChunkGenerationService? generation;
     internal ulong TickValue;
     public readonly TickMetrics Ticks = new();
-    public bool Stopping => Volatile.Read(ref stopping) != 0;
+
+    IReadOnlyList<World> autosaveWorlds = [];
+    long autosaveStarted;
+    ulong nextAutosaveTick;
+    int autosaveRequest;
 
     public Server(ServerProperties properties, IServerIdentity? identity = null, PermissionStore? permissions = null) {
         Blocks = new BlockRegistry(this);
@@ -114,6 +121,7 @@ public sealed class Server : IDisposable {
         ArgumentNullException.ThrowIfNull(configure);
         if (provider is not null && providerName is not null)
             throw new ArgumentException("Specify a provider instance or provider name, not both.");
+
         foreach (World existing in Worlds) {
             if (string.Equals(existing.Identifier, identifier, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"World '{identifier}' already exists.");
@@ -125,6 +133,7 @@ public sealed class Server : IDisposable {
             Directory.CreateDirectory(worldDirectory);
             provider = Providers.Create(providerName, worldDirectory);
         }
+
         World world;
         try {
             world = new(identifier, Generators, generation ??= new ChunkGenerationService(4, 1024), LootTables, provider: provider);
@@ -132,6 +141,7 @@ public sealed class Server : IDisposable {
             provider?.Dispose();
             throw;
         }
+
         world.Server = this;
         try {
             world.Initialize(configure, Events);
@@ -139,8 +149,10 @@ public sealed class Server : IDisposable {
             world.Dispose();
             throw;
         }
+
         worlds.Add(world);
         Volatile.Write(ref worldSnapshot, Array.AsReadOnly(worlds.ToArray()));
+
         if (Started) {
             if (workers.Length == 0) {
                 world.OwnerThread = coordinatorThread;
@@ -176,15 +188,6 @@ public sealed class Server : IDisposable {
         return CreateWorld(identifier, configure, provider);
     }
 
-    static string GetWorldDirectory(string identifier) {
-        ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
-        if (identifier is "." or ".." || identifier.IndexOfAny(['/', '\\']) >= 0 ||
-            identifier.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            throw new ArgumentException("World name contains invalid file-name characters.", nameof(identifier));
-
-        return Path.GetFullPath(Path.Combine("worlds", identifier));
-    }
-
     public World GetWorld() => GetWorld(Properties.DefaultWorldName);
 
     public World GetWorld(string identifier) {
@@ -195,6 +198,15 @@ public sealed class Server : IDisposable {
         }
 
         throw new KeyNotFoundException($"World '{identifier}' was not found.");
+    }
+
+    static string GetWorldDirectory(string identifier) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
+        if (identifier is "." or ".." || identifier.IndexOfAny(['/', '\\']) >= 0 ||
+            identifier.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new ArgumentException("World name contains invalid file-name characters.", nameof(identifier));
+
+        return Path.GetFullPath(Path.Combine("worlds", identifier));
     }
 
     public Player? GetPlayer(string username) {
@@ -237,9 +249,7 @@ public sealed class Server : IDisposable {
         _ = GetWorld();
 
         EntityPalette.Freeze();
-
         BlockPalette.Freeze();
-
         ItemPalette.Freeze();
 
         Commands.Prepare();
@@ -268,6 +278,7 @@ public sealed class Server : IDisposable {
                 World[] assigned = worlds.Where((_, worldIndex) => worldIndex % count == index).ToArray();
                 workers[index] = new WorldTickWorker(this, index, assigned);
             }
+
             foreach (WorldTickWorker worker in workers) worker.Start();
             Logger.Scoped("Ticking").Info($"World ticking uses {workers.Length} persistent worker(s).");
         }
@@ -312,10 +323,12 @@ public sealed class Server : IDisposable {
     public void Tick() {
         if (Started && Environment.CurrentManagedThreadId != coordinatorThread)
             throw new InvalidOperationException("Server.Tick must run on the server thread.");
+
         long start = Stopwatch.GetTimestamp();
         using TickMetrics.TickScope timing = Ticks.Begin(start);
         using ProfilerZone zone = Profiler.Zone("Server.Tick");
         TickValue++;
+
         if (Properties.AutosaveIntervalSeconds > 0 && TickValue >= nextAutosaveTick && autosaveWorlds.Count == 0) {
             using TickMetrics.PhaseScope autosaveTiming = TickMetrics.Measure(TickPhase.AutosaveCoordination);
             nextAutosaveTick = TickValue + (ulong)Properties.AutosaveIntervalSeconds * 20;
@@ -325,6 +338,7 @@ public sealed class Server : IDisposable {
             Logger.Scoped("Storage").Info("Starting autosave.");
             foreach (World world in autosaveWorlds) Volatile.Write(ref world.AutosaveRequested, autosaveRequest);
         }
+
         if (workers.Length == 0) {
             if (Commands.HasQueuedCommands) {
                 using (TickMetrics.Measure(TickPhase.Commands)) Commands.Tick();
@@ -334,6 +348,7 @@ public sealed class Server : IDisposable {
         } else {
             using (TickMetrics.Measure(TickPhase.Commands)) Poll();
         }
+
         if (autosaveWorlds.Count > 0) {
             using TickMetrics.PhaseScope autosaveTiming = TickMetrics.Measure(TickPhase.AutosaveCoordination);
             bool completed = true;
@@ -351,6 +366,7 @@ public sealed class Server : IDisposable {
                 autosaveWorlds = [];
             }
         }
+
         using (TickMetrics.Measure(TickPhase.ProfilerFrameMark)) Profiler.FrameMark();
         Ticks.Record(start);
     }
@@ -364,8 +380,10 @@ public sealed class Server : IDisposable {
 
     public void Dispose() {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+
         foreach (WorldTickWorker worker in workers) worker.Stop();
         foreach (WorldTickWorker worker in workers) worker.Dispose();
+
         Gameplay.EnterWriteLock();
         try {
             try {
