@@ -47,8 +47,7 @@ internal sealed class EntityGoalSelector {
 
             if (goal.Controls != 0) StopConflicts(goal, entity, tick, movement);
             goal.Start(entity, ref state, tick);
-            if (goal.Instant) continue;
-            state.Running = true;
+            if (!goal.Instant) state.Running = true;
         }
 
         nextEvaluationTick = tick + EvaluationInterval;
@@ -95,12 +94,11 @@ internal sealed class EntityGoalSelector {
     void StopConflicts(EntityGoal candidate, Entity entity, ulong tick, EntityMovementTrait movement) {
         for (int index = 0; index < goals.Length; index++) {
             ref EntityGoalState state = ref states[index];
-            if (!state.Running ||
-                (goals[index].Controls & candidate.Controls) == 0 ||
-                goals[index].Priority <= candidate.Priority)
+            EntityGoal active = goals[index];
+            if (!state.Running || (active.Controls & candidate.Controls) == 0 || active.Priority <= candidate.Priority)
                 continue;
 
-            Stop(goals[index], entity, ref state, tick, movement);
+            Stop(active, entity, ref state, tick, movement);
         }
     }
 
