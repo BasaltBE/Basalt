@@ -1,48 +1,13 @@
-using System.Text.Json.Serialization;
-using BasaltBE.Protocol.Enums;
-using BasaltBE.Basalt.Blocks;
-using BasaltBE.Basalt.Blocks.Types;
-using BasaltBE.Basalt.Items.Traits;
 using System.Collections.Frozen;
+using System.Text.Json.Serialization;
+using BasaltBE.Basalt.Blocks.Types;
+using BasaltBE.Basalt.Blocks;
+using BasaltBE.Basalt.Items.Traits;
+using BasaltBE.Protocol.Enums;
 
 namespace BasaltBE.Basalt.Items.Types;
 
 public sealed class ItemType {
-    internal ItemTrait? Trait => PropertiesPayload.EntityPlacer is null ? null : SpawnEggTrait.Instance;
-
-    [JsonIgnore]
-    internal BlockPermutation? PlacementPermutation;
-
-    [JsonIgnore]
-    internal BlockPermutation? SeedCropPermutation;
-
-    [JsonIgnore]
-    internal ToolType ToolType;
-
-    [JsonIgnore]
-    internal int ToolTier;
-
-    [JsonIgnore]
-    internal ToolMaterial ToolMaterial;
-
-    [JsonIgnore]
-    internal float MiningSpeed = 1;
-
-    [JsonIgnore]
-    internal float AttackDamageBonus;
-
-    [JsonIgnore]
-    internal int AttackDurabilityDamage;
-
-    [JsonIgnore]
-    internal int BlockDurabilityDamage;
-
-    [JsonIgnore]
-    internal byte DurabilityDamageChanceMinimum = 100;
-
-    [JsonIgnore]
-    internal byte DurabilityDamageChanceMaximum = 100;
-
     [JsonInclude, JsonPropertyName("identifier")]
     public string Identifier = string.Empty;
 
@@ -76,8 +41,49 @@ public sealed class ItemType {
     [JsonInclude, JsonPropertyName("propertiesPayload")]
     public ItemPropertiesPayload PropertiesPayload = new();
 
+    internal ItemTrait? Trait => PropertiesPayload.EntityPlacer is null ? null : SpawnEggTrait.Instance;
+
+    [JsonIgnore]
+    internal BlockPermutation? PlacementPermutation;
+
+    [JsonIgnore]
+    internal BlockPermutation? SeedCropPermutation;
+
+    [JsonIgnore]
+    internal ToolType ToolType;
+
+    [JsonIgnore]
+    internal int ToolTier;
+
+    [JsonIgnore]
+    internal ToolMaterial ToolMaterial;
+
+    [JsonIgnore]
+    internal float MiningSpeed = 1;
+
+    [JsonIgnore]
+    internal FrozenSet<BlockType>? DiggerBlocks;
+
+    [JsonIgnore]
+    internal bool CanDestroyInCreative = true;
+
+    [JsonIgnore]
+    internal float AttackDamageBonus;
+
+    [JsonIgnore]
+    internal int AttackDurabilityDamage;
+
+    [JsonIgnore]
+    internal int BlockDurabilityDamage;
+
     [JsonIgnore]
     public int MaxDurability;
+
+    [JsonIgnore]
+    internal byte DurabilityDamageChanceMinimum = 100;
+
+    [JsonIgnore]
+    internal byte DurabilityDamageChanceMaximum = 100;
 
     [JsonIgnore]
     public int Enchantability;
@@ -89,9 +95,10 @@ public sealed class ItemType {
     public int ArmorProtection;
 
     [JsonIgnore]
-    public int FoodNutrition;
+    public int ArmorToughness;
 
-    internal (int Id, int Duration, int Amplifier, float Chance)[] FoodEffects = [];
+    [JsonIgnore]
+    public int FoodNutrition;
 
     [JsonIgnore]
     public float FoodSaturationModifier;
@@ -105,15 +112,8 @@ public sealed class ItemType {
     [JsonIgnore]
     public string? FoodConvertsTo;
 
+    internal (int Id, int Duration, int Amplifier, float Chance)[] FoodEffects = [];
+
     [JsonIgnore]
     public int FuelDurationTicks;
-
-    [JsonIgnore]
-    public int ArmorToughness;
-
-    [JsonIgnore]
-    internal FrozenSet<BlockType>? DiggerBlocks;
-
-    [JsonIgnore]
-    internal bool CanDestroyInCreative = true;
 }

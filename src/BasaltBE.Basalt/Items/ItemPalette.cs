@@ -3,10 +3,10 @@ using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Nbt.Types;
-using ArmorSlot = BasaltBE.Basalt.Items.Types.ArmorSlot;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
+using ArmorSlot = BasaltBE.Basalt.Items.Types.ArmorSlot;
 
 namespace BasaltBE.Basalt.Items;
 
@@ -17,13 +17,20 @@ public static class ItemPalette {
     static readonly Dictionary<uint, ItemStack> ByCreativeNetId = [];
     private static readonly List<CustomItem> customItems = [];
     private static readonly HashSet<ItemType> blockItems = [];
+
     private static readonly Lock registryLock = new();
+
     private static ItemRegistryPacket? registryPacket;
     private static CreativeContentPacket? creativePacket;
     private static int nextCustomNetworkId = short.MaxValue;
     internal static bool Frozen;
+
     internal static ItemRegistryPacket RegistryPacket => registryPacket ??= CreateRegistryPacket();
     internal static CreativeContentPacket CreativeContentPacket => creativePacket ??= CreateCreativeContentPacket();
+
+    public static ItemType? Find(string identifier) => ByIdentifier.GetValueOrDefault(identifier);
+
+    public static ItemType? FindByNetworkId(int networkId) => ByNetworkId.GetValueOrDefault(networkId);
 
     internal static CustomItem Create(string identifier) {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
@@ -44,6 +51,7 @@ public static class ItemPalette {
                 Invalidate();
                 return existingDefinition;
             }
+
             while (nextCustomNetworkId > 0 && ByNetworkId.ContainsKey(nextCustomNetworkId))
                 nextCustomNetworkId--;
             if (nextCustomNetworkId == 0) throw new InvalidOperationException("No custom item network IDs remain.");
@@ -93,10 +101,6 @@ public static class ItemPalette {
         blockItems.Add(type);
         Invalidate();
     }
-
-    public static ItemType? Find(string identifier) => ByIdentifier.GetValueOrDefault(identifier);
-
-    public static ItemType? FindByNetworkId(int networkId) => ByNetworkId.GetValueOrDefault(networkId);
 
     public static void RegisterBlockPlacement(string itemIdentifier, string blockIdentifier) {
         ItemType item = Find(itemIdentifier)
