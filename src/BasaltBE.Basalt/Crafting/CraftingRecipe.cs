@@ -1,5 +1,6 @@
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Types;
+using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Crafting;
@@ -16,6 +17,8 @@ internal sealed class CraftingRecipe(
     uint resultMetadata,
     bool assumeSymmetry
 ) {
+    private const int SlotMaskCount = 1 << 9;
+
     internal readonly string RecipeId = recipeId;
     internal readonly int RecipeNetId = recipeNetId;
     internal readonly string Tag = tag;
@@ -120,8 +123,9 @@ internal sealed class CraftingRecipe(
             if (grid[slot] is not null) occupied |= 1 << slot;
         }
 
-        Span<byte> memo = stackalloc byte[(Ingredients.Length + 1) * 512];
-        return MatchShapelessAt(grid, crafts, consumption, 0, 0, occupied, memo);
+        Span<bool> failed = stackalloc bool[Ingredients.Length * SlotMaskCount];
+        failed.Clear();
+        return MatchShapelessAt(grid, crafts, consumption, 0, 0, occupied, failed);
     }
 
     private bool MatchShapelessAt(
@@ -131,15 +135,12 @@ internal sealed class CraftingRecipe(
         int ingredientIndex,
         int usedSlots,
         int occupiedSlots,
-        Span<byte> memo
+        Span<bool> failed
     ) {
-        int memoIndex = ingredientIndex * 512 + usedSlots;
-        if (memo[memoIndex] == 2) return false;
-        if (ingredientIndex == Ingredients.Length) {
-            bool complete = usedSlots == occupiedSlots;
-            if (!complete) memo[memoIndex] = 2;
-            return complete;
-        }
+        if (ingredientIndex == Ingredients.Length) return usedSlots == occupiedSlots;
+
+        int state = ingredientIndex * SlotMaskCount + usedSlots;
+        if (failed[state]) return false;
 
         RecipeIngredient ingredient = Ingredients[ingredientIndex];
         int amount = ingredient.StackSize * crafts;
@@ -151,43 +152,31 @@ internal sealed class CraftingRecipe(
                 continue;
 
             consumption[slot] = amount;
-            if (MatchShapelessAt(grid, crafts, consumption, ingredientIndex + 1, usedSlots | bit, occupiedSlots, memo)) return true;
+            if (MatchShapelessAt(grid, crafts, consumption, ingredientIndex + 1, usedSlots | bit, occupiedSlots, failed))
+                return true;
 
             consumption[slot] = 0;
         }
 
-        memo[memoIndex] = 2;
+        failed[state] = true;
         return false;
     }
 
     private static bool Matches(RecipeIngredient ingredient, ItemStack stack) {
         ItemType item = stack.Type;
         if (ingredient.Descriptor == "name") {
-            bool legacyLog = item.Identifier is "minecraft:log" or "minecraft:log2";
-            string identifier = legacyLog
-                ? (item.Identifier, stack.Metadata) switch {
-                    ("minecraft:log", 0) => "minecraft:oak_log",
-                    ("minecraft:log", 1) => "minecraft:spruce_log",
-                    ("minecraft:log", 2) => "minecraft:birch_log",
-                    ("minecraft:log", 3) => "minecraft:jungle_log",
-                    ("minecraft:log2", 0) => "minecraft:acacia_log",
-                    ("minecraft:log2", 1) => "minecraft:dark_oak_log",
-                    _ => string.Empty
-                }
-                : item.Identifier;
+            string identifier = item.Identifier;
+            uint metadata = stack.Metadata;
+            if (identifier is "minecraft:log" or "minecraft:log2") {
+                identifier = LegacyBlockNames.ResolveLog(identifier, metadata) ?? string.Empty;
+                metadata = 0;
+            }
+
             return identifier == ingredient.DescriptorValue &&
-                (ingredient.AuxValue is 0x7FFF or -1 ||
-                    (legacyLog ? ingredient.AuxValue == 0 : stack.Metadata == unchecked((uint)ingredient.AuxValue)));
+                (ingredient.AuxValue is 0x7FFF or -1 || metadata == unchecked((uint)ingredient.AuxValue));
         }
-        if (ingredient.Descriptor != "item_tag") return false;
-
-        foreach (string tag in item.Tags) {
-            if (tag == ingredient.DescriptorValue) return true;
-        }
-        foreach (string tag in item.PropertiesPayload.ItemTags) {
-            if (tag == ingredient.DescriptorValue) return true;
-        }
-
-        return false;
+        return ingredient.Descriptor == "item_tag" &&
+            (Array.IndexOf(item.Tags, ingredient.DescriptorValue) >= 0 ||
+                Array.IndexOf(item.PropertiesPayload.ItemTags, ingredient.DescriptorValue) >= 0);
     }
 }

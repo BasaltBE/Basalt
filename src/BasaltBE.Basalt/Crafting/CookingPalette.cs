@@ -1,7 +1,7 @@
-using System.Reflection;
 using System.Text.Json;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Types;
+using BasaltBE.Basalt.Json;
 
 namespace BasaltBE.Basalt.Crafting;
 
@@ -42,22 +42,26 @@ internal static class CookingPalette {
             ? recipe
             : null;
 
-    internal static int GetBurnTime(ItemStack? fuel) =>
-        fuel is null ? 0 : fuel.Type.FuelDurationTicks > 0 ? fuel.Type.FuelDurationTicks :
-            fuelTimes.GetValueOrDefault(fuel.Type.Identifier);
+    internal static int GetBurnTime(ItemStack? fuel) {
+        if (fuel is null) return 0;
+
+        ItemType type = fuel.Type;
+        return type.FuelDurationTicks > 0 ? type.FuelDurationTicks : fuelTimes.GetValueOrDefault(type.Identifier);
+    }
 
     private static void LoadRecipes() {
         recipes.Clear();
-        Assembly assembly = Assembly.Load("BasaltBE.Data");
-        using Stream stream = assembly.GetManifestResourceStream("BasaltBE.Data.Data.recipes.json")
-            ?? throw new InvalidOperationException("Recipe data file 'recipes.json' is missing.");
-        using JsonDocument document = JsonDocument.Parse(stream);
+        using JsonDocument document = RecipeData.Load();
 
         foreach (JsonElement recipe in document.RootElement.GetProperty("recipes").EnumerateArray()) {
-            if (!recipe.TryGetProperty("type", out JsonElement typeValue) ||
-                typeValue.ValueKind != JsonValueKind.Number || !typeValue.TryGetInt32(out int type) || type != 0 ||
-                !recipe.TryGetProperty("block", out JsonElement blockValue) || blockValue.ValueKind != JsonValueKind.String)
-                continue;
+            if (recipe.ReadInt32("type", -1) != 0) continue;
+
+            string furnace = recipe.ReadString("block");
+            if (furnace == "deprecated" &&
+                recipe.ReadString("id").StartsWith("minecraft:furnace_", StringComparison.Ordinal))
+                furnace = "furnace";
+
+            if (furnace is not ("furnace" or "blast_furnace" or "smoker")) continue;
 
             if (!recipe.TryGetProperty("input", out JsonElement inputs) ||
                 inputs.ValueKind != JsonValueKind.Array || inputs.GetArrayLength() == 0 ||
@@ -65,41 +69,15 @@ internal static class CookingPalette {
                 outputs.ValueKind != JsonValueKind.Array || outputs.GetArrayLength() == 0)
                 continue;
 
-            string furnace = blockValue.GetString() ?? string.Empty;
-            if (furnace == "deprecated") {
-                if (!recipe.TryGetProperty("id", out JsonElement idValue) ||
-                    idValue.ValueKind != JsonValueKind.String ||
-                    !(idValue.GetString() ?? string.Empty).StartsWith("minecraft:furnace_", StringComparison.Ordinal))
-                    continue;
-
-                furnace = "furnace";
-            }
-
-            if (furnace is not ("furnace" or "blast_furnace" or "smoker")) continue;
-
-            JsonElement input = inputs[0];
             JsonElement output = outputs[0];
-            if (!input.TryGetProperty("id", out JsonElement inputId) || inputId.ValueKind != JsonValueKind.String ||
-                !output.TryGetProperty("id", out JsonElement outputId) || outputId.ValueKind != JsonValueKind.String)
-                continue;
-
-            string inputIdentifier = inputId.GetString() ?? string.Empty;
-            ItemType? result = ItemPalette.Find(outputId.GetString() ?? string.Empty);
+            string inputIdentifier = inputs[0].ReadString("id");
+            ItemType? result = ItemPalette.Find(output.ReadString("id"));
             if (inputIdentifier.Length == 0 || result is null) continue;
 
-            int count = output.TryGetProperty("count", out JsonElement countValue) &&
-                countValue.ValueKind == JsonValueKind.Number && countValue.TryGetInt32(out int parsedCount)
-                ? parsedCount
-                : 1;
-            int metadata = output.TryGetProperty("auxValue", out JsonElement metadataValue) &&
-                metadataValue.ValueKind == JsonValueKind.Number && metadataValue.TryGetInt32(out int parsedMetadata)
-                ? parsedMetadata
-                : 0;
+            ushort count = (ushort)Math.Clamp(output.ReadInt32("count", 1), 1, ushort.MaxValue);
+            uint metadata = unchecked((uint)output.ReadInt32("auxValue", 0));
 
-            recipes.TryAdd(
-                (inputIdentifier, furnace),
-                new CookingRecipe(result, checked((ushort)Math.Clamp(count, 1, ushort.MaxValue)), unchecked((uint)metadata))
-            );
+            recipes.TryAdd((inputIdentifier, furnace), new CookingRecipe(result, count, metadata));
         }
     }
 

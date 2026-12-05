@@ -13,38 +13,41 @@ internal sealed class BrewingPalette {
 
     internal BrewingPalette(JsonElement root, CraftingDataPacket packet) {
         JsonElement potionMixes = root.GetProperty("potionMixes");
-        potions = new(potionMixes.GetArrayLength() + 6);
-        List<PotionMixDataEntry> potionEntries = new(potionMixes.GetArrayLength() + 6);
-        foreach (JsonElement mix in potionMixes.EnumerateArray()) {
-            if (ItemPalette.Find(mix.GetProperty("inputId").GetString()!) is not { } input ||
-                ItemPalette.Find(mix.GetProperty("reagentId").GetString()!) is not { } reagent ||
-                ItemPalette.Find(mix.GetProperty("outputId").GetString()!) is not { } output)
-                continue;
+        int potionCapacity = potionMixes.GetArrayLength() + 6;
+        potions = new(potionCapacity);
+        List<PotionMixDataEntry> potionEntries = new(potionCapacity);
 
-            AddPotion(input, mix.GetProperty("inputMeta").GetUInt32(), reagent,
-                mix.GetProperty("reagentMeta").GetUInt32(), output, mix.GetProperty("outputMeta").GetUInt32(), potionEntries);
+        foreach (JsonElement mix in potionMixes.EnumerateArray()) {
+            if (ReadMixItems(mix) is not { } items) continue;
+
+            AddPotion(items.Input, mix.GetProperty("inputMeta").GetUInt32(),
+                items.Reagent, mix.GetProperty("reagentMeta").GetUInt32(),
+                items.Output, mix.GetProperty("outputMeta").GetUInt32(), potionEntries);
         }
 
+        ItemType? iceBall = ItemPalette.Find("minecraft:ice_ball");
+        ItemType? redstone = ItemPalette.Find("minecraft:redstone");
         foreach (string identifier in PotionPalette.BottleIdentifiers) {
             if (ItemPalette.Find(identifier) is not { } bottle) continue;
 
-            if (ItemPalette.Find("minecraft:ice_ball") is { } iceBall)
-                AddPotion(bottle, 4, iceBall, 0, bottle, 47, potionEntries);
-            if (ItemPalette.Find("minecraft:redstone") is { } redstone)
-                AddPotion(bottle, 47, redstone, 0, bottle, 48, potionEntries);
+            if (iceBall is not null) AddPotion(bottle, 4, iceBall, 0, bottle, 47, potionEntries);
+            if (redstone is not null) AddPotion(bottle, 47, redstone, 0, bottle, 48, potionEntries);
         }
 
         JsonElement containerMixes = root.GetProperty("containerMixes");
         List<ContainerMixDataEntry> containerEntries = new(containerMixes.GetArrayLength());
         foreach (JsonElement mix in containerMixes.EnumerateArray()) {
-            if (ItemPalette.Find(mix.GetProperty("inputId").GetString()!) is not { } input ||
-                ItemPalette.Find(mix.GetProperty("reagentId").GetString()!) is not { } reagent ||
-                ItemPalette.Find(mix.GetProperty("outputId").GetString()!) is not { } output)
-                continue;
+            if (ReadMixItems(mix) is not { } items) continue;
 
-            containers.Add((input.NetworkId, reagent.NetworkId), output);
-            reagents.Add(reagent.NetworkId);
-            containerEntries.Add(new() { FromItemId = input.NetworkId, ReagentItemId = reagent.NetworkId, ToItemId = output.NetworkId });
+            int input = items.Input.NetworkId;
+            int reagent = items.Reagent.NetworkId;
+            containers.Add((input, reagent), items.Output);
+            reagents.Add(reagent);
+            containerEntries.Add(new() {
+                FromItemId = input,
+                ReagentItemId = reagent,
+                ToItemId = items.Output.NetworkId
+            });
         }
 
         packet.PotionMixes = potionEntries.ToArray();
@@ -52,6 +55,15 @@ internal sealed class BrewingPalette {
     }
 
     internal bool IsIngredient(ItemStack item) => reagents.Contains(item.Type.NetworkId);
+
+    private static (ItemType Input, ItemType Reagent, ItemType Output)? ReadMixItems(JsonElement mix) {
+        if (ItemPalette.Find(mix.GetProperty("inputId").GetString()!) is not { } input ||
+            ItemPalette.Find(mix.GetProperty("reagentId").GetString()!) is not { } reagent ||
+            ItemPalette.Find(mix.GetProperty("outputId").GetString()!) is not { } output)
+            return null;
+
+        return (input, reagent, output);
+    }
 
     internal (ItemType Type, uint Metadata)? Find(ItemStack? bottle, ItemStack ingredient) {
         if (bottle is null || !PotionPalette.Bottle(bottle.Type) || bottle.Metadata >= PotionPalette.Count) return null;
