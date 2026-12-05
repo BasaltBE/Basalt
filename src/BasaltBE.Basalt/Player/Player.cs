@@ -89,6 +89,11 @@ public sealed class Player : Entity, IDisposable {
     public void SendPacket(ReadOnlySpan<DataPacket> packets, bool reliable = true, bool immediate = false) =>
         Network.SendPacket(this, packets, reliable, immediate);
 
+    public bool QueueCommand(string command) => Network.Server.Commands.Enqueue(this, command, new CommandOriginData {
+        Uuid = ListEntry.AddEntry!.Uuid,
+        PlayerId = UniqueId
+    });
+
     public uint ShowForm(Form form) => forms.Show(form);
 
     public uint ShowForm(DataDrivenForm form) => forms.Show(form);

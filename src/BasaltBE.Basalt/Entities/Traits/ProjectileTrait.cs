@@ -418,7 +418,7 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
                         ReferenceEquals(other, owner) && ownerGraceTicks > 0 ||
                         piercedEntities?.Contains(other.RuntimeId) == true ||
                         other.Dead || other.Type is null || other is ItemEntity ||
-                        other.GetTrait<ProjectileTrait>() is not null ||
+                        other.Type.Static || other.GetTrait<ProjectileTrait>() is not null ||
                         other is Player player && (!player.Spawned || player.Disposed))
                         continue;
 

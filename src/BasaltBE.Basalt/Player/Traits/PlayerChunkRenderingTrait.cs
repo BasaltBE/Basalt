@@ -206,6 +206,37 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                         ActorData = flags,
                         Tick = other.Movement?.InputTick ?? 0
                     });
+                } else if (entity.GetTrait<PlayerAppearanceTrait>() is { SkinBytes.Length: > 0 } appearance) {
+                    string name = entity.Flags.NameTag ?? "NPC";
+                    send(new PlayerListPacket {
+                        Entries = [new PlayerListEntry {
+                            Action = PlayerListAction.Add,
+                            AddEntry = new PlayerListAddEntry {
+                                Uuid = appearance.ProfileId,
+                                ActorId = entity.UniqueId,
+                                Name = name,
+                                BuildPlatform = BuildPlatform.Win32,
+                                SkinBytes = appearance.SkinBytes
+                            }
+                        }]
+                    });
+                    send(new AddPlayerPacket {
+                        Uuid = appearance.ProfileId,
+                        Name = name,
+                        RuntimeId = entity.RuntimeId,
+                        Position = entity.Position,
+                        Rotation = entity.Rotation,
+                        HeadRotation = entity.HeadRotation,
+                        BuildPlatform = BuildPlatform.Win32,
+                        ActorData = entity.Flags.CreateSnapshot(),
+                        Abilities = new SerializedAbilitiesData { TargetPlayerRawId = entity.UniqueId }
+                    });
+                    send(new PlayerListPacket {
+                        Entries = [new PlayerListEntry {
+                            Action = PlayerListAction.Remove,
+                            RemoveEntry = new PlayerListRemoveEntry { Uuid = appearance.ProfileId }
+                        }]
+                    });
                 } else if (entity is ItemEntity item) {
                     send(new AddItemActorPacket {
                         ActorId = item.UniqueId,

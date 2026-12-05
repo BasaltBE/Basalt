@@ -139,7 +139,13 @@ public static class EntityPalette {
         List<EntityTraitFactory> factories = [];
         HashSet<Type> included = [];
         foreach (TraitRegistration registration in TraitRegistrations) {
-            if (registration.Matches(type) && included.Add(registration.TraitType)) factories.Add(registration.Factory);
+            Type traitType = registration.TraitType;
+            if (type.Static &&
+                (traitType == typeof(EntityMovementTrait) || traitType == typeof(EntityHealthTrait) ||
+                 traitType == typeof(EntityAiTrait) || traitType == typeof(EntityEffectTrait)))
+                continue;
+
+            if (registration.Matches(type) && included.Add(traitType)) factories.Add(registration.Factory);
         }
 
         EntityTraitFactory[] result = factories.ToArray();
