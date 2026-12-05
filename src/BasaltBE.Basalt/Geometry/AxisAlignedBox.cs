@@ -6,17 +6,18 @@ public readonly record struct AxisAlignedBox {
     public readonly Vector3 Minimum;
     public readonly Vector3 Maximum;
 
+    public Vector3 Center => (Minimum + Maximum) * 0.5f;
+    public Vector3 Size => Maximum - Minimum;
+
     public AxisAlignedBox(Vector3 minimum, Vector3 maximum) {
-        if (!Finite(minimum) || minimum.X > maximum.X || minimum.Y > maximum.Y || minimum.Z > maximum.Z)
+        if (!Finite(minimum) ||
+            minimum.X > maximum.X || minimum.Y > maximum.Y || minimum.Z > maximum.Z)
             throw new ArgumentOutOfRangeException(nameof(minimum));
         if (!Finite(maximum)) throw new ArgumentOutOfRangeException(nameof(maximum));
 
         Minimum = minimum;
         Maximum = maximum;
     }
-
-    public Vector3 Center => (Minimum + Maximum) * 0.5f;
-    public Vector3 Size => Maximum - Minimum;
 
     public bool Contains(Vector3 point) =>
         point.X >= Minimum.X && point.X <= Maximum.X &&
@@ -33,11 +34,6 @@ public readonly record struct AxisAlignedBox {
         Minimum.Y <= other.Maximum.Y && Maximum.Y >= other.Minimum.Y &&
         Minimum.Z <= other.Maximum.Z && Maximum.Z >= other.Minimum.Z;
 
-    public AxisAlignedBox Union(AxisAlignedBox other) => new(
-        Vector3.Min(Minimum, other.Minimum),
-        Vector3.Max(Maximum, other.Maximum)
-    );
-
     public AxisAlignedBox? Intersection(AxisAlignedBox other) {
         Vector3 minimum = Vector3.Max(Minimum, other.Minimum);
         Vector3 maximum = Vector3.Min(Maximum, other.Maximum);
@@ -45,6 +41,11 @@ public readonly record struct AxisAlignedBox {
 
         return new AxisAlignedBox(minimum, maximum);
     }
+
+    public AxisAlignedBox Union(AxisAlignedBox other) => new(
+        Vector3.Min(Minimum, other.Minimum),
+        Vector3.Max(Maximum, other.Maximum)
+    );
 
     public Vector3 ClosestPoint(Vector3 point) => Vector3.Clamp(point, Minimum, Maximum);
 
@@ -55,6 +56,7 @@ public readonly record struct AxisAlignedBox {
 
     public AxisAlignedBox Expand(float amount) {
         if (!float.IsFinite(amount) || amount < 0) throw new ArgumentOutOfRangeException(nameof(amount));
+
         return Expand(new Vector3(amount));
     }
 
@@ -87,11 +89,13 @@ public readonly record struct AxisAlignedBox {
             float inverse = 1 / delta.X;
             float first = (Minimum.X - start.X) * inverse;
             float second = (Maximum.X - start.X) * inverse;
+
             if (first > second) (first, second) = (second, first);
             if (first > entry) {
                 entry = first;
                 normal = new Vector3(delta.X > 0 ? -1 : 1, 0, 0);
             }
+
             exit = Math.Min(exit, second);
             if (entry > exit) {
                 fraction = 0;
@@ -110,11 +114,13 @@ public readonly record struct AxisAlignedBox {
             float inverse = 1 / delta.Y;
             float first = (Minimum.Y - start.Y) * inverse;
             float second = (Maximum.Y - start.Y) * inverse;
+
             if (first > second) (first, second) = (second, first);
             if (first > entry) {
                 entry = first;
                 normal = new Vector3(0, delta.Y > 0 ? -1 : 1, 0);
             }
+
             exit = Math.Min(exit, second);
             if (entry > exit) {
                 fraction = 0;
@@ -133,11 +139,13 @@ public readonly record struct AxisAlignedBox {
             float inverse = 1 / delta.Z;
             float first = (Minimum.Z - start.Z) * inverse;
             float second = (Maximum.Z - start.Z) * inverse;
+
             if (first > second) (first, second) = (second, first);
             if (first > entry) {
                 entry = first;
                 normal = new Vector3(0, 0, delta.Z > 0 ? -1 : 1);
             }
+
             exit = Math.Min(exit, second);
             if (entry > exit) {
                 fraction = 0;
@@ -150,7 +158,13 @@ public readonly record struct AxisAlignedBox {
         return true;
     }
 
-    public bool IntersectsRay(Vector3 origin, Vector3 direction, float maxDistance, out float distance, out Vector3 normal) {
+    public bool IntersectsRay(
+        Vector3 origin,
+        Vector3 direction,
+        float maxDistance,
+        out float distance,
+        out Vector3 normal
+    ) {
         if (!Finite(origin)) throw new ArgumentOutOfRangeException(nameof(origin));
         if (!Finite(direction)) throw new ArgumentOutOfRangeException(nameof(direction));
         if (!float.IsFinite(maxDistance) || maxDistance < 0) throw new ArgumentOutOfRangeException(nameof(maxDistance));
@@ -168,11 +182,13 @@ public readonly record struct AxisAlignedBox {
             float inverse = 1 / direction.X;
             float first = (Minimum.X - origin.X) * inverse;
             float second = (Maximum.X - origin.X) * inverse;
+
             if (first > second) (first, second) = (second, first);
             if (first > entry) {
                 entry = first;
                 normal = new Vector3(direction.X > 0 ? -1 : 1, 0, 0);
             }
+
             exit = Math.Min(exit, second);
             if (entry > exit) {
                 distance = 0;
@@ -191,11 +207,13 @@ public readonly record struct AxisAlignedBox {
             float inverse = 1 / direction.Y;
             float first = (Minimum.Y - origin.Y) * inverse;
             float second = (Maximum.Y - origin.Y) * inverse;
+
             if (first > second) (first, second) = (second, first);
             if (first > entry) {
                 entry = first;
                 normal = new Vector3(0, direction.Y > 0 ? -1 : 1, 0);
             }
+
             exit = Math.Min(exit, second);
             if (entry > exit) {
                 distance = 0;
@@ -214,11 +232,13 @@ public readonly record struct AxisAlignedBox {
             float inverse = 1 / direction.Z;
             float first = (Minimum.Z - origin.Z) * inverse;
             float second = (Maximum.Z - origin.Z) * inverse;
+
             if (first > second) (first, second) = (second, first);
             if (first > entry) {
                 entry = first;
                 normal = new Vector3(0, 0, direction.Z > 0 ? -1 : 1);
             }
+
             exit = Math.Min(exit, second);
             if (entry > exit) {
                 distance = 0;
