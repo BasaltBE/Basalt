@@ -48,79 +48,81 @@ public sealed class WorldsCommand : Command {
 
         if (context.Parameters[0].Name != "action") return new(false, $"§c{GetUsage()}§r");
 
-        if (context.Get<string>("action") == "create" && context.Parameters.Length == 2) {
-            string name = context.Get<string>("name");
-
-            try {
-                context.Server.CreateWorld(
-                    name,
-                    static world => world.CreateDimension("minecraft:overworld", DimensionType.Overworld),
-                    providerName: context.Server.Properties.WorldProvider
-                );
-            } catch (Exception error) when (
-                error is ArgumentException or InvalidOperationException or KeyNotFoundException or IOException or UnauthorizedAccessException
-            ) {
-                return new(false, $"§c{error.Message}§r");
-            }
-
-            return new(true, $"§7Created world §a{name}§7.§r");
-        }
-
-        if (context.Get<string>("action") == "dimension" && context.Parameters.Length == 6) {
-            World targetWorld;
-            try {
-                targetWorld = context.Server.GetWorld(context.Get<string>("world"));
-            } catch (KeyNotFoundException) {
-                return new(false, "§cThat world is not loaded.§r");
-            }
-
-            DimensionType type = Enum.Parse<DimensionType>(context.Get<string>("type"), ignoreCase: true);
-            string dimensionIdentifier = context.Get<string>("id");
-
-            try {
-                targetWorld.CreateDimension(dimensionIdentifier, type, context.Get<string>("generator"));
-            } catch (Exception error) when (
-                error is ArgumentException or InvalidOperationException or KeyNotFoundException
-            ) {
-                return new(false, $"§c{error.Message}§r");
-            }
-
-            return new(true, $"§7Added dimension §a{dimensionIdentifier} §7({context.Get<string>("type")}) to §a{targetWorld.Identifier}§7.§r");
-        }
-
-        if (context.Get<string>("action") == "tp" && context.Parameters.Length == 3) {
-            if (context.Player is not { Spawned: true, Disposed: false } player)
-                return new(false, "§cOnly a spawned player can switch worlds.§r");
-
-            World world;
-            try {
-                world = context.Server.LoadWorld(context.Get<string>("world"),
-                    static loaded => loaded.CreateDimension("minecraft:overworld", DimensionType.Overworld));
-            } catch (Exception error) when (
-                error is ArgumentException or InvalidOperationException or KeyNotFoundException or IOException or UnauthorizedAccessException
-            ) {
-                return new(false, $"§c{error.Message}§r");
-            }
-
-            Dimension? dimension = context.Arguments[2] is string identifier
-                ? world.GetDimension(identifier)
-                : world.GetDimension(DimensionType.Overworld);
-            if (dimension is null && context.Arguments[2] is null)
-                foreach (Dimension candidate in world.Dimensions.Values) {
-                    dimension = candidate;
-                    break;
-                }
-
-            if (dimension is null) return new(false, "§cThat dimension is not configured in the world.§r");
-
-            if (ReferenceEquals(player.Dimension, dimension))
-                return new(true, $"§7You are already in §a{world.Identifier}/{dimension.Identifier}§7.§r");
-
-            player.TransferTo(dimension);
-            return new(true, $"§7Moved to §a{world.Identifier}/{dimension.Identifier}§7.§r");
-        }
+        string action = context.Get<string>("action");
+        if (action == "create" && context.Parameters.Length == 2) return CreateWorld(context);
+        if (action == "dimension" && context.Parameters.Length == 6) return AddDimension(context);
+        if (action == "tp" && context.Parameters.Length == 3) return TeleportPlayer(context);
 
         return new(false, $"§c{GetUsage()}§r");
+    }
+
+    private static CommandResult CreateWorld(CommandContext context) {
+        string name = context.Get<string>("name");
+
+        try {
+            context.Server.CreateWorld(
+                name,
+                static world => world.CreateDimension("minecraft:overworld", DimensionType.Overworld),
+                providerName: context.Server.Properties.WorldProvider
+            );
+        } catch (Exception error) when (
+            error is ArgumentException or InvalidOperationException or KeyNotFoundException or IOException or UnauthorizedAccessException
+        ) {
+            return new(false, $"§c{error.Message}§r");
+        }
+
+        return new(true, $"§7Created world §a{name}§7.§r");
+    }
+
+    private static CommandResult AddDimension(CommandContext context) {
+        World targetWorld;
+        try {
+            targetWorld = context.Server.GetWorld(context.Get<string>("world"));
+        } catch (KeyNotFoundException) {
+            return new(false, "§cThat world is not loaded.§r");
+        }
+
+        DimensionType type = Enum.Parse<DimensionType>(context.Get<string>("type"), ignoreCase: true);
+        string dimensionIdentifier = context.Get<string>("id");
+
+        try {
+            targetWorld.CreateDimension(dimensionIdentifier, type, context.Get<string>("generator"));
+        } catch (Exception error) when (
+            error is ArgumentException or InvalidOperationException or KeyNotFoundException
+        ) {
+            return new(false, $"§c{error.Message}§r");
+        }
+
+        return new(true, $"§7Added dimension §a{dimensionIdentifier} §7({context.Get<string>("type")}) to §a{targetWorld.Identifier}§7.§r");
+    }
+
+    private static CommandResult TeleportPlayer(CommandContext context) {
+        if (context.Player is not { Spawned: true, Disposed: false } player)
+            return new(false, "§cOnly a spawned player can switch worlds.§r");
+
+        World world;
+        try {
+            world = context.Server.LoadWorld(context.Get<string>("world"),
+                static loaded => loaded.CreateDimension("minecraft:overworld", DimensionType.Overworld));
+        } catch (Exception error) when (
+            error is ArgumentException or InvalidOperationException or KeyNotFoundException or IOException or UnauthorizedAccessException
+        ) {
+            return new(false, $"§c{error.Message}§r");
+        }
+
+        string? identifier = context.Get<string?>("dimension");
+        Dimension? dimension = identifier is not null
+            ? world.GetDimension(identifier)
+            : world.GetDimension(DimensionType.Overworld);
+        if (dimension is null && identifier is null) dimension = world.Dimensions.Values.FirstOrDefault();
+
+        if (dimension is null) return new(false, "§cThat dimension is not configured in the world.§r");
+
+        if (ReferenceEquals(player.Dimension, dimension))
+            return new(true, $"§7You are already in §a{world.Identifier}/{dimension.Identifier}§7.§r");
+
+        player.TransferTo(dimension);
+        return new(true, $"§7Moved to §a{world.Identifier}/{dimension.Identifier}§7.§r");
     }
 
     private static CommandResult ListWorlds(Server server) {

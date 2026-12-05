@@ -15,8 +15,8 @@ public sealed class EntitySelector {
     private char kind;
     private string? name;
     private List<(string Key, string Value, bool Negated)>? filters;
-    private Vector3 origin;
-    private Vector3 extent;
+    private Vector3 origin = Vector3.Zero;
+    private Vector3 extent = Vector3.Zero;
     private byte originAxes;
     private byte extentAxes;
     private float minimumRadius;
@@ -25,8 +25,8 @@ public sealed class EntitySelector {
 
     public static bool Parse(ReadOnlySpan<char> text, out EntitySelector? selector) {
         selector = null;
-        if (text.IsEmpty)
-            return false;
+        if (text.IsEmpty) return false;
+
         if (text.Length == 2 && text[0] == '@') {
             selector = text[1] switch {
                 's' => Self,
@@ -75,47 +75,63 @@ public sealed class EntitySelector {
             if (rawValue.IsEmpty)
                 return false;
 
-            if (key is "name" or "type" or "family") {
-                string value = CommandReader.Text(rawValue);
-                if (value.Length == 0)
-                    return false;
-                if (key == "type" && !value.Contains(':')) value = "minecraft:" + value;
-                (parsed.filters ??= []).Add((key, value, negated));
-            }
-            else {
-                if (negated || !keys.Add(key))
-                    return false;
-                if (key == "c") {
-                    if (!int.TryParse(rawValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out parsed.count) ||
-                        parsed.count == 0 || parsed.count < -1024 || parsed.count > 1024)
-                        return false;
-                }
-                else {
-                    if (!float.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out float number) ||
-                        !float.IsFinite(number) || MathF.Abs(number) > 30_000_000)
-                        return false;
-                    switch (key) {
-                        case "x": parsed.origin.X = number; parsed.originAxes |= 1; break;
-                        case "y": parsed.origin.Y = number; parsed.originAxes |= 2; break;
-                        case "z": parsed.origin.Z = number; parsed.originAxes |= 4; break;
-                        case "dx": parsed.extent.X = number; parsed.extentAxes |= 1; break;
-                        case "dy": parsed.extent.Y = number; parsed.extentAxes |= 2; break;
-                        case "dz": parsed.extent.Z = number; parsed.extentAxes |= 4; break;
-                        case "r" when number >= 0: parsed.maximumRadius = number; break;
-                        case "rm" when number >= 0: parsed.minimumRadius = number; break;
-                        default: return false;
-                    }
-                }
-            }
+            if (!parsed.ParseFilter(key, rawValue, negated, keys)) return false;
+
             if (end == remaining.Length)
                 break;
             remaining = remaining[(end + 1)..].Trim();
             if (remaining.IsEmpty)
                 return false;
         }
-        if (parsed.minimumRadius > parsed.maximumRadius)
-            return false;
+
+        if (parsed.minimumRadius > parsed.maximumRadius) return false;
+
         selector = parsed;
+        return true;
+    }
+
+    private bool ParseFilter(string key, ReadOnlySpan<char> rawValue, bool negated, HashSet<string> keys) {
+        if (key is "name" or "type" or "family") {
+            string value = CommandReader.Text(rawValue);
+            if (value.Length == 0) return false;
+
+            if (key == "type" && !value.Contains(':')) value = "minecraft:" + value;
+            (filters ??= []).Add((key, value, negated));
+            return true;
+        }
+
+        if (negated || !keys.Add(key)) return false;
+        if (key == "c")
+            return int.TryParse(rawValue, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out count) &&
+                count is >= -1024 and <= 1024 and not 0;
+
+        if (!float.TryParse(rawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out float number) ||
+            !float.IsFinite(number) || MathF.Abs(number) > 30_000_000)
+            return false;
+
+        if (key is "r" or "rm") {
+            if (number < 0) return false;
+
+            if (key == "r") maximumRadius = number;
+            else minimumRadius = number;
+            return true;
+        }
+
+        bool extentKey = key.Length == 2 && key[0] == 'd';
+        if (key.Length != 1 && !extentKey) return false;
+
+        int axis = key[^1] - 'x';
+        if ((uint)axis > 2) return false;
+
+        byte mask = (byte)(1 << axis);
+        if (extentKey) {
+            extent[axis] = number;
+            extentAxes |= mask;
+        } else {
+            origin[axis] = number;
+            originAxes |= mask;
+        }
+
         return true;
     }
 
@@ -127,12 +143,12 @@ public sealed class EntitySelector {
         Player? sender = context.Player;
         bool spatial = originAxes != 0 || extentAxes != 0 || minimumRadius != 0 || maximumRadius != float.MaxValue ||
             kind == 'p' || count != 0;
-        if (spatial && sender is null && originAxes != 7)
-            return [];
+        if (spatial && sender is null && originAxes != 7) return [];
+
         Vector3 center = new(sender?.Position.X ?? 0, sender?.Position.Y ?? 0, sender?.Position.Z ?? 0);
-        if ((originAxes & 1) != 0) center.X = origin.X;
-        if ((originAxes & 2) != 0) center.Y = origin.Y;
-        if ((originAxes & 4) != 0) center.Z = origin.Z;
+        for (int axis = 0; axis < 3; axis++)
+            if ((originAxes & (1 << axis)) != 0) center[axis] = origin[axis];
+
         if (kind == 's')
             return sender is { Spawned: true, Disposed: false } && Matches(sender, center) ? [sender] : [];
 
@@ -155,13 +171,13 @@ public sealed class EntitySelector {
                     if (kind == 'r') {
                         if (Random.Shared.Next(++matches) == 0)
                             selected = entity;
+                        continue;
                     }
-                    else {
-                        float distance = Distance(entity, center);
-                        if (selected is null || (count < 0 ? distance > selectedDistance : distance < selectedDistance)) {
-                            selected = entity;
-                            selectedDistance = distance;
-                        }
+
+                    float distance = Distance(entity, center);
+                    if (selected is null || (count < 0 ? distance > selectedDistance : distance < selectedDistance)) {
+                        selected = entity;
+                        selectedDistance = distance;
                     }
                 }
             }
@@ -172,9 +188,9 @@ public sealed class EntitySelector {
             return [];
         if (kind == 'r')
             Random.Shared.Shuffle(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(found));
-        else if (kind == 'p' || count != 0) {
+        else if (kind == 'p' || count != 0)
             found.Sort(new SelectorDistanceComparer(center, count < 0));
-        }
+
         int limit = count == 0 ? (kind is 'p' or 'r' ? 1 : found.Count) : Math.Abs(count);
         if (found.Count > limit)
             found.RemoveRange(limit, found.Count - limit);
@@ -184,6 +200,7 @@ public sealed class EntitySelector {
     private bool Matches(Entity entity, Vector3 center) {
         if (entity is Player { Spawned: false } or Player { Disposed: true })
             return false;
+
         if (filters is not null) {
             foreach ((string key, string value, bool negated) in filters) {
                 bool matches = key switch {
@@ -196,17 +213,18 @@ public sealed class EntitySelector {
                     return false;
             }
         }
+
         if (minimumRadius != 0 || maximumRadius != float.MaxValue) {
             float distance = Distance(entity, center);
             if (distance < minimumRadius * minimumRadius || distance > (double)maximumRadius * maximumRadius)
                 return false;
         }
+        if (extentAxes == 0) return true;
+
         Vector3 delta = new(entity.Position.X - center.X, entity.Position.Y - center.Y, entity.Position.Z - center.Z);
-        if (extentAxes != 0 && (delta.X < MathF.Min(0, extent.X) || delta.X >= MathF.Max(0, extent.X) + 1 ||
+        return !(delta.X < MathF.Min(0, extent.X) || delta.X >= MathF.Max(0, extent.X) + 1 ||
             delta.Y < MathF.Min(0, extent.Y) || delta.Y >= MathF.Max(0, extent.Y) + 1 ||
-            delta.Z < MathF.Min(0, extent.Z) || delta.Z >= MathF.Max(0, extent.Z) + 1))
-            return false;
-        return true;
+            delta.Z < MathF.Min(0, extent.Z) || delta.Z >= MathF.Max(0, extent.Z) + 1);
     }
 
     private static float Distance(Entity entity, Vector3 center) =>

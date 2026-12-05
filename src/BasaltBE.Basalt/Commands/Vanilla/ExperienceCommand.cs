@@ -31,8 +31,8 @@ public sealed class ExperienceCommand : Command {
     public override CommandResult Execute(CommandContext context) {
         string action = context.Get<string>("action").ToLowerInvariant();
         Entity[] targets = context.Get<Entity[]>("target");
-        bool hasAmount = Array.Exists(context.Parameters, static parameter => parameter.Name == "amount");
-        int amount = context.Get("amount", 0);
+        int? suppliedAmount = context.Get<int?>("amount");
+        int amount = suppliedAmount.GetValueOrDefault();
         string unit = context.Get("unit", action == "query" ? string.Empty : "points").ToLowerInvariant();
 
         if (targets.Length == 0) return new(false, "§cNo players matched the target.§r");
@@ -42,7 +42,7 @@ public sealed class ExperienceCommand : Command {
 
         if (unit is not ("points" or "levels")) return new(false, "§cUse points or levels.§r");
 
-        if ((action == "query") == hasAmount) return new(false, "§cQuery requires a unit. Add and set require an amount.§r");
+        if ((action == "query") == suppliedAmount.HasValue) return new(false, "§cQuery requires a unit. Add and set require an amount.§r");
 
         if (action == "set" && amount < 0) return new(false, "§cExperience cannot be set below zero.§r");
 
@@ -65,7 +65,7 @@ public sealed class ExperienceCommand : Command {
                     $"§a{player.Username} §7has §a{(unit == "levels" ? experience.Level : experience.Points)} §7{unit}.§r"
                 ));
 
-            changed.Add(player.Username);
+                changed.Add(player.Username);
                 continue;
             }
 

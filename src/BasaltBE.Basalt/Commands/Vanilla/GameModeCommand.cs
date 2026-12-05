@@ -14,15 +14,9 @@ public sealed class GameModeCommand : Command {
     }
 
     public override CommandResult Execute(CommandContext context) {
-        string mode = context.Get<string>("mode").ToLowerInvariant();
-        GameType gameType = mode switch {
-            "s" or "survival" => GameType.Survival,
-            "c" or "creative" => GameType.Creative,
-            "a" or "adventure" => GameType.Adventure,
-            "sp" or "spectator" => GameType.Spectator,
-            _ => GameType.Undefined
-        };
-        if (gameType == GameType.Undefined) return new(false, $"§cGame mode '{mode}' is invalid.§r");
+        string mode = context.Get<string>("mode");
+        GameType gameType = GameType.FromString(mode);
+        if (gameType == GameType.Undefined) return new(false, $"§cGame mode '{mode.ToLowerInvariant()}' is invalid.§r");
 
         Entity[]? selected = context.Get<Entity[]?>("player");
         if (selected is null && context.Player is { } executor) selected = [executor];

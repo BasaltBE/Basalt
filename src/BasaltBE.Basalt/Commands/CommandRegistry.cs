@@ -91,33 +91,30 @@ public sealed class CommandRegistry(Server server) {
             CommandContext context = new(executor);
 
             foreach (CommandOverload overload in definition.Overloads) {
-                CommandReader arguments = reader;
-                context.Parameters = overload.Parameters;
-                context.Arguments = overload.Parameters.Length == 0 ? [] : new object?[overload.Parameters.Length];
-                bool valid = true;
-
-                for (int index = 0; index < overload.Parameters.Length; index++) {
-                    CommandParameter parameter = overload.Parameters[index];
-                    if (arguments.Complete && parameter.Optional) break;
-
-                    try {
-                        if (!parameter.Parser.Parse(context, ref arguments, out context.Arguments[index])) {
-                            valid = false;
-                            break;
-                        }
-                    } catch (JsonException) {
-                        valid = false;
-                        break;
-                    }
-                }
-
-                if (valid && arguments.Complete) return definition.Execute(context);
+                if (ParseOverload(context, overload, reader)) return definition.Execute(context);
             }
 
             return new(false, $"§cUsage: {definition.GetUsage()}§r");
         } finally {
             if (exclusive) server.Gameplay.ExitWriteLock();
         }
+    }
+
+    private static bool ParseOverload(CommandContext context, CommandOverload overload, CommandReader arguments) {
+        context.Parameters = overload.Parameters;
+        context.Arguments = overload.Parameters.Length == 0 ? [] : new object?[overload.Parameters.Length];
+
+        try {
+            for (int index = 0; index < overload.Parameters.Length; index++) {
+                CommandParameter parameter = overload.Parameters[index];
+                if (arguments.Complete && parameter.Optional) return true;
+                if (!parameter.Parser.Parse(context, ref arguments, out context.Arguments[index])) return false;
+            }
+        } catch (JsonException) {
+            return false;
+        }
+
+        return arguments.Complete;
     }
 
     private const int MaximumCachedCatalogs = 64;

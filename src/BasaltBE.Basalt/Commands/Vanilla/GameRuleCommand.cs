@@ -19,8 +19,7 @@ public sealed class GameRuleCommand : Command {
 
         World world = context.Player?.Dimension.World ?? context.Server.GetWorld();
 
-        if (Array.Exists(context.Parameters, static parameter => parameter.Name == "value")) {
-            bool value = context.Get<bool>("value");
+        if (context.Get<bool?>("value") is { } value) {
             bool changed = world.GameRules.Set(rule, value);
             string state = value ? "true" : "false";
             return new(true, changed

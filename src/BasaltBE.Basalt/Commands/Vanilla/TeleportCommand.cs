@@ -17,26 +17,20 @@ public sealed class TeleportCommand : Command {
     }
 
     public override CommandResult Execute(CommandContext context) {
-        Entity[]? selected = null;
-        foreach (CommandParameter parameter in context.Parameters)
-            if (parameter.Name == "victim") selected = context.Get<Entity[]?>("victim");
+        Entity[]? selected = context.Get<Entity[]?>("victim");
         if (selected is null && context.Player is { } sender) selected = [sender];
         if (selected is null || selected.Length == 0) return new(false, "§cNo entities matched the target.§r");
 
         Dimension? dimension = null;
-        Vec3? position = null;
+        Vec3? position = context.Get<Vec3?>("position");
         string? destinationName = null;
-        foreach (CommandParameter parameter in context.Parameters) {
-            if (parameter.Name == "destination") {
-                Entity[] destinations = context.Get<Entity[]>("destination");
-                if (destinations.Length != 1 || destinations[0] is not Player destination)
-                    return new(false, "§cSelect one destination player.§r");
+        if (context.Get<Entity[]?>("destination") is { } destinations) {
+            if (destinations.Length != 1 || destinations[0] is not Player destination)
+                return new(false, "§cSelect one destination player.§r");
 
-                dimension = destination.Dimension;
-                position = new Vec3 { X = destination.Position.X, Y = destination.Position.Y, Z = destination.Position.Z };
-                destinationName = destination.Username;
-            }
-            if (parameter.Name == "position") position = context.Get<Vec3>("position");
+            dimension = destination.Dimension;
+            position = new Vec3 { X = destination.Position.X, Y = destination.Position.Y, Z = destination.Position.Z };
+            destinationName = destination.Username;
         }
 
         if (position is null || MathF.Abs(position.X) > 30_000_000 || MathF.Abs(position.Y) > 30_000_000 ||
