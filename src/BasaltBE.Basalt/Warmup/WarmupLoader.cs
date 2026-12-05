@@ -148,7 +148,8 @@ public static class WarmupLoader {
 
     public static void PrepareMethod(MethodBase method, params ReadOnlySpan<RuntimeTypeHandle> instantiation) {
         ArgumentNullException.ThrowIfNull(method);
-        if (method.IsAbstract || method.IsGenericMethodDefinition || method.ContainsGenericParameters) {
+        if (method.IsAbstract || method.IsGenericMethodDefinition || method.ContainsGenericParameters ||
+            (method.Attributes & MethodAttributes.PinvokeImpl) != 0) {
             return;
         }
 
