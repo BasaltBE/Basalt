@@ -268,37 +268,16 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
 
         Vector3 start = new(Entity.Position.X, Entity.Position.Y + Entity.CollisionHeight * 0.5f, Entity.Position.Z);
         Vector3 end = start + velocity;
-        float radius = Entity.CollisionWidth * 0.5f;
-        int minChunkX = (int)MathF.Floor(MathF.Min(start.X, end.X) - radius) >> 4;
-        int maxChunkX = (int)MathF.Floor(MathF.Max(start.X, end.X) + radius) >> 4;
-        int minChunkZ = (int)MathF.Floor(MathF.Min(start.Z, end.Z) - radius) >> 4;
-        int maxChunkZ = (int)MathF.Floor(MathF.Max(start.Z, end.Z) + radius) >> 4;
-        bool terrainReady = true;
-        for (int x = minChunkX; x <= maxChunkX; x++) {
-            for (int z = minChunkZ; z <= maxChunkZ; z++) {
-                if (dimension.GetChunk(x, z) is not null) continue;
-
-                dimension.Request(x, z);
-                terrainReady = false;
-            }
-        }
-
-        if (!terrainReady) return;
+        if (!LoadFlightTerrain(dimension, start, end)) return;
 
         float? blockTime = FindBlockHit(dimension, start, end, out var hitBlock);
         while (!tridentHit && FindEntityHit(dimension, start, end, blockTime, out float entityTime) is { } target) {
-            Entity.Position.X = start.X + velocity.X * entityTime;
-            Entity.Position.Y = start.Y + velocity.Y * entityTime - Entity.CollisionHeight * 0.5f;
-            Entity.Position.Z = start.Z + velocity.Z * entityTime;
-            Entity.OnMove();
+            MoveToImpact(start, velocity, entityTime);
             if (!HitEntity(dimension, target, velocity)) return;
         }
 
         if (blockTime is { } hitTime) {
-            Entity.Position.X = start.X + velocity.X * hitTime;
-            Entity.Position.Y = start.Y + velocity.Y * hitTime - Entity.CollisionHeight * 0.5f;
-            Entity.Position.Z = start.Z + velocity.Z * hitTime;
-            Entity.OnMove();
+            MoveToImpact(start, velocity, hitTime);
             HitBlock(dimension, hitBlock);
             return;
         }
@@ -316,6 +295,32 @@ public sealed partial class ProjectileTrait(Entity entity) : EntityTrait(entity)
         movement.Motion.X = velocity.X;
         movement.Motion.Y = velocity.Y;
         movement.Motion.Z = velocity.Z;
+    }
+
+    private void MoveToImpact(Vector3 start, Vector3 velocity, float time) {
+        Entity.Position.X = start.X + velocity.X * time;
+        Entity.Position.Y = start.Y + velocity.Y * time - Entity.CollisionHeight * 0.5f;
+        Entity.Position.Z = start.Z + velocity.Z * time;
+        Entity.OnMove();
+    }
+
+    private bool LoadFlightTerrain(Dimension dimension, Vector3 start, Vector3 end) {
+        float radius = Entity.CollisionWidth * 0.5f;
+        int minChunkX = (int)MathF.Floor(MathF.Min(start.X, end.X) - radius) >> 4;
+        int maxChunkX = (int)MathF.Floor(MathF.Max(start.X, end.X) + radius) >> 4;
+        int minChunkZ = (int)MathF.Floor(MathF.Min(start.Z, end.Z) - radius) >> 4;
+        int maxChunkZ = (int)MathF.Floor(MathF.Max(start.Z, end.Z) + radius) >> 4;
+        bool terrainReady = true;
+        for (int x = minChunkX; x <= maxChunkX; x++) {
+            for (int z = minChunkZ; z <= maxChunkZ; z++) {
+                if (dimension.GetChunk(x, z) is not null) continue;
+
+                dimension.Request(x, z);
+                terrainReady = false;
+            }
+        }
+
+        return terrainReady;
     }
 
     private float? FindBlockHit(Dimension dimension, Vector3 start, Vector3 end, out (int X, int Y, int Z) hitBlock) {
