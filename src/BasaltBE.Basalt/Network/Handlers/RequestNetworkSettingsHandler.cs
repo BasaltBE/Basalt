@@ -23,17 +23,7 @@ internal sealed class RequestNetworkSettingsHandler(NetworkManager network) {
 
         if (packet.ClientNetworkVersion < BedrockProtocol.MinimumProtocolVersion ||
             packet.ClientNetworkVersion > BedrockProtocol.ProtocolVersion) {
-            bool outdatedClient = packet.ClientNetworkVersion < BedrockProtocol.MinimumProtocolVersion;
-            string message = outdatedClient
-                ? $"Outdated client. Please use Minecraft {BedrockProtocol.MinecraftVersion}."
-                : $"Outdated server. Please use Minecraft {BedrockProtocol.MinecraftVersion}.";
-
-            network.SendPacket(peer, new DisconnectPacket {
-                Reason = outdatedClient ? DisconnectFailReason.OutdatedClient : DisconnectFailReason.OutdatedServer,
-                Message = message,
-                FilteredMessage = message
-            }, compress: false);
-            Logger.Scoped("Network").Warn($"Rejected unsupported Bedrock protocol {packet.ClientNetworkVersion}.");
+            network.RejectProtocol(peer, packet.ClientNetworkVersion);
             return;
         }
 

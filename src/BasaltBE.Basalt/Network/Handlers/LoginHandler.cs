@@ -42,10 +42,14 @@ internal sealed class LoginHandler(NetworkManager network) {
 
     public void Handle(NetworkPeer peer, Player? player, LoginPacket packet) {
         using ProfilerZone zone = Profiler.Zone("Network.Login");
-        if (player is not null || !network.CompressionNegotiated(peer) ||
-            packet.ClientNetworkVersion < BedrockProtocol.MinimumProtocolVersion ||
-            packet.ClientNetworkVersion > BedrockProtocol.ProtocolVersion)
+        if (player is not null || !network.CompressionNegotiated(peer))
             throw new InvalidDataException("Bedrock Login arrived outside the expected connection state.");
+
+        if (packet.ClientNetworkVersion < BedrockProtocol.MinimumProtocolVersion ||
+            packet.ClientNetworkVersion > BedrockProtocol.ProtocolVersion) {
+            network.RejectProtocol(peer, packet.ClientNetworkVersion);
+            return;
+        }
 
         QueueLoginAuthentication(peer, packet.ConnectionRequest);
     }
@@ -190,7 +194,15 @@ internal sealed class LoginHandler(NetworkManager network) {
             long registered = Stopwatch.GetTimestamp();
             player.SendPacket(new PlayStatusPacket { Status = PlayStatus.LoginSuccess });
             long loginSent = Stopwatch.GetTimestamp();
-            if (network.Server.Events.HasSubscribers<PlayerJoinEvent>()) network.Server.Events.Emit(new PlayerJoinEvent(player));
+            PlayerJoinEvent joined = new(player);
+            if (network.Server.Events.HasSubscribers<PlayerJoinEvent>()) network.Server.Events.Emit(joined);
+            if (!joined.IsCanceled() && joined.Message is { Length: > 0 } message && !player.Disposed) {
+                network.Server.Broadcast(new TextPacket {
+                    Type = TextMessageType.Raw,
+                    Message = message
+                });
+            }
+
             long completed = Stopwatch.GetTimestamp();
             Logger.Scoped("Network").Info($"Player {player.Username} Logged in.");
             if (Stopwatch.GetElapsedTime(started, completed).TotalMilliseconds >= 50) {

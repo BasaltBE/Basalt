@@ -20,6 +20,7 @@ using BasaltBE.Logging;
 using BasaltBE.Network;
 using BasaltBE.Network.Enums;
 using BasaltBE.Network.Types;
+using BasaltBE.Protocol;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Attributes;
 using BasaltBE.Protocol.Packets;
@@ -62,6 +63,7 @@ public sealed class NetworkManager : IDisposable {
         internal int Messages;
         internal long Bytes;
         internal int Closed;
+        internal bool ProtocolRejected;
     }
 
     internal sealed class OutgoingPacketQueue : IDisposable {
@@ -332,6 +334,29 @@ public sealed class NetworkManager : IDisposable {
 
     internal void Disconnect(NetworkPeer peer) => transport.Disconnect(peer);
 
+    internal void RejectProtocol(NetworkPeer peer, int clientVersion) {
+        if (inbound.TryGetValue(peer, out InboundConnection? connection))
+            Volatile.Write(ref connection.ProtocolRejected, true);
+
+        int minimum = BedrockProtocol.MinimumProtocolVersion;
+        int maximum = BedrockProtocol.ProtocolVersion;
+        string supported = minimum == maximum ? $"{maximum}" : $"{minimum}–{maximum}";
+        Logger.Scoped("Network").Error(
+            $"Client protocol {clientVersion} is unsupported. Server protocol: {supported}."
+        );
+
+        bool outdatedClient = clientVersion < minimum;
+        string message = outdatedClient
+            ? $"Update Minecraft to {BedrockProtocol.MinecraftVersion} to join."
+            : $"This server requires Minecraft {BedrockProtocol.MinecraftVersion}.";
+
+        SendPacket(peer, new DisconnectPacket {
+            Reason = outdatedClient ? DisconnectFailReason.OutdatedClient : DisconnectFailReason.OutdatedServer,
+            Message = message,
+            FilteredMessage = message
+        }, compress: CompressionNegotiated(peer));
+    }
+
     internal void SendPacket(
         NetworkPeer peer,
         DataPacket packet,
@@ -492,6 +517,8 @@ public sealed class NetworkManager : IDisposable {
             world.Enqueue(message);
             return false;
         }
+        if (Volatile.Read(ref connection.ProtocolRejected)) return false;
+
         int length = message.Payload.Length;
         int messages = Interlocked.Increment(ref connection.Messages);
         long bytes = Interlocked.Add(ref connection.Bytes, length);
@@ -538,6 +565,9 @@ public sealed class NetworkManager : IDisposable {
         }
 
         Player? player = players.GetValueOrDefault(message.Peer);
+        InboundConnection? connection = player is null ? inbound.GetValueOrDefault(message.Peer) : null;
+        if (connection is not null && Volatile.Read(ref connection.ProtocolRejected)) return;
+
         byte[]? decompressed = null;
         uint? currentPacketId = null;
         ReadOnlyMemory<byte> currentPacketPayload = default;
@@ -603,7 +633,10 @@ public sealed class NetworkManager : IDisposable {
                     continue;
                 }
 
-                if (player is null) player = players.GetValueOrDefault(message.Peer);
+                if (player is null) {
+                    if (connection is not null && Volatile.Read(ref connection.ProtocolRejected)) break;
+                    player = players.GetValueOrDefault(message.Peer);
+                }
                 else if (!Volatile.Read(ref player.NetworkConnected)) break;
             }
         } catch (PeerDisconnectedException) {
