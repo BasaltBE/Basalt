@@ -11,6 +11,8 @@ using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.LootTables;
+using BasaltBE.Basalt.Worlds;
+using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Types;
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Protocol.Enums;
@@ -496,108 +498,7 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         }
 
         if (death is not null) {
-            if (!survived) {
-                Entity.Dead = true;
-                Entity.OnDeath(death);
-            }
-            if (!survived && death.Message is { Length: > 0 } message && Entity.SpawnedDimension is { } deathDimension &&
-                deathDimension.World?.GameRules.Get(GameRule.ShowDeathMessages) != false) {
-                Server? server = (Entity as Player)?.Network.Server ?? deathDimension.World?.Server;
-                server?.Broadcast(new TextPacket {
-                    Type = death.LocalizeMessage ? TextMessageType.Translate : TextMessageType.Raw,
-                    Localize = death.LocalizeMessage,
-                    Message = message,
-                    Parameters = death.MessageParameters
-                });
-            }
-
-            if (Entity is Player player && Entity.SpawnedDimension is { } playerDimension) {
-                playerDimension.Broadcast(new ActorEventPacket {
-                    TargetRuntimeId = Entity.RuntimeId,
-                    Event = ActorEvent.Death
-                }, Entity);
-                foreach (Player viewer in playerDimension.GetPlayers())
-                    viewer.GetTrait<PlayerChunkRenderingTrait>()?.RemoveEntity(Entity);
-                player.SendPacket(new RespawnPacket {
-                    Position = playerDimension.SpawnPosition,
-                    State = PlayerRespawnState.SearchingForSpawn,
-                    RuntimeId = player.RuntimeId
-                });
-
-                if (player.GameType is GameType.Survival or GameType.Adventure &&
-                    playerDimension.World?.GameRules.Get(GameRule.KeepInventory) != true) {
-                    player.OpenedContainer?.Close(player);
-                    if (player.GetTrait<PlayerInventoryTrait>() is { } inventory) {
-                        Container[] containers = [inventory.Inventory, inventory.Offhand, inventory.CraftingGrid, inventory.Cursor];
-                        if (player.GetTrait<EntityArmorTrait>() is { } armor) containers = [.. containers, armor.Armor];
-
-                        foreach (Container container in containers) {
-                            for (int slot = 0; slot < container.ContainerSize; slot++) {
-                                if (container.GetItem(slot) is { } item &&
-                                    container.TakeItem(slot, item.StackSize) is { } dropped &&
-                                    !VanishingEnchantment.PreventsDeathDrop(dropped))
-                                    new ItemEntity(dropped, player).Spawn(playerDimension);
-                            }
-                        }
-                    }
-
-                    if (player.GetTrait<PlayerExperienceTrait>() is { } experience) {
-                        int droppedExperience = Math.Min(100, experience.Level * 7);
-                        if (droppedExperience > 0)
-                            playerDimension.World?.Server?.ExperienceDrops.Drop(
-                                playerDimension,
-                                player.Position,
-                                droppedExperience
-                            );
-                        experience.TotalExperience = 0;
-                        experience.SetLevels(0);
-                        experience.SetPoints(0);
-                    }
-                }
-            }
-            if (Entity is not Player && Entity.SpawnedDimension is { } dropDimension &&
-                dropDimension.World is { } dropWorld && Entity.Type is { } entityType) {
-                ItemStack? killerItem = source is Player killer &&
-                    killer.GetTrait<PlayerInventoryTrait>() is { } killerInventory
-                    ? killerInventory.Inventory.GetItem(killerInventory.SelectedSlot)
-                    : null;
-                int lootingLevel = LootingEnchantment.OnKill(killerItem);
-                int fireAspectLevel = Burning
-                    ? Math.Clamp(Math.Max(1, killerItem?.GetEnchantmentLevel(EnchantmentPalette.FireAspect) ?? 0), 1, 2)
-                    : 0;
-                foreach (EntityDrop drop in dropWorld.LootTables.GetEntityDrops(
-                    entityType.Identifier,
-                    lootingLevel: lootingLevel,
-                    fireAspectLevel: fireAspectLevel
-                )) {
-                    ItemType? itemType = ItemPalette.Find(drop.Identifier);
-                    if (itemType is null || itemType.NetworkId == 0 || itemType.MaxAmount is <= 0 or > ushort.MaxValue) continue;
-
-                    int dropAmount = drop.MinAmount == drop.MaxAmount
-                        ? drop.MinAmount
-                        : (int)Random.Shared.NextInt64(drop.MinAmount, (long)drop.MaxAmount + 1);
-                    while (dropAmount > 0) {
-                        ushort stackSize = (ushort)Math.Min(itemType.MaxAmount, dropAmount);
-                        ItemEntity item = new(new ItemStack(itemType, stackSize), Entity);
-                        item.Spawn(dropDimension);
-                        dropAmount -= stackSize;
-                    }
-                }
-
-                if (source is Player && dropWorld.Server is { } server) {
-                    int experience = server.ExperienceDrops.GetEntityExperience(entityType.Identifier);
-                    server.ExperienceDrops.Drop(dropDimension, Entity.Position, experience);
-                }
-            }
-
-            if (!survived && Entity is not Player && Entity.SpawnedDimension is { } deadDimension) {
-                deadDimension.Broadcast(new ActorEventPacket {
-                    TargetRuntimeId = Entity.RuntimeId,
-                    Event = ActorEvent.Death
-                }, Entity);
-                if (deadDimension.World is not null) Entity.DeathDespawnTick = Entity.SimulationAge + DeathAnimationTicks;
-                else deadDimension.RemoveEntity(Entity);
-            }
+            HandleDeath(death, source, survived);
         } else if (entityHit && !inDamageCooldown && source is not null) {
             if (cause == EntityDamageCause.Projectile && source.GetTrait<ProjectileTrait>() is not null)
                 projectileMotion = null;
@@ -606,6 +507,121 @@ public sealed class EntityHealthTrait(Entity entity) : EntityTrait(entity) {
         }
 
         return true;
+    }
+
+    private void HandleDeath(EntityDeathEvent death, Entity? source, bool survived) {
+        if (!survived) {
+            Entity.Dead = true;
+            Entity.OnDeath(death);
+        }
+
+        if (!survived && death.Message is { Length: > 0 } message && Entity.SpawnedDimension is { } deathDimension &&
+            deathDimension.World?.GameRules.Get(GameRule.ShowDeathMessages) != false) {
+            Server? server = (Entity as Player)?.Network.Server ?? deathDimension.World?.Server;
+            server?.Broadcast(new TextPacket {
+                Type = death.LocalizeMessage ? TextMessageType.Translate : TextMessageType.Raw,
+                Localize = death.LocalizeMessage,
+                Message = message,
+                Parameters = death.MessageParameters
+            });
+        }
+
+        if (Entity is Player player && Entity.SpawnedDimension is { } playerDimension)
+            HandlePlayerDeath(player, playerDimension);
+
+        if (Entity is not Player && Entity.SpawnedDimension is { } dropDimension &&
+            dropDimension.World is { } dropWorld && Entity.Type is { } entityType)
+            DropMobLoot(dropDimension, dropWorld, entityType, source);
+
+        if (!survived && Entity is not Player && Entity.SpawnedDimension is { } deadDimension) {
+            deadDimension.Broadcast(new ActorEventPacket {
+                TargetRuntimeId = Entity.RuntimeId,
+                Event = ActorEvent.Death
+            }, Entity);
+            if (deadDimension.World is not null) Entity.DeathDespawnTick = Entity.SimulationAge + DeathAnimationTicks;
+            else deadDimension.RemoveEntity(Entity);
+        }
+    }
+
+    private static void HandlePlayerDeath(Player player, Dimension playerDimension) {
+        playerDimension.Broadcast(new ActorEventPacket {
+            TargetRuntimeId = player.RuntimeId,
+            Event = ActorEvent.Death
+        }, player);
+        foreach (Player viewer in playerDimension.GetPlayers())
+            viewer.GetTrait<PlayerChunkRenderingTrait>()?.RemoveEntity(player);
+        player.SendPacket(new RespawnPacket {
+            Position = playerDimension.SpawnPosition,
+            State = PlayerRespawnState.SearchingForSpawn,
+            RuntimeId = player.RuntimeId
+        });
+
+        if (player.GameType is not (GameType.Survival or GameType.Adventure) ||
+            playerDimension.World?.GameRules.Get(GameRule.KeepInventory) == true)
+            return;
+
+        player.OpenedContainer?.Close(player);
+        if (player.GetTrait<PlayerInventoryTrait>() is { } inventory) {
+            Container[] containers = player.GetTrait<EntityArmorTrait>() is { } armor
+                ? [inventory.Inventory, inventory.Offhand, inventory.CraftingGrid, inventory.Cursor, armor.Armor]
+                : [inventory.Inventory, inventory.Offhand, inventory.CraftingGrid, inventory.Cursor];
+
+            foreach (Container container in containers) {
+                for (int slot = 0; slot < container.ContainerSize; slot++) {
+                    if (container.GetItem(slot) is { } item &&
+                        container.TakeItem(slot, item.StackSize) is { } dropped &&
+                        !VanishingEnchantment.PreventsDeathDrop(dropped))
+                        new ItemEntity(dropped, player).Spawn(playerDimension);
+                }
+            }
+        }
+
+        if (player.GetTrait<PlayerExperienceTrait>() is { } experience) {
+            int droppedExperience = Math.Min(100, experience.Level * 7);
+            if (droppedExperience > 0)
+                playerDimension.World?.Server?.ExperienceDrops.Drop(
+                    playerDimension,
+                    player.Position,
+                    droppedExperience
+                );
+            experience.TotalExperience = 0;
+            experience.SetLevels(0);
+            experience.SetPoints(0);
+        }
+    }
+
+    private void DropMobLoot(Dimension dropDimension, World dropWorld, EntityType entityType, Entity? source) {
+        ItemStack? killerItem = source is Player killer &&
+            killer.GetTrait<PlayerInventoryTrait>() is { } killerInventory
+            ? killerInventory.Inventory.GetItem(killerInventory.SelectedSlot)
+            : null;
+        int lootingLevel = LootingEnchantment.OnKill(killerItem);
+        int fireAspectLevel = Burning
+            ? Math.Clamp(Math.Max(1, killerItem?.GetEnchantmentLevel(EnchantmentPalette.FireAspect) ?? 0), 1, 2)
+            : 0;
+        foreach (EntityDrop drop in dropWorld.LootTables.GetEntityDrops(
+            entityType.Identifier,
+            lootingLevel: lootingLevel,
+            fireAspectLevel: fireAspectLevel
+        )) {
+            ItemType? itemType = ItemPalette.Find(drop.Identifier);
+            if (itemType is null || itemType.NetworkId == 0 || itemType.MaxAmount is <= 0 or > ushort.MaxValue) continue;
+
+            int dropAmount = drop.MinAmount == drop.MaxAmount
+                ? drop.MinAmount
+                : (int)Random.Shared.NextInt64(drop.MinAmount, (long)drop.MaxAmount + 1);
+            while (dropAmount > 0) {
+                ushort stackSize = (ushort)Math.Min(itemType.MaxAmount, dropAmount);
+                ItemEntity item = new(new ItemStack(itemType, stackSize), Entity);
+                item.Spawn(dropDimension);
+                dropAmount -= stackSize;
+            }
+        }
+
+        if (source is Player && dropWorld.Server is { } server) {
+            int experience = server.ExperienceDrops.GetEntityExperience(entityType.Identifier);
+            server.ExperienceDrops.Drop(dropDimension, Entity.Position, experience);
+        }
     }
 
     internal void SetHealthBoost(float bonus) {
