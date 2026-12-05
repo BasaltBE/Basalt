@@ -13,7 +13,11 @@ public sealed record NetworkServerOptions {
     public string? TlsPrivateKeyPath { get; init; }
     public System.Security.Cryptography.X509Certificates.X509Certificate2? TlsCertificate { get; init; }
     public int MaximumPeers { get; init; } = 64;
-    public int MaximumQueuedMessages { get; init; } = 128;
+    private readonly int? maximumQueuedMessages;
+    public int MaximumQueuedMessages {
+        get => maximumQueuedMessages ?? (int)Math.Clamp(2L * MaximumPeers, 128, int.MaxValue);
+        init => maximumQueuedMessages = value;
+    }
     public int MaximumQueuedSendBytes { get; init; } = 16 * 1024 * 1024;
     public int MaximumSdpLength { get; init; } = 1_048_576;
     public int ReliableFragmentLength { get; init; } = 262_143;
