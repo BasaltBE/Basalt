@@ -3,6 +3,18 @@ using BasaltBE.Nbt.Types;
 namespace BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 
 internal static class LegacyBlockNames {
+    private static readonly string[] OldLogs = [
+        "minecraft:oak_log", "minecraft:spruce_log", "minecraft:birch_log", "minecraft:jungle_log"
+    ];
+    private static readonly string[] NewLogs = ["minecraft:acacia_log", "minecraft:dark_oak_log"];
+
+    internal static string? ResolveLog(string name, uint metadata) {
+        if (name == "minecraft:log" && metadata < OldLogs.Length) return OldLogs[metadata];
+        if (name == "minecraft:log2" && metadata < NewLogs.Length) return NewLogs[metadata];
+
+        return null;
+    }
+
     internal static string Resolve(string name, CompoundTag states) {
         if (name == "minecraft:coral_block") {
             string? coral = states.Get<StringTag>("coral_color")?.Value switch {
