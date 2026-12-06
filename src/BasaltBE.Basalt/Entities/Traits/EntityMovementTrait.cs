@@ -24,12 +24,6 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
     private const float AiMovementScale = 0.7f;
     private const float AiJumpVelocity = 0.42f;
     private const float AiTurnDegreesPerTick = 30;
-    internal const float PositionBroadcastThreshold = 0.01f;
-    internal const float RotationBroadcastThreshold = 1;
-    internal Vector3 BroadcastPosition;
-    internal Vector2 BroadcastRotation;
-    internal float BroadcastHeadRotation;
-    internal bool BroadcastOnGround;
     internal bool ProjectileControlled;
     internal ulong KnockbackUntilTick;
     internal float AiMotionX;
@@ -84,10 +78,6 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         AiMotionZ = 0;
         AiJump = false;
         restingChunk = null;
-        BroadcastPosition = new Vector3(Entity.Position.X, Entity.Position.Y, Entity.Position.Z);
-        BroadcastRotation = new Vector2(Entity.Rotation.X, Entity.Rotation.Y);
-        BroadcastHeadRotation = Entity.HeadRotation;
-        BroadcastOnGround = VerticalCollision && Motion.Y <= 0;
     }
 
     public override void OnRespawn() {
@@ -102,10 +92,6 @@ public sealed class EntityMovementTrait(Entity entity) : EntityTrait(entity) {
         Jumping = false;
         HorizontalCollision = false;
         VerticalCollision = false;
-        BroadcastPosition = new Vector3(Entity.Position.X, Entity.Position.Y, Entity.Position.Z);
-        BroadcastRotation = new Vector2(Entity.Rotation.X, Entity.Rotation.Y);
-        BroadcastHeadRotation = Entity.HeadRotation;
-        BroadcastOnGround = false;
     }
 
     public override void OnAdd() {

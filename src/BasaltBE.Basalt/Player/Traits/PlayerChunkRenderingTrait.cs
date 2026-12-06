@@ -18,6 +18,7 @@ namespace BasaltBE.Basalt.Entities.Traits;
 [EntityTraitAppliesTo(Identifiers = ["minecraft:player"])]
 public sealed class PlayerChunkRenderingTrait : EntityTrait {
     const int ChunksPerTick = 64;
+    const int ChunkSendsPerTick = 16;
     const int ChunkRequestBudgetMilliseconds = 2;
     const int PendingChecksPerTick = ChunksPerTick * 4;
     const int MovementPacketsPerBatch = 2048;
@@ -25,6 +26,8 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     const int ChunkDataCapacity = 64 * 1024;
     const int MaximumChunkDataCapacity = 4 * 1024 * 1024 - 128;
     const float TntMotionStopSquared = 0.0001f;
+    const float PlayerPositionThresholdSquared = 0.01f * 0.01f;
+    const float PlayerRotationThreshold = 1;
     [ThreadStatic]
     static ChunkSendResources? chunkSendResources;
 
@@ -40,6 +43,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     readonly List<Entity> nearbyEntities = [];
     readonly List<DataPacket> movementPackets = new(MovementPacketsPerBatch);
     readonly Stack<MoveActorDeltaPacket> movementPacketPool = [];
+    readonly Stack<MoveActorAbsolutePacket> playerMovementPacketPool = [];
     readonly Stack<SetActorMotionPacket> motionPacketPool = [];
     readonly Action<DataPacket> sendEntityPacket;
     ulong renderPass;
@@ -59,6 +63,8 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
     int publisherViewDistance = -1;
     bool started;
     ulong chunkSendBlockedTick;
+    ulong chunkSendTick;
+    int chunksSentThisTick;
 
     public PlayerChunkRenderingTrait(Entity entity) : base(entity) {
         player = entity as Player ?? throw new ArgumentException("Player chunk rendering requires a Player entity.", nameof(entity));
@@ -111,6 +117,9 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         publisherChunkX = int.MinValue;
         publisherChunkZ = int.MinValue;
         publisherViewDistance = -1;
+        chunkSendBlockedTick = 0;
+        chunkSendTick = 0;
+        chunksSentThisTick = 0;
     }
 
     public override void Tick() {
@@ -131,7 +140,10 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
             chunkZ = nextChunkZ;
             viewDistance = nextViewDistance;
             ResetRing();
-            if (started) RemoveOutOfRangeChunks();
+            if (started) {
+                RemoveOutOfRangeChunks();
+                SendPublisherUpdate();
+            }
             started = true;
         }
 
@@ -303,7 +315,40 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                 state = new EntityRenderState(entity);
                 renderedEntities.Add(entity.RuntimeId, state);
                 visibleEntityIds.TryAdd(entity.RuntimeId, 0);
-            } else if (entity is not Player) {
+            } else if (entity is Player) {
+                bool grounded = entity.Movement?.Grounded ?? false;
+                float dx = entityPosition.X - state.X;
+                float dy = entityPosition.Y - state.Y;
+                float dz = entityPosition.Z - state.Z;
+                bool moved = dx * dx + dy * dy + dz * dz >= PlayerPositionThresholdSquared;
+                bool rotated = MathF.Abs(entity.Rotation.X - state.Pitch) >= PlayerRotationThreshold ||
+                    MathF.Abs(MathF.IEEERemainder(entity.Rotation.Y - state.Yaw, 360)) >= PlayerRotationThreshold ||
+                    MathF.Abs(MathF.IEEERemainder(entity.HeadRotation - state.HeadYaw, 360)) >= PlayerRotationThreshold;
+
+                if (moved || rotated || grounded != state.Grounded) {
+                    MoveActorAbsolutePacket movementPacket = playerMovementPacketPool.TryPop(out MoveActorAbsolutePacket? pooledMovement)
+                        ? pooledMovement
+                        : new();
+
+                    MoveActorAbsoluteData data = movementPacket.MoveData;
+                    data.ActorRuntimeId = entity.RuntimeId;
+                    data.Header = grounded ? (byte)0x01 : (byte)0x00;
+                    data.Position.X = entityPosition.X;
+                    data.Position.Y = entityPosition.Y + entity.HeadOffset;
+                    data.Position.Z = entityPosition.Z;
+                    data.RotationX = unchecked((byte)(int)(entity.Rotation.X * (256f / 360f)));
+                    data.RotationY = unchecked((byte)(int)(entity.Rotation.Y * (256f / 360f)));
+                    data.RotationYHead = unchecked((byte)(int)(entity.HeadRotation * (256f / 360f)));
+                    movementPackets.Add(movementPacket);
+                    state.X = entityPosition.X;
+                    state.Y = entityPosition.Y;
+                    state.Z = entityPosition.Z;
+                    state.Pitch = entity.Rotation.X;
+                    state.Yaw = entity.Rotation.Y;
+                    state.HeadYaw = entity.HeadRotation;
+                    state.Grounded = grounded;
+                }
+            } else {
                 bool isTnt = state.IsTnt;
                 int movementUpdateInterval = Math.Max(entity.MovementUpdateInterval, 1);
                 if (state.TicksSinceMovementUpdate < movementUpdateInterval) state.TicksSinceMovementUpdate++;
@@ -444,6 +489,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         } finally {
             foreach (DataPacket packet in movementPackets) {
                 if (packet is MoveActorDeltaPacket movement) movementPacketPool.Push(movement);
+                else if (packet is MoveActorAbsolutePacket playerMovement) playerMovementPacketPool.Push(playerMovement);
                 else if (packet is SetActorMotionPacket motion) motionPacketPool.Push(motion);
             }
             movementPackets.Clear();
@@ -526,14 +572,24 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
 
     internal bool SendReadyChunk() {
         int pendingCount = pendingChunks.Count - pendingHead;
+        ulong tick = player.Dimension.TickValue;
         if (Volatile.Read(ref spawnReady) == 0 || player.Disposed || pendingCount == 0 ||
-            chunkSendBlockedTick == player.Dimension.TickValue)
+            chunkSendBlockedTick == tick)
             return false;
+
+        if (chunkSendTick != tick) {
+            chunkSendTick = tick;
+            chunksSentThisTick = 0;
+        }
+        if (chunksSentThisTick >= ChunkSendsPerTick) {
+            chunkSendBlockedTick = tick;
+            return false;
+        }
 
         using ProfilerZone profile = Profiler.Zone("PlayerRendering.SendReadyChunk");
         ulong queuedSendBytes = player.Network.GetQueuedSendBytes(player);
         if (queuedSendBytes >= MaximumOutgoingBufferedBytes) {
-            chunkSendBlockedTick = player.Dimension.TickValue;
+            chunkSendBlockedTick = tick;
             return false;
         }
 
@@ -567,13 +623,14 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
                 if (player.Dimension.World is { } world) world.ChunkSendBudgetRemaining -= elapsed;
                 else player.Dimension.ChunkSendBudgetRemaining -= elapsed;
             }
+            chunksSentThisTick++;
             loadedChunks.Add(hash);
             player.Dimension.AddChunkViewer(player, x, z);
             RemovePending(ref index, hash);
             return true;
         }
 
-        chunkSendBlockedTick = player.Dimension.TickValue;
+        chunkSendBlockedTick = tick;
         return false;
     }
 
@@ -602,11 +659,7 @@ public sealed class PlayerChunkRenderingTrait : EntityTrait {
         }
 
         if (removedChunks.Count > 0) {
-            foreach (long hash in removedChunks) {
-                GetPosition(hash, out int x, out int z);
-                SendUnload(x, z);
-                loadedChunks.Remove(hash);
-            }
+            foreach (long hash in removedChunks) loadedChunks.Remove(hash);
             player.Dimension.RemoveChunkViewers(player, CollectionsMarshal.AsSpan(removedChunks));
         }
 

@@ -35,8 +35,6 @@ internal sealed class PlayerAuthInputHandler {
     [ThreadStatic]
     private static LevelSoundEventPacket? blockBreakSound;
     [ThreadStatic]
-    private static MovePlayerPacket? movementUpdate;
-    [ThreadStatic]
     private static CorrectPlayerMovePredictionPacket? movementCorrection;
 
     public void Handle(NetworkPeer peer, Player? player, PlayerAuthInputPacket packet) {
@@ -224,6 +222,7 @@ internal sealed class PlayerAuthInputHandler {
         movement.Motion.X = deltaX;
         movement.Motion.Y = deltaY;
         movement.Motion.Z = deltaZ;
+        movement.Grounded = movement.VerticalCollision && movement.Motion.Y <= 0;
         player.Position.X = packet.Position.X;
         player.Position.Y = feetY;
         player.Position.Z = packet.Position.Z;
@@ -236,37 +235,6 @@ internal sealed class PlayerAuthInputHandler {
             playerInventory?.Inventory.GetItem(playerInventory.SelectedSlot) is { } swungItem)
             LungeEnchantment.OnJab(player, swungItem);
 
-        float broadcastX = player.Position.X - movement.BroadcastPosition.X;
-        float broadcastY = player.Position.Y - movement.BroadcastPosition.Y;
-        float broadcastZ = player.Position.Z - movement.BroadcastPosition.Z;
-        bool broadcastPosition = broadcastX * broadcastX + broadcastY * broadcastY + broadcastZ * broadcastZ >=
-            EntityMovementTrait.PositionBroadcastThreshold * EntityMovementTrait.PositionBroadcastThreshold;
-        bool broadcastRotation = MathF.Abs(pitch - movement.BroadcastRotation.X) >= EntityMovementTrait.RotationBroadcastThreshold ||
-            MathF.Abs(MathF.IEEERemainder(yaw - movement.BroadcastRotation.Y, 360)) >= EntityMovementTrait.RotationBroadcastThreshold ||
-            MathF.Abs(MathF.IEEERemainder(headYaw - movement.BroadcastHeadRotation, 360)) >= EntityMovementTrait.RotationBroadcastThreshold;
-        bool onGround = movement.VerticalCollision && movement.Motion.Y <= 0;
-        if (broadcastPosition || broadcastRotation || onGround != movement.BroadcastOnGround) {
-            MovePlayerPacket update = movementUpdate ?? new();
-            movementUpdate = null;
-            try {
-                update.PlayerRuntimeId = player.RuntimeId;
-                update.Position.X = player.Position.X;
-                update.Position.Y = player.Position.Y + player.HeadOffset;
-                update.Position.Z = player.Position.Z;
-                update.Rotation.X = player.Rotation.X;
-                update.Rotation.Y = player.Rotation.Y;
-                update.HeadRotation = headYaw;
-                update.OnGround = onGround;
-                update.Tick = packet.ClientTick.Tick;
-                player.Dimension.Broadcast(update, player, exclude: player);
-                movement.BroadcastPosition = new Vector3(player.Position.X, player.Position.Y, player.Position.Z);
-                movement.BroadcastRotation = new Vector2(pitch, yaw);
-                movement.BroadcastHeadRotation = headYaw;
-                movement.BroadcastOnGround = onGround;
-            } finally {
-                movementUpdate ??= update;
-            }
-        }
         if (moved) player.OnMove();
 
         int? mineBlockNetId = null;
