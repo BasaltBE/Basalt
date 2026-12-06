@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
@@ -7,22 +8,30 @@ namespace BasaltBE.Basalt.Worlds.Dimensions;
 
 internal sealed partial class RedstoneController {
     const int BackgroundBuildThreshold = 256;
+    const int ChunkLoadBudgetMilliseconds = 4;
     const byte WireFlag = 1;
     const byte SolidFlag = 2;
     GraphBuild? pendingGraph;
+    GraphBuild? pendingInstall;
 
     internal void ChunkAdded(int x, int z) {
         if (pendingGraph is { } pending && pending.ObservedColumns.Contains((x, z)))
             pending.Invalidated = true;
+        if (pendingInstall is { } install && install.ObservedColumns.Contains((x, z)))
+            install.Invalidated = true;
     }
 
     internal void BlockTopologyChanged(int chunkX, int chunkZ, BlockPermutation previous, BlockPermutation current) {
-        if (pendingGraph is { } pending && pending.ObservedColumns.Contains((chunkX, chunkZ)) &&
-            FlagsForGraph(previous) != FlagsForGraph(current))
-            pending.Invalidated = true;
+        bool hasPending = pendingGraph is { } pending && pending.ObservedColumns.Contains((chunkX, chunkZ));
+        bool hasInstall = pendingInstall is { } install && install.ObservedColumns.Contains((chunkX, chunkZ));
+        if ((!hasPending && !hasInstall) || FlagsForGraph(previous) == FlagsForGraph(current)) return;
+
+        if (hasPending) pendingGraph!.Invalidated = true;
+        if (hasInstall) pendingInstall!.Invalidated = true;
     }
 
-    bool UpdateGraphBuild(Dimension dimension) {
+    bool UpdateGraphBuild(Dimension dimension, long deadline, ref bool budgetUsed, out bool startedGraph) {
+        startedGraph = false;
         if (pendingGraph is { } pending) {
             if (Volatile.Read(ref pending.Finished) == 0) return true;
 
@@ -34,8 +43,37 @@ internal sealed partial class RedstoneController {
             }
 
             if (!pending.Invalidated) {
-                using ProfilerZone install = Profiler.Zone("Redstone.InstallGraph");
-                foreach (GraphComponent graph in pending.Result!) {
+                pendingInstall = pending;
+            } else {
+                using ProfilerZone discard = Profiler.Zone("Redstone.DiscardGraph");
+                dirty.UnionWith(pending.Roots);
+            }
+        }
+
+        if (pendingInstall is { } install) {
+            if (install.Invalidated) {
+                using (Profiler.Zone("Redstone.DiscardGraph")) {
+                    List<GraphComponent> remaining = install.Result!;
+                    for (int index = install.InstallIndex; index < remaining.Count; index++)
+                        dirty.UnionWith(remaining[index].Wires);
+                    foreach (Position root in install.Roots) {
+                        if (!components.ContainsKey(root)) dirty.Add(root);
+                    }
+                }
+                pendingInstall = null;
+            } else {
+                if (budgetUsed) return true;
+
+                using ProfilerZone installZone = Profiler.Zone("Redstone.InstallGraph");
+                List<GraphComponent> result = install.Result!;
+                int installed = 0;
+                while (install.InstallIndex < result.Count) {
+                    if (installed > 0 && Stopwatch.GetTimestamp() >= deadline) {
+                        budgetUsed = true;
+                        return true;
+                    }
+
+                    GraphComponent graph = result[install.InstallIndex++];
                     if (Array.Exists(graph.Wires, chunkLoadRebuild.Contains)) {
                         foreach (Position wire in graph.Wires) chunkLoadRebuild.Add(wire);
                     }
@@ -43,24 +81,30 @@ internal sealed partial class RedstoneController {
                     List<(int Index, byte Power)> boundary = [];
                     foreach (int index in graph.Boundary) {
                         Position wire = graph.Wires[index];
-                        BlockPermutation block = dimension.GetPermutation(wire.X, wire.Y, wire.Z);
+                        BlockPermutation block = dimension.GetLoadedPermutation(wire.X, wire.Y, wire.Z) ?? BlockStorage.Air;
                         if (block.State.Values.GetValueOrDefault("redstone_signal") is int signal && signal > 0)
                             boundary.Add((index, (byte)Math.Min(signal, 15)));
                     }
+
                     InstallComponent(dimension, new Component(graph.Wires, graph.Neighbors, boundary.ToArray()), refreshSources: true);
+                    installed++;
                 }
-                foreach (Position root in pending.Roots) {
+
+                foreach (Position root in install.Roots) {
                     if (!components.ContainsKey(root) &&
                         dimension.GetLoadedPermutation(root.X, root.Y, root.Z) is { } block && IsWire(block))
                         dirty.Add(root);
                 }
-            } else {
-                using ProfilerZone discard = Profiler.Zone("Redstone.DiscardGraph");
-                dirty.UnionWith(pending.Roots);
+
+                pendingInstall = null;
+                if (installed > 0 && Stopwatch.GetTimestamp() >= deadline) {
+                    budgetUsed = true;
+                    return dirty.Count != 0;
+                }
             }
         }
 
-        if (dimension.World?.Server?.Started != true || chunkLoadRebuild.Count < BackgroundBuildThreshold ||
+        if (budgetUsed || dimension.World?.Server?.Started != true || chunkLoadRebuild.Count < BackgroundBuildThreshold ||
             dirty.Count < BackgroundBuildThreshold)
             return false;
 
@@ -109,6 +153,7 @@ internal sealed partial class RedstoneController {
             return false;
 
         pendingGraph = build;
+        startedGraph = true;
         return true;
     }
 
@@ -124,6 +169,7 @@ internal sealed partial class RedstoneController {
         internal bool Invalidated;
         internal Position[] Roots => roots;
         internal List<GraphComponent>? Result;
+        internal int InstallIndex;
         internal Exception? Error;
         internal int Finished;
 

@@ -386,5 +386,5 @@ public sealed class BlockStorage {
             "minecraft:redstone_torch" or "minecraft:unlit_redstone_torch" or
             "minecraft:daylight_detector" or "minecraft:daylight_detector_inverted" ||
         permutation.State.Values.ContainsKey("button_pressed_bit") ||
-        BlockPalette.FindType(permutation.Identifier)?.Components.RedstoneProducer is not null;
+        permutation.HasRedstoneProducer();
 }

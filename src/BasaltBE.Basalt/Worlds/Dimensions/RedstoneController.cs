@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.BlockActors;
 using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Basalt.Profiling;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
@@ -11,9 +13,12 @@ using BasaltBE.Nbt.Types;
 
 namespace BasaltBE.Basalt.Worlds.Dimensions;
 
+[Warmup]
 internal sealed partial class RedstoneController {
     readonly HashSet<Position> dirty = [];
+    readonly List<Position> dirtyBatch = [];
     readonly HashSet<Position> connectionDirty = [];
+    readonly Queue<Position> connectionQueue = [];
     readonly HashSet<Position> chunkLoadRebuild = [];
     readonly HashSet<Component> invalidComponents = [];
     readonly HashSet<Component> dirtyComponents = [];
@@ -105,7 +110,7 @@ internal sealed partial class RedstoneController {
                         if (neighborHasRedstone && IsWire(neighborBlock)) {
                             Position wire = new(x, y, z);
                             dirty.Add(wire);
-                            connectionDirty.Add(wire);
+                            if (connectionDirty.Add(wire)) connectionQueue.Enqueue(wire);
                             if (components.TryGetValue(wire, out WireNode cached)) {
                                 invalidComponents.Add(cached.Component);
                                 if ((markedComponents ??= []).Add(cached.Component)) {
@@ -155,7 +160,7 @@ internal sealed partial class RedstoneController {
                             int wireZ = chunk.Z * 16 + z;
                             Position position = new(wireX, y, wireZ);
                             dirty.Add(position);
-                            connectionDirty.Add(position);
+                            if (connectionDirty.Add(position)) connectionQueue.Enqueue(position);
                             chunkLoadRebuild.Add(position);
                             if (components.Count == 0 || (x is > 0 and < 15 && z is > 0 and < 15)) continue;
 
@@ -232,8 +237,7 @@ internal sealed partial class RedstoneController {
                             current.State.Values.GetValueOrDefault("minecraft:cardinal_direction")) ||
                          !Equals(previous.State.Values.GetValueOrDefault("minecraft:facing_direction"),
                             current.State.Values.GetValueOrDefault("minecraft:facing_direction"))) ||
-                    previous.Identifier != current.Identifier &&
-                        (BlockPalette.FindType(previous.Identifier)?.Solid ?? false) != (BlockPalette.FindType(current.Identifier)?.Solid ?? false))
+                    previous.Identifier != current.Identifier && previous.IsSolid() != current.IsSolid())
                     MarkTopologyDirty(x, y, z);
                 if (PowerChanged(previous, current)) {
                     MarkPowerChanged(dimension, x, y, z);
@@ -276,11 +280,16 @@ internal sealed partial class RedstoneController {
             }
         }
 
-        connectionDirty.Add(new Position(x, y, z));
-        connectionDirty.Add(new Position(x + 1, y, z));
-        connectionDirty.Add(new Position(x - 1, y, z));
-        connectionDirty.Add(new Position(x, y, z + 1));
-        connectionDirty.Add(new Position(x, y, z - 1));
+        Position center = new(x, y, z);
+        Position east = new(x + 1, y, z);
+        Position west = new(x - 1, y, z);
+        Position south = new(x, y, z + 1);
+        Position north = new(x, y, z - 1);
+        if (connectionDirty.Add(center)) connectionQueue.Enqueue(center);
+        if (connectionDirty.Add(east)) connectionQueue.Enqueue(east);
+        if (connectionDirty.Add(west)) connectionQueue.Enqueue(west);
+        if (connectionDirty.Add(south)) connectionQueue.Enqueue(south);
+        if (connectionDirty.Add(north)) connectionQueue.Enqueue(north);
         MarkDirty(x, y, z);
     }
 
@@ -310,8 +319,7 @@ internal sealed partial class RedstoneController {
                 previous.State.Values.GetValueOrDefault("output_lit_bit") != current.State.Values.GetValueOrDefault("output_lit_bit");
 
         if (previous.Identifier != current.Identifier &&
-            (BlockPalette.FindType(previous.Identifier)?.Components.RedstoneProducer is not null ||
-             BlockPalette.FindType(current.Identifier)?.Components.RedstoneProducer is not null))
+            (previous.HasRedstoneProducer() || current.HasRedstoneProducer()))
             return true;
 
         return false;
@@ -355,7 +363,7 @@ internal sealed partial class RedstoneController {
             int supportX = x + supportOffset.X;
             int supportY = y + supportOffset.Y;
             int supportZ = z + supportOffset.Z;
-            if (BlockPalette.FindType(dimension.GetPermutation(supportX, supportY, supportZ).Identifier)?.Solid != true) continue;
+            if (!dimension.GetPermutation(supportX, supportY, supportZ).IsSolid()) continue;
 
             ScheduleAttachedTorches(dimension, x, y, z, supportX, supportY, supportZ, 2);
         }
@@ -473,12 +481,13 @@ internal sealed partial class RedstoneController {
         MarkPowerChanged(dimension, x, y, z);
     }
 
-    internal bool HasPendingUpdates => pendingGraph is not null || dirty.Count != 0 || connectionDirty.Count != 0 ||
-        dirtyComponents.Count != 0 || invalidComponents.Count != 0 || updates.Count != 0;
+    internal bool HasPendingUpdates => pendingGraph is not null || pendingInstall is not null || dirty.Count != 0 ||
+        connectionDirty.Count != 0 || dirtyComponents.Count != 0 || invalidComponents.Count != 0 || updates.Count != 0;
 
     internal void Update(Dimension dimension) {
-
         using ProfilerZone profile = Profiler.Zone("Redstone.Update");
+        long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * ChunkLoadBudgetMilliseconds / 1000;
+        bool budgetUsed = false;
 
         using (Profiler.Zone("Redstone.RebuildInvalidComponents")) {
             foreach (Component component in invalidComponents) {
@@ -493,126 +502,156 @@ internal sealed partial class RedstoneController {
         }
 
         using (Profiler.Zone("Redstone.UpdateConnections")) {
-            foreach (Position position in connectionDirty) {
-                BlockPermutation current = dimension.GetLoadedPermutation(position.X, position.Y, position.Z) ?? BlockStorage.Air;
-                if (!IsWire(current)) continue;
+            bool budgetConnections = chunkLoadRebuild.Count != 0 && connectionQueue.Count > BackgroundBuildThreshold;
+            int checkedCount = 0;
+            Chunk? cachedChunk = null;
+            while (connectionQueue.TryDequeue(out Position position)) {
+                connectionDirty.Remove(position);
+                int chunkX = position.X >> 4;
+                int chunkZ = position.Z >> 4;
+                if (cachedChunk is null || cachedChunk.X != chunkX || cachedChunk.Z != chunkZ)
+                    cachedChunk = dimension.GetChunk(chunkX, chunkZ);
 
-                connectionChanges.Values.Clear();
-                if (GetConnection(dimension, position.X, position.Y, position.Z, 1, 0) is { } east &&
-                    !Equals(current.State.Values.GetValueOrDefault("redstone_east"), east))
-                    connectionChanges.Values["redstone_east"] = east;
-                if (GetConnection(dimension, position.X, position.Y, position.Z, 0, -1) is { } north &&
-                    !Equals(current.State.Values.GetValueOrDefault("redstone_north"), north))
-                    connectionChanges.Values["redstone_north"] = north;
-                if (GetConnection(dimension, position.X, position.Y, position.Z, 0, 1) is { } south &&
-                    !Equals(current.State.Values.GetValueOrDefault("redstone_south"), south))
-                    connectionChanges.Values["redstone_south"] = south;
-                if (GetConnection(dimension, position.X, position.Y, position.Z, -1, 0) is { } west &&
-                    !Equals(current.State.Values.GetValueOrDefault("redstone_west"), west))
-                    connectionChanges.Values["redstone_west"] = west;
-                if (connectionChanges.Values.Count == 0) continue;
-                if (BlockPalette.Find(current.Identifier, current.State, connectionChanges) is not { } connected || connected == current)
-                    continue;
-
-                dimension.SetPermutation(position.X, position.Y, position.Z, connected);
-                QueueUpdate(position.X, position.Y, position.Z, connected);
-            }
-            connectionDirty.Clear();
-        }
-
-        GraphBuild? previousBuild = pendingGraph;
-        bool graphPending = UpdateGraphBuild(dimension);
-        using (Profiler.Zone("Redstone.BuildComponents")) {
-            foreach (Position root in dirty) {
-                if (components.TryGetValue(root, out WireNode wire)) {
-                    dirtyComponents.Add(wire.Component);
-                    wire.Component.DirtySources.Add(wire.Index);
-                    continue;
-                }
-
-                foreach ((int offsetX, int offsetY, int offsetZ) in NeighborOffsets) {
-                    Position neighbor = new(root.X + offsetX, root.Y + offsetY, root.Z + offsetZ);
-                    if (!components.TryGetValue(neighbor, out wire)) continue;
-
-                    dirtyComponents.Add(wire.Component);
-                    wire.Component.DirtySources.Add(wire.Index);
-                }
-                if (graphPending || dimension.GetLoadedPermutation(root.X, root.Y, root.Z) is not { } rootBlock || !IsWire(rootBlock)) continue;
-
-                wireIndices.Clear();
-                wires.Clear();
-                boundaryPowers.Clear();
-                wireIndices.Add(root, 0);
-                wires.Add(root);
-                bool rebuildingAfterLoad = false;
-                for (int index = 0; index < wires.Count; index++) {
-                    Position position = wires[index];
-                    if (!rebuildingAfterLoad) rebuildingAfterLoad = chunkLoadRebuild.Contains(position);
-
-                    int neighborStart = index * 8;
-                    if (neighborStart == wireNeighbors.Length) Array.Resize(ref wireNeighbors, wireNeighbors.Length * 2);
-                    wireNeighbors.AsSpan(neighborStart, 8).Fill(-1);
-
-                    int chunkX = position.X >> 4;
-                    int chunkZ = position.Z >> 4;
-                    Chunk? origin = dimension.GetChunk(chunkX, chunkZ);
-                    bool boundary = false;
-                    for (int direction = 0; direction < HorizontalOffsets.Length; direction++) {
-                        (int offsetX, int offsetZ) = HorizontalOffsets[direction];
-                        int neighborX = position.X + offsetX;
-                        int neighborZ = position.Z + offsetZ;
-                        int neighborChunkX = neighborX >> 4;
-                        int neighborChunkZ = neighborZ >> 4;
-                        Chunk? chunk = neighborChunkX == chunkX && neighborChunkZ == chunkZ
-                            ? origin
-                            : dimension.GetChunk(neighborChunkX, neighborChunkZ);
-                        if (chunk is null) {
-                            boundary = true;
-                            continue;
-                        }
-
-                        int localX = neighborX & 15;
-                        int localZ = neighborZ & 15;
-                        int slot = neighborStart + direction * 2;
-                        BlockPermutation neighbor = chunk.GetPermutation(localX, position.Y, localZ);
-                        if (IsWire(neighbor)) {
-                            Position sameLevel = new(neighborX, position.Y, neighborZ);
-                            ref int neighborIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(wireIndices, sameLevel, out bool known);
-                            if (!known) {
-                                neighborIndex = wires.Count;
-                                wires.Add(sameLevel);
-                            }
-                            wireNeighbors[slot] = neighborIndex;
-                        }
-
-                        int stepY = position.Y + (IsSolid(neighbor) ? 1 : -1);
-                        if (IsWire(chunk.GetPermutation(localX, stepY, localZ))) {
-                            Position stepped = new(neighborX, stepY, neighborZ);
-                            ref int neighborIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(wireIndices, stepped, out bool known);
-                            if (!known) {
-                                neighborIndex = wires.Count;
-                                wires.Add(stepped);
-                            }
-                            wireNeighbors[slot + 1] = neighborIndex;
+                if (cachedChunk is not null) {
+                    BlockPermutation current = cachedChunk.GetPermutation(position.X & 15, position.Y, position.Z & 15);
+                    if (IsWire(current)) {
+                        connectionChanges.Values.Clear();
+                        if (GetConnection(dimension, cachedChunk, position.X, position.Y, position.Z, 1, 0) is { } east &&
+                            !Equals(current.State.Values.GetValueOrDefault("redstone_east"), east))
+                            connectionChanges.Values["redstone_east"] = east;
+                        if (GetConnection(dimension, cachedChunk, position.X, position.Y, position.Z, 0, -1) is { } north &&
+                            !Equals(current.State.Values.GetValueOrDefault("redstone_north"), north))
+                            connectionChanges.Values["redstone_north"] = north;
+                        if (GetConnection(dimension, cachedChunk, position.X, position.Y, position.Z, 0, 1) is { } south &&
+                            !Equals(current.State.Values.GetValueOrDefault("redstone_south"), south))
+                            connectionChanges.Values["redstone_south"] = south;
+                        if (GetConnection(dimension, cachedChunk, position.X, position.Y, position.Z, -1, 0) is { } west &&
+                            !Equals(current.State.Values.GetValueOrDefault("redstone_west"), west))
+                            connectionChanges.Values["redstone_west"] = west;
+                        if (connectionChanges.Values.Count != 0 &&
+                            BlockPalette.Find(current.Identifier, current.State, connectionChanges) is { } connected &&
+                            connected != current) {
+                            dimension.SetPermutation(position.X, position.Y, position.Z, connected);
+                            QueueUpdate(position.X, position.Y, position.Z, connected);
                         }
                     }
-
-                    if (!boundary) continue;
-
-                    BlockPermutation boundaryWire = dimension.GetPermutation(position.X, position.Y, position.Z);
-                    if (boundaryWire.State.Values.GetValueOrDefault("redstone_signal") is int signal && signal > 0)
-                        boundaryPowers.Add((index, (byte)Math.Min(signal, 15)));
                 }
 
-                Position[] positions = wires.ToArray();
-                if (rebuildingAfterLoad) {
-                    foreach (Position position in positions) chunkLoadRebuild.Add(position);
+                if (budgetConnections && (++checkedCount & 63) == 0 && Stopwatch.GetTimestamp() >= deadline) {
+                    budgetUsed = connectionQueue.Count != 0;
+                    break;
                 }
-
-                Component component = new(positions, wireNeighbors.AsSpan(0, positions.Length * 8).ToArray(), boundaryPowers.ToArray());
-                InstallComponent(dimension, component);
             }
-            if (!graphPending || !ReferenceEquals(previousBuild, pendingGraph)) dirty.Clear();
+        }
+
+        bool graphPending = UpdateGraphBuild(dimension, deadline, ref budgetUsed, out bool startedGraph);
+        using (Profiler.Zone("Redstone.BuildComponents")) {
+            if (!budgetUsed && dirty.Count != 0) {
+                bool budgetBuilds = !graphPending && chunkLoadRebuild.Count != 0;
+                dirtyBatch.Clear();
+                dirtyBatch.AddRange(dirty);
+                if (!graphPending || startedGraph) dirty.Clear();
+
+                for (int rootIndex = 0; rootIndex < dirtyBatch.Count; rootIndex++) {
+                    Position root = dirtyBatch[rootIndex];
+                    if (components.TryGetValue(root, out WireNode wire)) {
+                        dirtyComponents.Add(wire.Component);
+                        wire.Component.DirtySources.Add(wire.Index);
+                        continue;
+                    }
+
+                    foreach ((int offsetX, int offsetY, int offsetZ) in NeighborOffsets) {
+                        Position neighbor = new(root.X + offsetX, root.Y + offsetY, root.Z + offsetZ);
+                        if (!components.TryGetValue(neighbor, out wire)) continue;
+
+                        dirtyComponents.Add(wire.Component);
+                        wire.Component.DirtySources.Add(wire.Index);
+                    }
+                    if (graphPending || dimension.GetLoadedPermutation(root.X, root.Y, root.Z) is not { } rootBlock || !IsWire(rootBlock)) continue;
+
+                    wireIndices.Clear();
+                    wires.Clear();
+                    boundaryPowers.Clear();
+                    wireIndices.Add(root, 0);
+                    wires.Add(root);
+                    bool rebuildingAfterLoad = false;
+                    for (int index = 0; index < wires.Count; index++) {
+                        Position position = wires[index];
+                        if (!rebuildingAfterLoad) rebuildingAfterLoad = chunkLoadRebuild.Contains(position);
+
+                        int neighborStart = index * 8;
+                        if (neighborStart == wireNeighbors.Length) Array.Resize(ref wireNeighbors, wireNeighbors.Length * 2);
+                        wireNeighbors.AsSpan(neighborStart, 8).Fill(-1);
+
+                        int chunkX = position.X >> 4;
+                        int chunkZ = position.Z >> 4;
+                        Chunk? origin = dimension.GetChunk(chunkX, chunkZ);
+                        bool boundary = false;
+                        for (int direction = 0; direction < HorizontalOffsets.Length; direction++) {
+                            (int offsetX, int offsetZ) = HorizontalOffsets[direction];
+                            int neighborX = position.X + offsetX;
+                            int neighborZ = position.Z + offsetZ;
+                            int neighborChunkX = neighborX >> 4;
+                            int neighborChunkZ = neighborZ >> 4;
+                            Chunk? chunk = neighborChunkX == chunkX && neighborChunkZ == chunkZ
+                                ? origin
+                                : dimension.GetChunk(neighborChunkX, neighborChunkZ);
+                            if (chunk is null) {
+                                boundary = true;
+                                continue;
+                            }
+
+                            int localX = neighborX & 15;
+                            int localZ = neighborZ & 15;
+                            int slot = neighborStart + direction * 2;
+                            BlockPermutation neighbor = chunk.GetPermutation(localX, position.Y, localZ);
+                            if (IsWire(neighbor)) {
+                                Position sameLevel = new(neighborX, position.Y, neighborZ);
+                                ref int neighborIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(wireIndices, sameLevel, out bool known);
+                                if (!known) {
+                                    neighborIndex = wires.Count;
+                                    wires.Add(sameLevel);
+                                }
+                                wireNeighbors[slot] = neighborIndex;
+                            }
+
+                            int stepY = position.Y + (IsSolid(neighbor) ? 1 : -1);
+                            if (IsWire(chunk.GetPermutation(localX, stepY, localZ))) {
+                                Position stepped = new(neighborX, stepY, neighborZ);
+                                ref int neighborIndex = ref CollectionsMarshal.GetValueRefOrAddDefault(wireIndices, stepped, out bool known);
+                                if (!known) {
+                                    neighborIndex = wires.Count;
+                                    wires.Add(stepped);
+                                }
+                                wireNeighbors[slot + 1] = neighborIndex;
+                            }
+                        }
+
+                        if (!boundary) continue;
+
+                        BlockPermutation boundaryWire = origin is not null
+                            ? origin.GetPermutation(position.X & 15, position.Y, position.Z & 15)
+                            : BlockStorage.Air;
+                        if (boundaryWire.State.Values.GetValueOrDefault("redstone_signal") is int signal && signal > 0)
+                            boundaryPowers.Add((index, (byte)Math.Min(signal, 15)));
+                    }
+
+                    Position[] positions = wires.ToArray();
+                    if (rebuildingAfterLoad) {
+                        foreach (Position position in positions) chunkLoadRebuild.Add(position);
+                    }
+
+                    Component component = new(positions, wireNeighbors.AsSpan(0, positions.Length * 8).ToArray(), boundaryPowers.ToArray());
+                    InstallComponent(dimension, component);
+
+                    if (budgetBuilds && rootIndex + 1 < dirtyBatch.Count && Stopwatch.GetTimestamp() >= deadline) {
+                        for (int remaining = rootIndex + 1; remaining < dirtyBatch.Count; remaining++)
+                            dirty.Add(dirtyBatch[remaining]);
+                        break;
+                    }
+                }
+                dirtyBatch.Clear();
+            }
         }
 
         using (Profiler.Zone("Redstone.PropagatePower")) {
@@ -729,28 +768,36 @@ internal sealed partial class RedstoneController {
             updates.Clear();
         }
 
-        if (!graphPending) chunkLoadRebuild.Clear();
+        if (!graphPending && connectionDirty.Count == 0 && dirty.Count == 0) chunkLoadRebuild.Clear();
     }
 
     void InstallComponent(Dimension dimension, Component component, bool refreshSources = false) {
         Position[] positions = component.Wires;
+        Chunk? cachedChunk = null;
         for (int index = 0; index < positions.Length; index++) {
-            if (refreshSources || !sourcePowers.TryGetValue(positions[index], out byte sourcePower)) {
-                sourcePower = (byte)GetSourcePower(dimension, positions[index]);
-                sourcePowers[positions[index]] = sourcePower;
+            Position position = positions[index];
+            int chunkX = position.X >> 4;
+            int chunkZ = position.Z >> 4;
+            if (cachedChunk is null || cachedChunk.X != chunkX || cachedChunk.Z != chunkZ)
+                cachedChunk = dimension.GetChunk(chunkX, chunkZ);
+
+            if (refreshSources || !sourcePowers.TryGetValue(position, out byte sourcePower)) {
+                sourcePower = (byte)GetSourcePower(dimension, position, cachedChunk);
+                sourcePowers[position] = sourcePower;
             }
             component.SourcePower[index] = sourcePower;
-            if (component.SourcePower[index] > 0) component.Sources.Add(index);
+            if (sourcePower > 0) component.Sources.Add(index);
 
-            Position position = positions[index];
-            BlockPermutation permutation = dimension.GetLoadedPermutation(position.X, position.Y, position.Z) ?? BlockStorage.Air;
+            BlockPermutation permutation = cachedChunk is not null
+                ? cachedChunk.GetPermutation(position.X & 15, position.Y, position.Z & 15)
+                : BlockStorage.Air;
             if (permutation.State.Values.GetValueOrDefault("redstone_signal") is int signal && signal > 0) {
                 component.Levels[index] = (byte)signal;
                 component.Active.Add(index);
             }
         }
-        for (int index = 0; index < component.Wires.Length; index++)
-            components[component.Wires[index]] = new WireNode(component, index);
+        for (int index = 0; index < positions.Length; index++)
+            components[positions[index]] = new WireNode(component, index);
         dirtyComponents.Add(component);
     }
 
@@ -781,14 +828,24 @@ internal sealed partial class RedstoneController {
         batch.Count++;
     }
 
-    int GetSourcePower(Dimension dimension, Position position) {
+    int GetSourcePower(Dimension dimension, Position position, Chunk? origin = null) {
+        int chunkX = position.X >> 4;
+        int chunkZ = position.Z >> 4;
+        origin ??= dimension.GetChunk(chunkX, chunkZ);
         int power = 0;
         foreach ((int X, int Y, int Z) offset in NeighborOffsets) {
             int sourceX = position.X + offset.X;
             int sourceY = position.Y + offset.Y;
             int sourceZ = position.Z + offset.Z;
-            BlockPermutation? source = dimension.GetLoadedPermutation(sourceX, sourceY, sourceZ);
-            if (source is null || IsWire(source)) continue;
+            int sourceChunkX = sourceX >> 4;
+            int sourceChunkZ = sourceZ >> 4;
+            Chunk? chunk = sourceChunkX == chunkX && sourceChunkZ == chunkZ
+                ? origin
+                : dimension.GetChunk(sourceChunkX, sourceChunkZ);
+            if (chunk is null) continue;
+
+            BlockPermutation source = chunk.GetPermutation(sourceX & 15, sourceY, sourceZ & 15);
+            if (IsWire(source) || !source.CanOutputRedstonePower()) continue;
 
             int componentPower = OutputPower(dimension, sourceX, sourceY, sourceZ, position.X, position.Y, position.Z, source) ?? 0;
             if (componentPower > power) power = componentPower;
@@ -877,6 +934,7 @@ internal sealed partial class RedstoneController {
     int? OutputPower(Dimension dimension, int x, int y, int z, int targetX, int targetY, int targetZ, BlockPermutation? source = null) {
         source ??= dimension.GetLoadedPermutation(x, y, z);
         if (source is null) return null;
+        if (!source.CanOutputRedstonePower()) return 0;
         if (source.Identifier == "minecraft:lever") return source.State.Values.GetValueOrDefault("open_bit") is true ? 15 : 0;
         if (source.Identifier == "minecraft:lightning_rod")
             return source.State.Values.GetValueOrDefault("powered_bit") is true ? 15 : 0;
@@ -915,17 +973,20 @@ internal sealed partial class RedstoneController {
             return comparatorPower;
         }
 
-        return BlockPalette.FindType(source.Identifier)?.Components.RedstoneProducer?.Power ?? 0;
+        return source.GetRedstoneProducerPower();
     }
 
     static bool IsWire(BlockPermutation permutation) => permutation.Identifier == "minecraft:redstone_wire";
 
-    static bool IsSolid(BlockPermutation permutation) => BlockPalette.FindType(permutation.Identifier)?.Solid == true;
+    static bool IsSolid(BlockPermutation permutation) => permutation.IsSolid();
 
-    static string? GetConnection(Dimension dimension, int x, int y, int z, int offsetX, int offsetZ) {
+    static string? GetConnection(Dimension dimension, Chunk origin, int x, int y, int z, int offsetX, int offsetZ) {
         int neighborX = x + offsetX;
         int neighborZ = z + offsetZ;
-        if (dimension.GetChunk(neighborX >> 4, neighborZ >> 4) is not { } chunk) return null;
+        int chunkX = neighborX >> 4;
+        int chunkZ = neighborZ >> 4;
+        Chunk? chunk = chunkX == origin.X && chunkZ == origin.Z ? origin : dimension.GetChunk(chunkX, chunkZ);
+        if (chunk is null) return null;
 
         int localX = neighborX & 15;
         int localZ = neighborZ & 15;

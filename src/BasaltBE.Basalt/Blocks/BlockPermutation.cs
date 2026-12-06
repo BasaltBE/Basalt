@@ -12,6 +12,8 @@ public sealed class BlockPermutation {
     private const byte FlagUnset = 0;
     private const byte FlagFalse = 1;
     private const byte FlagTrue = 2;
+    private const int ProducerUnset = -2;
+    private const int ProducerNone = -1;
     private const float DefaultSurfaceFriction = 0.6f;
     private const float MaximumSurfaceFriction = 0.99f;
     private const float SafeFloorTopEpsilon = 0.001f;
@@ -41,6 +43,15 @@ public sealed class BlockPermutation {
 
     [JsonIgnore]
     private byte randomTickFlag;
+
+    [JsonIgnore]
+    private byte solidFlag;
+
+    [JsonIgnore]
+    private byte redstoneSourceFlag;
+
+    [JsonIgnore]
+    private int redstoneProducerPower = ProducerUnset;
 
     internal byte[] GetLevelDbNbt() {
         if (levelDbNbt is { } cached) {
@@ -85,6 +96,48 @@ public sealed class BlockPermutation {
         }
 
         return randomTicks;
+    }
+
+    internal bool IsSolid() {
+        byte cached = solidFlag;
+        if (cached != FlagUnset) return cached == FlagTrue;
+
+        bool solid = BlockPalette.FindType(Identifier)?.Solid == true;
+        if (CanCache()) solidFlag = solid ? FlagTrue : FlagFalse;
+        return solid;
+    }
+
+    internal bool HasRedstoneProducer() => GetCachedRedstoneProducerPower() >= 0;
+
+    internal int GetRedstoneProducerPower() {
+        int power = GetCachedRedstoneProducerPower();
+        return power > 0 ? power : 0;
+    }
+
+    internal bool CanOutputRedstonePower() {
+        byte cached = redstoneSourceFlag;
+        if (cached != FlagUnset) return cached == FlagTrue;
+
+        bool canOutput = Identifier is
+            "minecraft:lever" or "minecraft:lightning_rod" or "minecraft:redstone_wire" or
+            "minecraft:daylight_detector" or "minecraft:daylight_detector_inverted" or
+            "minecraft:redstone_torch" or "minecraft:powered_repeater" or "minecraft:observer" or
+            "minecraft:powered_comparator" or "minecraft:unpowered_comparator" ||
+            State.Values.GetValueOrDefault("button_pressed_bit") is true ||
+            GetRedstoneProducerPower() > 0;
+        if (CanCache()) redstoneSourceFlag = canOutput ? FlagTrue : FlagFalse;
+        return canOutput;
+    }
+
+    private int GetCachedRedstoneProducerPower() {
+        int cached = redstoneProducerPower;
+        if (cached != ProducerUnset) return cached;
+
+        int power = BlockPalette.FindType(Identifier)?.Components.RedstoneProducer is { } producer
+            ? Math.Max(0, producer.Power)
+            : ProducerNone;
+        if (CanCache()) redstoneProducerPower = power;
+        return power;
     }
 
     internal CachedCollision GetCollisionInfo() {

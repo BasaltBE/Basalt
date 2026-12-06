@@ -282,7 +282,7 @@ public sealed class World : IDisposable {
             using TickMetrics.PhaseScope inboundTiming = TickMetrics.Measure(TickPhase.Inbound);
             using ProfilerZone inboundProfile = Profiler.Zone("World.ProcessInbound");
             long inboundStarted = Stopwatch.GetTimestamp();
-            long ingressDeadline = start + Stopwatch.Frequency / 250;
+            long ingressDeadline = inboundStarted + Stopwatch.Frequency / 250;
             inboundPackets.Clear();
             InboundDecompression = 0;
             int batches = 0;
