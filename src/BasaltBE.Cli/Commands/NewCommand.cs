@@ -9,7 +9,7 @@ internal static class NewCommand {
         if (args.Length == 0 || args[0].StartsWith('-')) throw new ArgumentException("Use basalt plugin new <name>.");
         string name = args[0];
         string output = name;
-        string apiPackage = "1.0.0";
+        string apiPackage = "1.0.1";
         List<string> authors = [];
         List<string> contributors = [];
         for (int index = 1; index < args.Length; index++) {
