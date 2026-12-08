@@ -10,7 +10,7 @@ public sealed class InventoryTransaction : DataType {
     public override void Read(ref BinaryReader reader) {
         uint count = reader.ReadVarUInt();
         if (count > 100) throw new InvalidDataException("Inventory transaction cannot contain more than 100 actions.");
-        Actions = new InventoryAction[(int)count];
+        Actions = count == 0 ? [] : new InventoryAction[(int)count];
         for (int i = 0; i < Actions.Length; i++) {
             Actions[i] = new InventoryAction();
             Actions[i].Read(ref reader);

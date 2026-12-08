@@ -27,7 +27,7 @@ public sealed class FeatureCommand : Command {
             }
         }
 
-        if (dimension is null) return new(false, "No dimension is available.");
+        if (dimension is null) return new(false, "§cNo dimension is available.§r");
 
         string identifier = context.Get<string>("feature");
         int x;
@@ -42,11 +42,13 @@ public sealed class FeatureCommand : Command {
             y = (int)MathF.Floor(player.Position.Y);
             z = (int)MathF.Floor(player.Position.Z);
         } else {
-            return new(false, "A position is required when using this command from the console.");
+            return new(false, "§cA position is required when using this command from the console.§r");
         }
 
         int placed = context.Server.Features.Place(identifier, dimension, x, y, z, context.Get<int?>("variant"));
-        if (placed == 0) return new(false, $"Feature '{identifier}' could not be placed at ({x}, {y}, {z}).");
-        return new(true, $"Placed feature '{identifier}' at ({x}, {y}, {z}) with {placed} block(s).");
+        if (placed == 0)
+            return new(false, FormattableString.Invariant($"§cFeature '{identifier}' could not be placed at ({x}, {y}, {z}).§r"));
+
+        return new(true, FormattableString.Invariant($"§7Placed feature §a{identifier} §7at §a({x}, {y}, {z}) §7with §a{placed} §7blocks.§r"));
     }
 }

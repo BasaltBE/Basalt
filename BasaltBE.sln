@@ -1,13 +1,13 @@
-﻿
+
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 17
-VisualStudioVersion = 17.0.31903.59
+# Visual Studio Version 18
+VisualStudioVersion = 18.10.12224.181 stable
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72D-47B6-A68D-7590B98EB39B}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Basalt", "src\BasaltBE.Basalt\BasaltBE.Basalt.csproj", "{66FB8744-F762-49CB-BA4A-52677DCAB997}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.NetherNet", "src\BasaltBE.NetherNet\BasaltBE.NetherNet.csproj", "{EF3C3DEB-EF6C-4E77-858F-F94F42AA2450}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Network", "src\BasaltBE.Network\BasaltBE.Network.csproj", "{EF3C3DEB-EF6C-4E77-858F-F94F42AA2450}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Protocol", "src\BasaltBE.Protocol\BasaltBE.Protocol.csproj", "{EC6594E4-9E14-4255-9C3E-E658CD1E3955}"
 EndProject
@@ -30,6 +30,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Cli", "src\BasaltBE.Cli\BasaltBE.Cli.csproj", "{61BAB5C1-FB84-44B1-8C7B-8F9B63CBA583}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Plugins", "src\BasaltBE.Plugins\BasaltBE.Plugins.csproj", "{A23A84DB-3573-4E12-A129-60949D483545}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BasaltBE.Tracy", "src\BasaltBE.Tracy\BasaltBE.Tracy.csproj", "{E78C28B8-D34B-46E5-AA75-C096B384BB47}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -185,6 +187,18 @@ Global
 		{A23A84DB-3573-4E12-A129-60949D483545}.Release|x64.Build.0 = Release|Any CPU
 		{A23A84DB-3573-4E12-A129-60949D483545}.Release|x86.ActiveCfg = Release|Any CPU
 		{A23A84DB-3573-4E12-A129-60949D483545}.Release|x86.Build.0 = Release|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Debug|x64.Build.0 = Debug|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Debug|x86.Build.0 = Debug|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Release|x64.ActiveCfg = Release|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Release|x64.Build.0 = Release|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Release|x86.ActiveCfg = Release|Any CPU
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -202,5 +216,9 @@ Global
 		{215D897D-0874-4BF3-BD0B-55F4C52F7F03} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{61BAB5C1-FB84-44B1-8C7B-8F9B63CBA583} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{A23A84DB-3573-4E12-A129-60949D483545} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{E78C28B8-D34B-46E5-AA75-C096B384BB47} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {37A6CBC0-E430-4CB0-B0F3-DD40F9C4A139}
 	EndGlobalSection
 EndGlobal

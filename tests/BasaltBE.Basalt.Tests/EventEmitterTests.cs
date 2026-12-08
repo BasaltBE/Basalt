@@ -1,5 +1,5 @@
 using BasaltBE.Basalt.Network.Events;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
 using Xunit;
 
@@ -13,8 +13,8 @@ public sealed class EventEmitterTests {
         int received = 0;
         first.Subscribe(PacketEvents.ClientCacheStatus, (_, _, _) => received++);
 
-        Assert.True(first.Emit(129, new NethernetPeer(1, 1), null, new byte[] { 1 }));
-        Assert.False(second.Emit(129, new NethernetPeer(1, 1), null, new byte[] { 1 }));
+        Assert.True(first.Emit(129, new NetworkPeer(1), null, new byte[] { 1 }));
+        Assert.False(second.Emit(129, new NetworkPeer(1), null, new byte[] { 1 }));
         Assert.Equal(1, received);
     }
 }

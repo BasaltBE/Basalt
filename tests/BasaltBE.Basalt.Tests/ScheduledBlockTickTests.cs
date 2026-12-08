@@ -19,9 +19,10 @@ using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Basalt.Worlds.Providers;
 using BasaltBE.Basalt.Worlds.Providers.Types;
 using BasaltBE.Basalt.Worlds.Types;
-using BasaltBE.NetherNet;
-using BasaltBE.NetherNet.Connections;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network.Connections;
+using BasaltBE.Network.Types;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Types;
@@ -1107,7 +1108,7 @@ public sealed class ScheduledBlockTickTests(ITestOutputHelper output) {
         const float playerStep = 0.8f;
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(60));
         using CancellationTokenSource receiveStop = new();
-        List<NethernetClient> clients = new(playerCount);
+        List<NetworkClient> clients = new(playerCount);
         List<Player> players = new(playerCount);
         List<Task> readers = new(playerCount);
         long receivedMessages = 0;
@@ -1129,26 +1130,26 @@ public sealed class ScheduledBlockTickTests(ITestOutputHelper output) {
             }
 
             for (int index = 0; index < playerCount; index++) {
-                NethernetClient client = new(new NethernetClientOptions {
+                NetworkClient client = new(new NetworkClientOptions {
                     SignalingUri = new Uri($"http://127.0.0.1:{port}")
                 });
                 clients.Add(client);
                 await client.ConnectAsync(timeout.Token);
             }
 
-            FieldInfo connectionField = typeof(NethernetClient).GetField("connection", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            FieldInfo transportField = typeof(BasaltBE.Basalt.Network.NetworkServer)
-                .GetField("nethernet", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            FieldInfo connectionField = typeof(NetworkClient).GetField("connection", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            FieldInfo transportField = typeof(BasaltBE.Basalt.Network.NetworkManager)
+                .GetField("transport", BindingFlags.Instance | BindingFlags.NonPublic)!;
             object transport = transportField.GetValue(server.Network)!;
-            ConcurrentDictionary<NethernetPeer, NethernetConnection> peers = (ConcurrentDictionary<NethernetPeer, NethernetConnection>)
-                transport.GetType().GetField("connections", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(transport)!;
+            ConcurrentDictionary<NetworkPeer, TransportPeer> peers = (ConcurrentDictionary<NetworkPeer, TransportPeer>)transport.GetType()
+                .GetField("peers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(transport)!;
             Assert.True(SpinWait.SpinUntil(() => peers.Count == playerCount, TimeSpan.FromSeconds(10)));
-            foreach (NethernetClient client in clients) {
+            foreach (NetworkClient client in clients) {
                 Task reader = Task.Run(async () => {
                     try {
                         while (!receiveStop.IsCancellationRequested) {
-                            NethernetMessage message = await client.ReceiveAsync(receiveStop.Token);
-                            if (message.Disconnected)
+                            NetworkEvent message = await client.ReceiveAsync(receiveStop.Token);
+                            if (message.Type == NetworkEventType.Disconnected)
                                 break;
                             Interlocked.Increment(ref receivedMessages);
                             Interlocked.Add(ref receivedBytes, message.Payload.Length);
@@ -1160,7 +1161,14 @@ public sealed class ScheduledBlockTickTests(ITestOutputHelper output) {
                 readers.Add(reader);
 
                 NethernetConnection connection = (NethernetConnection)connectionField.GetValue(client)!;
-                NethernetPeer peer = peers.Keys.First(candidate => candidate.NetworkId == connection.Peer.NetworkId);
+                ulong networkId = connection.Peer.NetworkId;
+                NetworkPeer peer = default;
+                foreach ((NetworkPeer candidate, TransportPeer transportPeer) in peers) {
+                    if (transportPeer.NetworkId != networkId) continue;
+                    peer = candidate;
+                    break;
+                }
+                Assert.NotEqual(default, peer);
                 Player player = new(server.Network, world, dimension, peer,
                     $"Load{players.Count}", (players.Count + 1).ToString(), Guid.NewGuid(), 8, "benchmark", []) {
                     ChunkRadius = 1,
@@ -1222,7 +1230,7 @@ public sealed class ScheduledBlockTickTests(ITestOutputHelper output) {
                     }
                 }
                 foreach (Player player in players)
-                    maximumOutgoingBytes = Math.Max(maximumOutgoingBytes, (long)server.Network.GetOutgoingBufferedBytes(player));
+                    maximumOutgoingBytes = Math.Max(maximumOutgoingBytes, (long)server.Network.GetQueuedSendBytes(player));
                 Thread.Sleep(50);
             }
             allocations = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
@@ -1268,7 +1276,7 @@ public sealed class ScheduledBlockTickTests(ITestOutputHelper output) {
         finally {
             receiveStop.Cancel();
             try {
-                foreach (NethernetClient client in clients)
+                foreach (NetworkClient client in clients)
                     await client.DisposeAsync();
                 await Task.WhenAll(readers);
             }

@@ -34,14 +34,14 @@ public sealed class StructureCommand : Command {
             }
         }
 
-        if (dimension is null) return new(false, "No dimension is available.");
+        if (dimension is null) return new(false, "§cNo dimension is available.§r");
 
         string identifier = context.Get<string>("name");
         BlockPos position = context.Get<BlockPos>("position");
         FeaturePlacement placement = new(context.Server.Features, dimension, Random.Shared, int.MaxValue);
         placement.Place(structures[identifier], position.X, position.Y, position.Z);
         return !placement.Completed
-            ? new(false, $"Structure '{identifier}' could not be placed at ({position.X}, {position.Y}, {position.Z}).")
-            : new(true, $"Loaded a structure of name {identifier}");
+            ? new(false, $"§cStructure '{identifier}' could not be placed at ({position.X}, {position.Y}, {position.Z}).§r")
+            : new(true, $"§7Loaded structure §a{identifier}§r");
     }
 }

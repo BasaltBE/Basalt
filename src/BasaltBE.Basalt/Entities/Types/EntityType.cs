@@ -6,6 +6,8 @@ public sealed class EntityType {
     [JsonInclude, JsonPropertyName("identifier")]
     public string Identifier = string.Empty;
 
+    public bool Static;
+
     [JsonInclude, JsonPropertyName("components")]
     public string[] Components = [];
 

@@ -59,7 +59,7 @@ internal sealed class FallingBlockEntity : Entity {
         int z = (int)MathF.Floor(Position.Z);
         if (dimension.GetChunk(x >> 4, z >> 4) is null) return;
 
-        if (BlockPalette.FindType(dimension.GetPermutation(x, y, z).Identifier)?.Solid == true) {
+        if (!BlockPalette.Replaceable(dimension.GetPermutation(x, y, z))) {
             new ItemEntity(new ItemStack("minecraft:anvil"), this).Spawn(dimension);
             dimension.Broadcast(new RemoveActorPacket { ActorId = UniqueId }, this);
             Despawn();

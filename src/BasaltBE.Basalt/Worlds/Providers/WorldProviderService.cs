@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using BasaltBE.Basalt.Worlds.Dimensions;
@@ -236,6 +237,7 @@ internal sealed class WorldProviderService : IDisposable {
     }
 
     private void Work() {
+        Profiler.SetThreadName(Thread.CurrentThread.Name!);
         StorageRequest? deferred = null;
         foreach (StorageRequest request in requests.GetConsumingEnumerable()) {
             if (deferred is { } next) {
@@ -283,6 +285,7 @@ internal sealed class WorldProviderService : IDisposable {
     }
 
     private void WriteBatch(int count) {
+        using ProfilerZone profile = Profiler.Zone("Storage.WriteBatch");
         long start = Stopwatch.GetTimestamp();
         Exception? error = null;
         try {
@@ -319,6 +322,7 @@ internal sealed class WorldProviderService : IDisposable {
     }
 
     private void Process(StorageRequest request) {
+        using ProfilerZone profile = Profiler.Zone("Storage.Process");
         Chunk? chunk = null;
         EntityStorageRecord[]? actors = null;
         int dataBytes = 0;
@@ -353,7 +357,7 @@ internal sealed class WorldProviderService : IDisposable {
                     } else if (Interlocked.Add(ref pendingBytes, entryBytes) > MaximumPendingBytes) {
                         Interlocked.Add(ref pendingBytes, -entryBytes);
                         entries = null;
-                        error = new InvalidDataException("Storage completion queue is full.");
+                        error = new IOException("Storage completion queue is full.");
                     } else {
                         dataBytes = entryBytes;
                         long decodeStart = Stopwatch.GetTimestamp();

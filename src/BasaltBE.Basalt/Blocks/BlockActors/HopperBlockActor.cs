@@ -10,14 +10,21 @@ using BasaltBE.Protocol.Types;
 namespace BasaltBE.Basalt.Blocks.BlockActors;
 
 public sealed class HopperBlockActor : BlockActor {
-    private const int TransferDelay = 8;
+    private readonly ushort transferAmount;
+    private readonly int transferDelay;
 
     public readonly BlockContainer Container;
     public int TransferCooldown;
     public override string ActorIdentifier => "Hopper";
     public override Container? Inventory => Container;
 
-    public HopperBlockActor(BlockActorContext context) : base(context) {
+    public HopperBlockActor(BlockActorContext context) : this(context, 1, 8) { }
+
+    public HopperBlockActor(BlockActorContext context, ushort transferAmount, int transferDelay) : base(context) {
+        ArgumentOutOfRangeException.ThrowIfZero(transferAmount);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(transferDelay);
+        this.transferAmount = transferAmount;
+        this.transferDelay = transferDelay;
         Container = new BlockContainer(
             context.Position,
             5,
@@ -58,10 +65,7 @@ public sealed class HopperBlockActor : BlockActor {
     public override void OnRemove() => Container.CloseViewers();
 
     public override void Tick() {
-        if (TransferCooldown > 0) {
-            TransferCooldown--;
-            if (TransferCooldown == 0) MarkDirty();
-        }
+        if (TransferCooldown > 0) TransferCooldown--;
 
         bool? powered = Dimension.Redstone.BlockPowered(Dimension, Position.X, Position.Y, Position.Z);
         if (!powered.HasValue) return;
@@ -77,9 +81,7 @@ public sealed class HopperBlockActor : BlockActor {
 
         if (isPowered || TransferCooldown > 0) return;
 
-        TransferCooldown = TransferDelay;
-        MarkDirty();
-
+        TransferCooldown = transferDelay;
         if (PullFromAbove() || CollectItemsAbove() || PushForward()) return;
     }
 
@@ -90,11 +92,12 @@ public sealed class HopperBlockActor : BlockActor {
             return false;
 
         for (int slot = 0; slot < source.ContainerSize; slot++) {
-            if (source.GetItem(slot) is not { } item || !actor.CanExtract(slot, item, 0) ||
-                InsertItem(item.Clone(1), 1) is not null)
-                continue;
+            if (source.GetItem(slot) is not { } item || !actor.CanExtract(slot, item, 0)) continue;
 
-            source.TakeItem(slot);
+            ushort moved = MoveStack(item, this, 1);
+            if (moved == 0) continue;
+
+            source.ConsumeItem(slot, moved);
             return true;
         }
 
@@ -116,11 +119,13 @@ public sealed class HopperBlockActor : BlockActor {
                     if (entity is not ItemEntity item || item.Dead ||
                         item.Position.X < Position.X || item.Position.X >= Position.X + 1 ||
                         item.Position.Y < Position.Y + 0.5f || item.Position.Y >= Position.Y + 2 ||
-                        item.Position.Z < Position.Z || item.Position.Z >= Position.Z + 1 ||
-                        InsertItem(item.Item.Clone(1), 1) is not null)
+                        item.Position.Z < Position.Z || item.Position.Z >= Position.Z + 1)
                         continue;
 
-                    item.TakeItems(1);
+                    ushort moved = MoveStack(item.Item, this, 1);
+                    if (moved == 0) continue;
+
+                    item.TakeItems(moved);
                     return true;
                 }
             }
@@ -147,12 +152,21 @@ public sealed class HopperBlockActor : BlockActor {
         if (ReferenceEquals(target.Inventory, Container)) return false;
 
         for (int slot = 0; slot < Container.ContainerSize; slot++) {
-            if (Container.GetItem(slot) is not { } item || target.InsertItem(item.Clone(1), targetFace) is not null) continue;
+            if (Container.GetItem(slot) is not { } item) continue;
 
-            Container.TakeItem(slot);
+            ushort moved = MoveStack(item, target, targetFace);
+            if (moved == 0) continue;
+
+            Container.ConsumeItem(slot, moved);
             return true;
         }
 
         return false;
+    }
+
+    private ushort MoveStack(ItemStack item, BlockActor target, byte face) {
+        ushort amount = Math.Min(transferAmount, item.StackSize);
+        ItemStack? remainder = target.Insert(item.Clone(amount), face);
+        return (ushort)(amount - (remainder?.StackSize ?? 0));
     }
 }

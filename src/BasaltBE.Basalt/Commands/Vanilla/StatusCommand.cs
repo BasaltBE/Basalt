@@ -8,19 +8,19 @@ using BasaltBE.Basalt.Worlds.Dimensions;
 namespace BasaltBE.Basalt.Commands.Vanilla;
 
 public sealed class StatusCommand : Command {
-    public StatusCommand() : base("status", "Show server runtime statistics.") {
+    public StatusCommand() : base("status", "Show server runtime statistics.", "basalt.operator") {
         Concurrent = true;
         AddOverload();
     }
 
     public override CommandResult Execute(CommandContext context) {
-        int players = 0;
+        List<string> players = [];
         int entities = 0;
         foreach (World world in context.Server.Worlds) {
             foreach (Dimension dimension in world.Dimensions.Values) {
                 entities += dimension.EntityCount;
                 foreach (Player player in dimension.GetPlayers()) {
-                    if (player.Spawned && !player.Disposed) players++;
+                    if (player.Spawned && !player.Disposed) players.Add(player.Username);
                 }
             }
         }
@@ -40,7 +40,9 @@ public sealed class StatusCommand : Command {
         response.Append(CultureInfo.InvariantCulture,
             $"§8` §7Memory: §w{GC.GetTotalMemory(false) / 1048576.0:F1}§7 MiB heap§r\n");
         response.Append(CultureInfo.InvariantCulture,
-            $"§8` §7Players (§w{players}/{context.Server.Properties.MaxPlayers}§7)  Entities: (§w{entities}§7)§r\n");
+            $"§8` §7Players (§w{players.Count}/{context.Server.Properties.MaxPlayers}§7)  Entities: (§w{entities}§7)§r\n");
+        if (players.Count > 0)
+            response.Append("§7").AppendJoin(", ", players).Append("§r\n");
         response.Append(CultureInfo.InvariantCulture,
             $"§8` §7Worlds (§w{context.Server.Worlds.Count}§7)§r");
 

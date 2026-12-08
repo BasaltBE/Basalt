@@ -1,5 +1,7 @@
+using BasaltBE.Basalt.Profiling;
 using System.Diagnostics;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Worlds.Providers.Types;
 using BasaltBE.Logging;
 using BasaltBE.Nbt;
@@ -11,6 +13,7 @@ namespace BasaltBE.Basalt.Worlds.Dimensions;
 public sealed partial class Dimension {
     static readonly EntityRegistry EntityStorage = new();
     readonly Dictionary<long, EntitySave> entitySaves = [];
+    readonly Dictionary<long, Entity> pendingRiders = [];
     readonly Queue<long> entitySaveQueue = new();
     readonly Queue<EntityLoad> entityLoads = new();
     readonly HashSet<string> unavailableEntities = new(StringComparer.Ordinal);
@@ -33,6 +36,7 @@ public sealed partial class Dimension {
     }
 
     internal void QueueEntitySaves() {
+        using ProfilerZone profile = Profiler.Zone("Dimension.QueueEntitySaves");
         if (World?.Storage is not { SupportsEntities: true }) return;
         foreach ((long id, EntitySave state) in entitySaves) {
             state.Pending = true;
@@ -43,10 +47,15 @@ public sealed partial class Dimension {
         }
     }
 
-    void LoadEntities(bool flush = false) {
-        long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
+    void LoadEntities(bool flush = false) =>
+        LoadEntities(flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000, flush);
+
+    void LoadEntities(long deadline, bool flush = false) {
+        if (entityLoads.Count == 0) return;
+
+        using ProfilerZone profile = Profiler.Zone("Dimension.LoadEntities");
         int remaining = flush ? int.MaxValue : 64;
-        while (remaining-- > 0 && Stopwatch.GetTimestamp() < deadline && entityLoads.TryPeek(out EntityLoad? batch)) {
+        while (remaining-- > 0 && (flush || Stopwatch.GetTimestamp() < deadline) && entityLoads.TryPeek(out EntityLoad? batch)) {
             EntityStorageRecord record = batch.Records[batch.Index++];
             ChunkStorageKey key = batch.Key;
             try {
@@ -69,6 +78,7 @@ public sealed partial class Dimension {
                 if (entity.GetTrait<BasaltBE.Basalt.Entities.Traits.EntityHealthTrait>() is { Current: <= 0 }) entity.Dead = true;
                 entitySaves.Add(record.Id, new EntitySave(entity) { StoredChunk = key });
                 AddEntity(entity);
+                RestoreRiding(entity);
             } catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or ArgumentException or OverflowException or IndexOutOfRangeException or FormatException) {
                 Logger.Scoped("Storage").Warn($"Could not load actor {record.Id} in {Identifier}: {error.Message}");
             } finally {
@@ -79,13 +89,31 @@ public sealed partial class Dimension {
         }
     }
 
-    void SaveEntities(bool flush = false) {
+    void RestoreRiding(Entity entity) {
+        if (entity.RidingVehicleStorageId is long vehicleId) {
+            if (entitySaves.TryGetValue(vehicleId, out EntitySave? vehicle)) AttachRider(entity, vehicle.Entity);
+            else pendingRiders[vehicleId] = entity;
+        }
+
+        if (entity.StorageId is long storageId && pendingRiders.Remove(storageId, out Entity? rider))
+            AttachRider(rider, entity);
+    }
+
+    static void AttachRider(Entity rider, Entity vehicle) {
+        vehicle.GetTrait<RideableTrait>()?.AttachRider(rider);
+    }
+
+    void SaveEntities(bool flush = false) =>
+        SaveEntities(flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000, flush);
+
+    void SaveEntities(long deadline, bool flush = false) {
         if (entitySaveQueue.Count == 0 || World?.Storage is not { SupportsEntities: true } storage) return;
-        long deadline = flush ? long.MaxValue : Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
+
+        using ProfilerZone profile = Profiler.Zone("Dimension.SaveEntities");
         int remaining = flush ? entitySaveQueue.Count : Math.Min(64, entitySaveQueue.Count);
         List<EntityStorageChange> changes = new(Math.Min(64, remaining));
         int bytes = 0;
-        while (remaining-- > 0 && Stopwatch.GetTimestamp() < deadline) {
+        while (remaining-- > 0 && (flush || Stopwatch.GetTimestamp() < deadline)) {
             long id = entitySaveQueue.Dequeue();
             if (!entitySaves.TryGetValue(id, out EntitySave? state)) continue;
             state.Queued = false;

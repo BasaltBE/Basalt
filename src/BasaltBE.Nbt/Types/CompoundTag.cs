@@ -5,9 +5,13 @@ using BinaryWriter = Basalt.Binary.BinaryWriter;
 namespace BasaltBE.Nbt.Types;
 
 public sealed class CompoundTag : Tag {
-    private readonly Dictionary<string, Tag> tags = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Tag> tags;
     public IReadOnlyDictionary<string, Tag> Tags => tags;
     public override TagType Type => TagType.Compound;
+
+    public CompoundTag() : this(0) { }
+
+    internal CompoundTag(int capacity) => tags = new Dictionary<string, Tag>(capacity, StringComparer.Ordinal);
 
     public CompoundTag Add(string name, Tag tag) {
         ArgumentNullException.ThrowIfNull(name);
@@ -21,6 +25,27 @@ public sealed class CompoundTag : Tag {
     }
 
     public bool Remove(string name) => tags.Remove(name);
+
+    internal CompoundTag CloneContents() {
+        CompoundTag clone = new(tags.Count);
+        foreach ((string name, Tag tag) in tags) clone.Add(name, Nbt.CloneTag(tag));
+        return clone;
+    }
+
+    internal bool ContentsEqual(CompoundTag other) {
+        if (tags.Count != other.tags.Count) return false;
+
+        Dictionary<string, Tag>.Enumerator left = tags.GetEnumerator();
+        Dictionary<string, Tag>.Enumerator right = other.tags.GetEnumerator();
+        while (left.MoveNext() && right.MoveNext()) {
+            if (!string.Equals(left.Current.Key, right.Current.Key, StringComparison.Ordinal) ||
+                left.Current.Value.Type != right.Current.Value.Type ||
+                !Nbt.ArePayloadsEqual(left.Current.Value, right.Current.Value))
+                return false;
+        }
+
+        return true;
+    }
 
     public bool TryGet<TTag>(string name, out TTag? tag) where TTag : Tag {
         if (tags.TryGetValue(name, out Tag? value) && value is TTag typed) {

@@ -9,20 +9,22 @@ public abstract class ScorePacketEntry : DataType {
     public abstract ScorePacketEntryAction Action { get; }
 
     public static ScorePacketEntry ReadEntry(ref BinaryReader reader) {
-        ScorePacketEntryAction action = Enum.Parse<ScorePacketEntryAction>(reader.ReadVarString(), true);
+        ScorePacketEntryAction action = (ScorePacketEntryAction)reader.ReadVarUInt();
         ScorePacketEntry entry = action switch {
             ScorePacketEntryAction.Remove => new RemoveScoreEntry(),
             ScorePacketEntryAction.ChangePlayer => new ChangePlayerScoreEntry(),
             ScorePacketEntryAction.ChangeEntity => new ChangeEntityScoreEntry(),
             ScorePacketEntryAction.ChangeFakePlayer => new ChangeFakePlayerScoreEntry(),
-            _ => throw new InvalidDataException($"Unknown score packet entry action {(uint)action}.")
+            _ => throw new InvalidDataException($"Unknown score packet entry action '{action}'.")
         };
+        reader.ReadVarString();
         entry.Read(ref reader);
         return entry;
     }
 
     public void WriteEntry(ref BinaryWriter writer) {
-        writer.WriteVarString(Action.ToString());
+        writer.WriteVarUInt((uint)Action);
+        writer.WriteVarString(Action.ToString().ToLowerInvariant());
         Write(ref writer);
     }
 }

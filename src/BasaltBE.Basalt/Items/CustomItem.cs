@@ -1,5 +1,5 @@
-using Basalt.Binary;
 using System.Collections.Frozen;
+using Basalt.Binary;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Nbt.Enums;
@@ -11,12 +11,14 @@ namespace BasaltBE.Basalt.Items;
 
 public sealed class CustomItem {
     public readonly ItemType Type;
+
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private readonly CompoundTag properties;
     private string[]? diggerTags;
 
     internal CustomItem(ItemType type) {
         Type = type;
+
         properties = Type.PropertiesPayload.Values.GetValueOrDefault("item_properties") as CompoundTag ?? new();
         Type.PropertiesPayload.Values["item_properties"] = properties;
         Type.PropertiesPayload.MaxAmount = Type.MaxAmount;

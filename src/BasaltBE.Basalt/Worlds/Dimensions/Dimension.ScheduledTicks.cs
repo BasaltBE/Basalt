@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Nbt.Types;
@@ -29,6 +30,7 @@ public sealed partial class Dimension {
     }
 
     void UpdateScheduledTickBacklog() {
+        using ProfilerZone profile = Profiler.Zone("Dimension.UpdateScheduledTickBacklog");
         int overdueChunks = 0;
         ulong oldestOverdue = 0;
         foreach (var item in scheduledChunkHeads.UnorderedItems) {
@@ -64,6 +66,7 @@ public sealed partial class Dimension {
     }
 
     void LoadScheduledTicks(Chunk chunk) {
+        using ProfilerZone profile = Profiler.Zone("Dimension.LoadScheduledTicks");
         if (chunk.PendingTicksInvalid || chunk.PendingTicks is not { } pending) return;
 
         IntTag? currentTick = pending.Get<IntTag>("currentTick");
@@ -203,6 +206,7 @@ public sealed partial class Dimension {
     }
 
     internal void ScheduleBlockUpdate(int x, int y, int z, ulong delay, BlockPermutation? scheduledPermutation = null) {
+        using ProfilerZone profile = Profiler.Zone("Dimension.ScheduleBlockUpdate");
         if (y < MinimumY || y > MaximumY || GetChunk(x >> 4, z >> 4) is not { } chunk) return;
         if (chunk.PendingTicksInvalid) return;
 
@@ -318,7 +322,8 @@ public sealed partial class Dimension {
         QueueScheduledChunk(key, state);
     }
 
-    void CancelScheduledBlockUpdate(int x, int y, int z) {
+    internal void CancelScheduledBlockUpdate(int x, int y, int z) {
+        using ProfilerZone profile = Profiler.Zone("Dimension.CancelScheduledBlockUpdate");
         long key = GetKey(x >> 4, z >> 4);
         if (!scheduledChunks.TryGetValue(key, out ScheduledChunk? state)) return;
 
@@ -340,6 +345,7 @@ public sealed partial class Dimension {
     }
 
     void MoveBlockTicks(ReadOnlySpan<PistonMove> moves) {
+        using ProfilerZone profile = Profiler.Zone("Dimension.MoveBlockTicks");
         List<(PistonMove Move, ScheduledTick Tick, long Remaining)>? transfer = null;
         foreach (PistonMove move in moves) {
             long sourceKey = GetKey(move.Source.X >> 4, move.Source.Z >> 4);
@@ -453,6 +459,7 @@ public sealed partial class Dimension {
         state.TicksByPosition.ContainsKey((x, y, z));
 
     internal void PrepareScheduledTicks(Chunk chunk) {
+        using ProfilerZone profile = Profiler.Zone("Dimension.PrepareScheduledTicks");
         if (chunk.PendingTicksInvalid) return;
 
         long key = GetKey(chunk.X, chunk.Z);
@@ -460,7 +467,16 @@ public sealed partial class Dimension {
 
         if (chunk.PendingTicks is { } pending && state.CanceledRecords is { Count: > 0 } canceledRecords &&
             pending.Get<ListTag>("tickList") is { } tickList) {
-            tickList.Value.RemoveAll(record => record is CompoundTag compound && canceledRecords.Contains(compound));
+            int retained = 0;
+            for (int i = 0; i < tickList.Value.Count; i++) {
+                Tag record = tickList.Value[i];
+                if (record is CompoundTag compound && canceledRecords.Contains(compound)) continue;
+
+                if (i != retained) tickList.Value[retained] = record;
+                retained++;
+            }
+            tickList.Value.RemoveRange(retained, tickList.Value.Count - retained);
+
             state.CanceledRecords = null;
             if (pending.Tags.Count == 2 && tickList.Value.Count == 0) chunk.PendingTicks = null;
         }

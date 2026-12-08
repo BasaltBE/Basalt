@@ -20,8 +20,8 @@ public sealed class GiveCommand : Command {
         Entity[] targets = context.Get<Entity[]>("player");
         ItemType item = context.Get<ItemType>("item");
         int amount = context.Get("amount", 1);
-        if (targets.Length == 0 || targets.Length > 128) return new(false, "Select between 1 and 128 players.");
-        if (item.NetworkId == 0 || item.MaxAmount == 0) return new(false, "This item cannot be given.");
+        if (targets.Length == 0 || targets.Length > 128) return new(false, "§cSelect between 1 and 128 players.§r");
+        if (item.NetworkId == 0 || item.MaxAmount == 0) return new(false, "§cThis item cannot be given.§r");
 
         int given = 0;
         List<string> recipients = [];
@@ -39,10 +39,10 @@ public sealed class GiveCommand : Command {
             recipients.Add(player.Username);
         }
 
-        if (recipients.Count == 0) return new(false, "No selected players are online and spawned.");
+        if (recipients.Count == 0) return new(false, "§cNo selected players are online and spawned.§r");
 
         return new(true, FormattableString.Invariant(
-            $"Gave {given} {item.Identifier} to {string.Join(", ", recipients)}."
+            $"§7Gave §a{given} §7{item.Identifier} to §a{string.Join("§7, §a", recipients)}§r"
         ));
     }
 }

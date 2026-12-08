@@ -4,7 +4,7 @@
     <None Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <ProjectReference Include="../BasaltBE.Plugins/BasaltBE.Plugins.csproj" />
     <ProjectReference Include="..\BasaltBE.Basalt\BasaltBE.Basalt.csproj" />
-    <ProjectReference Include="..\BasaltBE.NetherNet\BasaltBE.NetherNet.csproj" />
+    <ProjectReference Include="..\BasaltBE.Network\BasaltBE.Network.csproj" />
     <ProjectReference Include="..\BasaltBE.Protocol\BasaltBE.Protocol.csproj" />
     <ProjectReference Include="..\BasaltBE.Logger\BasaltBE.Logger.csproj" />
   </ItemGroup>
@@ -14,10 +14,11 @@
     <AssemblyName>DedicatedServer</AssemblyName>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <GarbageCollectionAdaptationMode>0</GarbageCollectionAdaptationMode>
     <PublishAot>false</PublishAot>
     <PublishReadyToRun>false</PublishReadyToRun>
     <PublishTrimmed>false</PublishTrimmed>
@@ -25,5 +26,7 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
   </PropertyGroup>
+
+  <Import Project="../BasaltBE.Tracy/Build/TracyClient.targets" />
 
 </Project>

@@ -156,7 +156,11 @@ public sealed class FurnaceBlockActor : BlockActor {
         if (burning != wasBurning) SetLit(burning);
 
         if (Container.HasViewers && (Container.GetItem(InputSlot) is not null || Container.GetItem(FuelSlot) is not null || burning || wasBurning))
-            SendProgressToViewers();
+            SendProgressToViewers(
+                CookTime != previousCookTime,
+                BurnTime != previousBurnTime,
+                BurnDuration != previousBurnDuration
+            );
         if (BurnTime != previousBurnTime || BurnDuration != previousBurnDuration ||
             CookTime != previousCookTime || StoredExperience != previousExperience)
             MarkDirty();
@@ -216,27 +220,28 @@ public sealed class FurnaceBlockActor : BlockActor {
         }, Position.X >> 4, Position.Z >> 4);
     }
 
-    private void SendProgress(Player player) {
-        player.SendPacket(new ContainerSetDataPacket {
+    private void SendProgress(Player player, bool cook = true, bool burn = true, bool duration = true) {
+        if (cook) player.SendPacket(new ContainerSetDataPacket {
             ContainerId = unchecked((byte)(sbyte)Container.ContainerId),
             Property = CookProgressProperty,
             Value = CookTime
         });
-        player.SendPacket(new ContainerSetDataPacket {
+        if (burn) player.SendPacket(new ContainerSetDataPacket {
             ContainerId = unchecked((byte)(sbyte)Container.ContainerId),
             Property = BurnTimeProperty,
             Value = BurnTime
         });
-        player.SendPacket(new ContainerSetDataPacket {
+        if (duration) player.SendPacket(new ContainerSetDataPacket {
             ContainerId = unchecked((byte)(sbyte)Container.ContainerId),
             Property = BurnDurationProperty,
             Value = BurnDuration
         });
     }
 
-    private void SendProgressToViewers() {
+    private void SendProgressToViewers(bool cook, bool burn, bool duration) {
         foreach (Player player in Dimension.GetPlayers()) {
-            if (!player.Disposed && ReferenceEquals(player.OpenedContainer, Container)) SendProgress(player);
+            if (!player.Disposed && ReferenceEquals(player.OpenedContainer, Container))
+                SendProgress(player, cook, burn, duration);
         }
     }
 }

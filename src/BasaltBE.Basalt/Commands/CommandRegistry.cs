@@ -1,16 +1,19 @@
+using BasaltBE.Basalt.Profiling;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using BasaltBE.Basalt.Commands.Types;
 using BasaltBE.Basalt.Entities;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Commands;
 
+[Warmup]
 public sealed class CommandRegistry(Server server) {
     public const int MaximumCommandLength = 2048;
     private const int MaximumPendingCommands = 1024;
@@ -65,73 +68,100 @@ public sealed class CommandRegistry(Server server) {
         if (!ReferenceEquals(executor.Server, server))
             throw new ArgumentException("The executor belongs to another server.", nameof(executor));
         if (input.Length > MaximumCommandLength || Encoding.UTF8.GetByteCount(input) > MaximumCommandLength)
-            return new(false, "Command is too long.");
+            return new(false, "§cCommand is too long.§r");
         foreach (char character in input) {
-            if (char.IsControl(character)) return new(false, "Command contains a control character.");
+            if (char.IsControl(character)) return new(false, "§cCommand contains a control character.§r");
         }
         ReadOnlySpan<char> text = input.AsSpan().Trim();
         if (!text.IsEmpty && text[0] == '/') text = text[1..];
 
         CommandReader reader = new(text);
         Command? definition = ReadCommand(ref reader);
-        if (definition is null) return new(false, "Unknown command.");
+        if (definition is null) return new(false, "§cUnknown command.§r");
 
-        if (!executor.Allows(definition.Permission)) return new(false, "You do not have permission to use this command.");
+        if (!executor.Allows(definition.Permission)) return new(false, "§cYou do not have permission to use this command.§r");
 
         bool exclusive = server.Started && server.Properties.Ticking == "world" &&
             !definition.Concurrent && !server.Gameplay.IsWriteLockHeld;
 
-        if (exclusive && server.Gameplay.IsReadLockHeld) return new(false, "Queue gameplay commands from tick listeners.");
-        if (exclusive && !server.Gameplay.TryEnterWriteLock(0)) return new(false, "Gameplay is busy. Please try the command again.");
+        if (exclusive && server.Gameplay.IsReadLockHeld) return new(false, "§cQueue gameplay commands from tick listeners.§r");
+        if (exclusive && !server.Gameplay.TryEnterWriteLock(0)) return new(false, "§cGameplay is busy. Please try the command again.§r");
 
         try {
             CommandContext context = new(executor);
 
             foreach (CommandOverload overload in definition.Overloads) {
-                CommandReader arguments = reader;
-                context.Parameters = overload.Parameters;
-                context.Arguments = overload.Parameters.Length == 0 ? [] : new object?[overload.Parameters.Length];
-                bool valid = true;
-
-                for (int index = 0; index < overload.Parameters.Length; index++) {
-                    CommandParameter parameter = overload.Parameters[index];
-                    if (arguments.Complete && parameter.Optional) break;
-
-                    try {
-                        if (!parameter.Parser.Parse(context, ref arguments, out context.Arguments[index])) {
-                            valid = false;
-                            break;
-                        }
-                    } catch (JsonException) {
-                        valid = false;
-                        break;
-                    }
-                }
-
-                if (valid && arguments.Complete) return definition.Execute(context);
+                if (ParseOverload(context, overload, reader)) return definition.Execute(context);
             }
 
-            return new(false, $"Usage: {definition.GetUsage()}");
+            return new(false, $"§cUsage: {definition.GetUsage()}§r");
         } finally {
             if (exclusive) server.Gameplay.ExitWriteLock();
         }
     }
 
+    private static bool ParseOverload(CommandContext context, CommandOverload overload, CommandReader arguments) {
+        context.Parameters = overload.Parameters;
+        context.Arguments = overload.Parameters.Length == 0 ? [] : new object?[overload.Parameters.Length];
+
+        try {
+            for (int index = 0; index < overload.Parameters.Length; index++) {
+                CommandParameter parameter = overload.Parameters[index];
+                if (arguments.Complete && parameter.Optional) return true;
+                if (!parameter.Parser.Parse(context, ref arguments, out context.Arguments[index])) return false;
+            }
+        } catch (JsonException) {
+            return false;
+        }
+
+        return arguments.Complete;
+    }
+
+    private const int MaximumCachedCatalogs = 64;
+    private readonly ConcurrentDictionary<string, CommandCatalog> filteredCatalogs = new(StringComparer.Ordinal);
+
     internal void Prepare() {
-        Catalog = new CommandCatalog(definitions);
-        publicCatalog = new CommandCatalog(definitions.Where(command => command.Permission.Length == 0));
+        Catalog = new CommandCatalog(server.Network, definitions);
+        publicCatalog = new CommandCatalog(server.Network, definitions.Where(command => command.Permission.Length == 0));
+        filteredCatalogs.Clear();
+    }
+
+    [Warmup(Invoke = true)]
+    private static void WarmupCommands(Server server) {
+        foreach (Command command in server.Commands.definitions) {
+            WarmupLoader.PrepareMethods(command.GetType(), nameof(Command.Execute));
+        }
     }
 
     internal CommandCatalog GetCatalog(PlayerPermissions permissions) {
         if (permissions.Contains("basalt.operator")) return Catalog;
 
-        List<Command> visible = [];
-        foreach (Command command in definitions) {
-            if (permissions.Allows(command.Permission)) visible.Add(command);
+        List<Command>? restricted = null;
+        StringBuilder? keyBuilder = null;
+        int visibleCount = 0;
+        for (int index = 0; index < definitions.Count; index++) {
+            Command command = definitions[index];
+            if (command.Permission.Length == 0) {
+                visibleCount++;
+            } else if (permissions.Allows(command.Permission)) {
+                (restricted ??= []).Add(command);
+                (keyBuilder ??= new StringBuilder()).Append(index).Append(',');
+                visibleCount++;
+            }
         }
-        if (visible.Count == definitions.Count) return Catalog;
-        if (visible.Count == publicCatalog.Packet.Commands.Length) return publicCatalog;
-        return new CommandCatalog(visible);
+
+        if (visibleCount == definitions.Count) return Catalog;
+        if (restricted is null) return publicCatalog;
+
+        string key = keyBuilder!.ToString();
+        if (filteredCatalogs.TryGetValue(key, out CommandCatalog? cached)) return cached;
+
+        HashSet<Command> allowed = [.. restricted];
+        CommandCatalog built = new(server.Network, definitions.Where(command =>
+            command.Permission.Length == 0 || allowed.Contains(command)));
+        if (filteredCatalogs.Count < MaximumCachedCatalogs)
+            return filteredCatalogs.GetOrAdd(key, built);
+        return built;
     }
 
     internal bool Enqueue(Player player, string command, CommandOriginData origin) {
@@ -169,8 +199,13 @@ public sealed class CommandRegistry(Server server) {
         return true;
     }
 
+    internal bool HasQueuedCommands => Volatile.Read(ref pendingCount) != 0;
+
     internal void Tick() {
         int count = Math.Min(16, Volatile.Read(ref pendingCount));
+        if (count == 0) return;
+
+        using ProfilerZone profile = Profiler.Zone("Commands.Tick");
 
         for (int index = 0; index < count && !server.Stopping && pending.TryDequeue(out QueuedCommand request); index++) {
             ReadOnlySpan<char> text = request.Command.AsSpan().Trim();
@@ -191,6 +226,7 @@ public sealed class CommandRegistry(Server server) {
             if (request.Completed is null && request.Executor.Player is { } queuedPlayer)
                 Interlocked.Decrement(ref queuedPlayer.PendingCommands);
 
+            long started = Stopwatch.GetTimestamp();
             CommandResult result;
 
             try {
@@ -199,17 +235,20 @@ public sealed class CommandRegistry(Server server) {
 
                 result = admitted
                     ? Execute(request.Command, request.Executor)
-                    : new(false, "Gameplay is busy. The command was not run.");
+                    : new(false, "§cGameplay is busy. The command was not run.§r");
             } catch (Exception error) when (error is PeerDisconnectedException or ObjectDisposedException) {
-                result = new(false, "A player disconnected while the command was running. Some changes may have been applied.");
+                result = new(false, "§cA player disconnected while the command was running. Some changes may have been applied.§r");
             } catch (Exception error) {
                 Logger.Scoped("Commands").Error($"Command execution failed (command: {request.Command}): {error}");
-                result = new(false, "Command execution failed.");
+                result = new(false, "§cCommand execution failed.§r");
             } finally {
                 if (exclusive && admitted) server.Gameplay.ExitWriteLock();
             }
 
             SendOutput(request, result);
+            double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (admitted && command is not null && elapsed >= 50)
+                Logger.Scoped("Commands").Warn(FormattableString.Invariant($"Slow command {command.Name} ({elapsed:F3} ms)."));
         }
     }
 
@@ -226,6 +265,7 @@ public sealed class CommandRegistry(Server server) {
             completed(result);
             return;
         }
+        if (result.SuppressOutput) return;
 
         Player player = request.Executor.Player!;
 

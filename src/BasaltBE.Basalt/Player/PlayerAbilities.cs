@@ -1,10 +1,12 @@
 using BasaltBE.Basalt.Entities.Enums;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Entities;
 
+[Warmup]
 public sealed class PlayerAbilities {
     const uint BaseAbilities = (1U << (int)PlayerAbility.Build)
         | (1U << (int)PlayerAbility.Mine)

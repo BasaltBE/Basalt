@@ -7,7 +7,7 @@ using BinaryWriter = Basalt.Binary.BinaryWriter;
 using BasaltBE.Basalt.Network;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 
 namespace BasaltBE.Basalt.Network.Login;
 
@@ -40,12 +40,13 @@ internal sealed class LoginAuthenticator : IDisposable {
             IsBackground = true,
             Name = "BasaltBE Login Key Refresh"
         };
+        refreshThread.Start();
+        Volatile.Write(ref started, 1);
     }
 
     public void Start() {
-        using ProfilerZone zone = Profiler.BeginZone("Login.Start");
+        using ProfilerZone zone = Profiler.Zone("Login.Start");
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-        if (Interlocked.Exchange(ref started, 1) == 0) refreshThread.Start();
         initialRefresh.Wait();
         if (initialRefreshError is not null) {
             Exception error = initialRefreshError;
@@ -55,7 +56,7 @@ internal sealed class LoginAuthenticator : IDisposable {
     }
 
     public void Dispose() {
-        using ProfilerZone zone = Profiler.BeginZone("Login.Dispose");
+        using ProfilerZone zone = Profiler.Zone("Login.Dispose");
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         refreshCancellation.Cancel();
         refreshSignal.Set();
@@ -66,9 +67,9 @@ internal sealed class LoginAuthenticator : IDisposable {
     }
 
     public AuthenticatedLogin Authenticate(ReadOnlyMemory<byte> connectionRequest) {
-        using ProfilerZone authenticationZone = Profiler.BeginZone("Login.Authenticate");
+        using ProfilerZone authenticationZone = Profiler.Zone("Login.Authenticate");
         LoginTokenData tokens;
-        using (Profiler.BeginZone("Login.ParseConnectionRequest"))
+        using (Profiler.Zone("Login.ParseConnectionRequest"))
             tokens = LoginTokenParser.Parse(connectionRequest);
         LoginIdentity identity = tokens.Identity;
         if (identity.AuthenticationType != 0 || string.IsNullOrEmpty(identity.Token))
@@ -77,12 +78,12 @@ internal sealed class LoginAuthenticator : IDisposable {
         TokenParts identityParts;
         MultiplayerTokenHeader identityHeader;
         MultiplayerTokenPayload claims;
-        using (Profiler.BeginZone("Login.ParseMultiplayerToken")) {
+        using (Profiler.Zone("Login.ParseMultiplayerToken")) {
             identityParts = ParseToken(Encoding.UTF8.GetBytes(identity.Token));
-            identityHeader = JsonSerializer.Deserialize<MultiplayerTokenHeader>(
-                identityParts.Header, LoginJson.Options);
-            claims = JsonSerializer.Deserialize<MultiplayerTokenPayload>(
-                identityParts.Payload, LoginJson.Options);
+            identityHeader = JsonSerializer.Deserialize(
+                identityParts.Header, LoginJsonContext.Default.MultiplayerTokenHeader);
+            claims = JsonSerializer.Deserialize(
+                identityParts.Payload, LoginJsonContext.Default.MultiplayerTokenPayload);
         }
         ValidateMultiplayerToken(identityParts, identityHeader, claims);
 
@@ -92,7 +93,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         ClientData client;
         Guid uuid;
         byte[] skin;
-        using (Profiler.BeginZone("Login.ValidateClientData")) {
+        using (Profiler.Zone("Login.ValidateClientData")) {
             ECParameters authenticatedKey = ReadPublicKey(claims.ClientPublicKey);
             if (!clientKey.Q.X!.AsSpan().SequenceEqual(authenticatedKey.Q.X) ||
                 !clientKey.Q.Y!.AsSpan().SequenceEqual(authenticatedKey.Q.Y))
@@ -122,7 +123,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         MultiplayerTokenHeader header,
         MultiplayerTokenPayload claims
     ) {
-        using ProfilerZone zone = Profiler.BeginZone("Login.ValidateMultiplayerToken");
+        using ProfilerZone zone = Profiler.Zone("Login.ValidateMultiplayerToken");
         if (header.Algorithm is not ("RS256" or "ES384") || string.IsNullOrEmpty(header.KeyId))
             throw new CryptographicException("Xbox multiplayer token header is invalid.");
 
@@ -151,7 +152,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         Guid.TryParse(selfSignedId, out Guid uuid) ? uuid : Guid.Empty;
 
     internal OpenIdSigningKey GetSigningKey(string keyId, string algorithm) {
-        using ProfilerZone zone = Profiler.BeginZone("Login.GetSigningKey");
+        using ProfilerZone zone = Profiler.Zone("Login.GetSigningKey");
         SigningKeyCache? cache = Volatile.Read(ref signingKeyCache);
         if (cache is not null && DateTimeOffset.UtcNow < cache.Expires) {
             OpenIdSigningKey? key = FindSigningKey(cache.Keys, keyId, algorithm);
@@ -168,7 +169,7 @@ internal sealed class LoginAuthenticator : IDisposable {
             Exception? error = null;
             try {
                 OpenIdSigningKey[] keys;
-                using (Profiler.BeginZone("Login.RefreshSigningKeys"))
+                using (Profiler.Zone("Login.RefreshSigningKeys"))
                     keys = fetchSigningKeys(refreshCancellation.Token);
                 if (keys.Length == 0) throw new CryptographicException("Minecraft authorization service returned no signing keys.");
                 DateTimeOffset expires = DateTimeOffset.UtcNow.Add(KeyLifetime);
@@ -203,7 +204,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         using HttpResponseMessage metadataResponse = httpClient.Send(metadataRequest, cancellationToken);
         metadataResponse.EnsureSuccessStatusCode();
         using Stream metadataStream = metadataResponse.Content.ReadAsStream(cancellationToken);
-        OpenIdMetadata metadata = JsonSerializer.Deserialize<OpenIdMetadata>(metadataStream, LoginJson.Options);
+        OpenIdMetadata metadata = JsonSerializer.Deserialize(metadataStream, LoginJsonContext.Default.OpenIdMetadata);
         if (metadata.Issuer?.TrimEnd('/') != Issuer.TrimEnd('/') ||
             !Uri.TryCreate(metadata.KeysUrl, UriKind.Absolute, out Uri? keysUri) ||
             keysUri.Scheme != Uri.UriSchemeHttps || keysUri.Host != "authorization.franchise.minecraft-services.net")
@@ -213,7 +214,7 @@ internal sealed class LoginAuthenticator : IDisposable {
         using HttpResponseMessage keysResponse = httpClient.Send(keysRequest, cancellationToken);
         keysResponse.EnsureSuccessStatusCode();
         using Stream keysStream = keysResponse.Content.ReadAsStream(cancellationToken);
-        OpenIdKeySet keySet = JsonSerializer.Deserialize<OpenIdKeySet>(keysStream, LoginJson.Options);
+        OpenIdKeySet keySet = JsonSerializer.Deserialize(keysStream, LoginJsonContext.Default.OpenIdKeySet);
         return keySet.Keys ?? [];
     }
 
@@ -229,7 +230,8 @@ internal sealed class LoginAuthenticator : IDisposable {
             Modulus = Base64Url.Decode(key.Modulus.AsSpan()),
             Exponent = Base64Url.Decode(key.Exponent.AsSpan())
         });
-        return rsa.VerifyData(token.SigningInput, token.Signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using ProfilerZone verifyZone = Profiler.Zone("Crypto.RSA.VerifyData");
+        return rsa.VerifyData(token.SigningInput.Span, token.Signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     }
 
     private static bool VerifyEc(TokenParts token, OpenIdSigningKey key) {
@@ -240,7 +242,8 @@ internal sealed class LoginAuthenticator : IDisposable {
             Curve = ECCurve.NamedCurves.nistP384,
             Q = new ECPoint { X = x, Y = y }
         });
-        return ecdsa.VerifyData(token.SigningInput, token.Signature,
+        using ProfilerZone verifyZone = Profiler.Zone("Crypto.ECDsa.VerifyData");
+        return ecdsa.VerifyData(token.SigningInput.Span, token.Signature,
             HashAlgorithmName.SHA384, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
     }
 
@@ -266,7 +269,8 @@ internal sealed class LoginAuthenticator : IDisposable {
         return key.ExportParameters(false);
     }
 
-    private static TokenParts ParseToken(ReadOnlySpan<byte> token) {
+    private static TokenParts ParseToken(ReadOnlyMemory<byte> tokenBytes) {
+        ReadOnlySpan<byte> token = tokenBytes.Span;
         int firstDot = token.IndexOf((byte)'.');
         int secondDotOffset = firstDot < 0 ? -1 : token[(firstDot + 1)..].IndexOf((byte)'.');
         int secondDot = secondDotOffset < 0 ? -1 : firstDot + secondDotOffset + 1;
@@ -276,10 +280,9 @@ internal sealed class LoginAuthenticator : IDisposable {
         byte[] header = Base64Url.Decode(token[..firstDot]);
         byte[] payload = Base64Url.Decode(token[(firstDot + 1)..secondDot]);
         byte[] signature = Base64Url.Decode(token[(secondDot + 1)..]);
-        byte[] signingInput = token[..secondDot].ToArray();
-        return new TokenParts(header, payload, signature, signingInput);
+        return new TokenParts(header, payload, signature, tokenBytes[..secondDot]);
     }
 
-    private readonly record struct TokenParts(byte[] Header, byte[] Payload, byte[] Signature, byte[] SigningInput);
+    private readonly record struct TokenParts(byte[] Header, byte[] Payload, byte[] Signature, ReadOnlyMemory<byte> SigningInput);
     private sealed record SigningKeyCache(OpenIdSigningKey[] Keys, DateTimeOffset Expires);
 }

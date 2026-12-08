@@ -1,13 +1,19 @@
 using BasaltBE.Basalt.Blocks.Traits.Types;
+using BasaltBE.Basalt.Blocks.Types;
+using BasaltBE.Basalt.Events.Blocks;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Protocol.Enums;
+using BasaltBE.Protocol.Packets;
+using BasaltBE.Protocol.Types;
 using BasaltBE.Basalt.Entities.Types;
+using BasaltBE.Basalt.Warmup;
 using System.Numerics;
 
 namespace BasaltBE.Basalt.Blocks.Traits;
 
+[Warmup(RunStaticConstructor = true)]
 [BlockTraitAppliesTo(
     "minecraft:water",
     "minecraft:flowing_water",
@@ -28,23 +34,58 @@ public sealed class FluidTrait : BlockTrait {
         float eyeY = position.Y + eyeHeight;
         int waterBlocks = 0;
         int lavaBlocks = 0;
+        Chunk? cachedChunk = null;
+        int cachedChunkX = int.MinValue;
+        int cachedChunkZ = int.MinValue;
         for (int x = minX; x <= maxX; x++) {
+            int chunkX = x >> 4;
+            int localX = x & 15;
             for (int z = minZ; z <= maxZ; z++) {
-                if (dimension.GetChunk(x >> 4, z >> 4) is not { } chunk) continue;
+                int chunkZ = z >> 4;
+                if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
+                    cachedChunk = dimension.GetChunk(chunkX, chunkZ);
+                    cachedChunkX = chunkX;
+                    cachedChunkZ = chunkZ;
+                }
+                if (cachedChunk is not { } chunk) continue;
+
+                int localZ = z & 15;
+                int column = BlockStorage.GetIndex(localX, 0, localZ);
+                SubChunk? section = null;
+                int sectionY = int.MinValue;
                 for (int y = minY; y <= maxY; y++) {
-                    for (int layer = 0; layer < 2; layer++) {
-                        BlockPermutation block = chunk.GetPermutation(x & 15, y, z & 15, layer);
-                        bool water = block.Identifier is "minecraft:water" or "minecraft:flowing_water";
-                        bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+                    int subY = y >> 4;
+                    if (sectionY != subY) {
+                        sectionY = subY;
+                        section = chunk.GetSubChunk(subY);
+                    }
+                    if (section is null || section.Empty) {
+                        y = (subY << 4) + 15;
+                        continue;
+                    }
+
+                    int cellY = y & 15;
+                    int layerCount = section.LayerCount;
+                    for (int layer = 0; layer < layerCount; layer++) {
+                        BlockPermutation block = section.GetPermutationAt(column + cellY, layer);
+                        CachedCollision info = block.GetCollisionInfo();
+                        BlockCollisionFlags flags = info.Flags;
+                        if ((flags & BlockCollisionFlags.FluidOrFire) == 0) continue;
+
+                        bool water = (flags & BlockCollisionFlags.Water) != 0;
+                        bool lava = (flags & BlockCollisionFlags.Lava) != 0;
                         if (!water && !lava) {
-                            result.Fire |= block.Identifier is "minecraft:fire" or "minecraft:soul_fire";
-                            result.SoulFire |= block.Identifier == "minecraft:soul_fire";
+                            result.Fire = true;
+                            result.SoulFire |= (flags & BlockCollisionFlags.SoulFire) != 0;
                             continue;
                         }
-                        float surface = y + SurfaceHeight(block);
-                        BlockPermutation above = chunk.GetPermutation(x & 15, y + 1, z & 15, layer);
-                        if (water ? above.Identifier is "minecraft:water" or "minecraft:flowing_water"
-                            : above.Identifier is "minecraft:lava" or "minecraft:flowing_lava")
+                        float surface = y + info.FluidSurfaceHeight;
+                        BlockPermutation above = cellY == 15
+                            ? chunk.GetPermutation(localX, y + 1, localZ, layer)
+                            : section.GetPermutationAt(column + cellY + 1, layer);
+                        BlockCollisionFlags aboveFlags = above.GetCollisionInfo().Flags;
+                        if (water ? (aboveFlags & BlockCollisionFlags.Water) != 0
+                            : (aboveFlags & BlockCollisionFlags.Lava) != 0)
                             surface = y + 1;
                         float depth = surface - position.Y;
                         if (depth <= 0.001f) continue;
@@ -80,33 +121,35 @@ public sealed class FluidTrait : BlockTrait {
     }
 
     internal static Vector3 GetFlow(Dimension dimension, int x, int y, int z, BlockPermutation block, int layer) {
-        bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
-        float height = SurfaceHeight(block);
+        CachedCollision blockInfo = block.GetCollisionInfo();
+        BlockCollisionFlags fluidFlag = (blockInfo.Flags & BlockCollisionFlags.Lava) != 0
+            ? BlockCollisionFlags.Lava
+            : BlockCollisionFlags.Water;
+        float height = blockInfo.FluidSurfaceHeight;
         Vector3 flow = default;
         bool wall = false;
-        bool falling = block.State.Values.GetValueOrDefault("liquid_depth") is int depth && depth >= 8;
+        bool falling = blockInfo.FluidFalling;
         foreach ((int dx, _, int dz) in BlockDirections.OffsetByFace.AsSpan(2)) {
             BlockPermutation? neighbor = dimension.GetLoadedPermutation(x + dx, y, z + dz, layer);
             if (neighbor is null) continue;
 
-            bool matching = lava ? neighbor.Identifier is "minecraft:lava" or "minecraft:flowing_lava"
-                : neighbor.Identifier is "minecraft:water" or "minecraft:flowing_water";
+            CachedCollision neighborInfo = neighbor.GetCollisionInfo();
+            bool matching = (neighborInfo.Flags & fluidFlag) != 0;
             float difference = 0;
             if (matching) {
-                difference = height - SurfaceHeight(neighbor);
-            } else if (!Fluid(neighbor.Identifier) && BlockPalette.FindType(neighbor.Identifier)?.Solid != true) {
+                difference = height - neighborInfo.FluidSurfaceHeight;
+            } else if ((neighborInfo.Flags & (BlockCollisionFlags.Water | BlockCollisionFlags.Lava)) == 0 && !neighborInfo.Solid) {
                 BlockPermutation? below = dimension.GetLoadedPermutation(x + dx, y - 1, z + dz, layer);
-                if (below is not null && (lava ? below.Identifier is "minecraft:lava" or "minecraft:flowing_lava"
-                    : below.Identifier is "minecraft:water" or "minecraft:flowing_water"))
-                    difference = height - (SurfaceHeight(below) - 8f / 9);
+                if (below is not null && below.GetCollisionInfo() is { } belowInfo && (belowInfo.Flags & fluidFlag) != 0)
+                    difference = height - (belowInfo.FluidSurfaceHeight - 8f / 9);
             }
             flow.X += dx * difference;
             flow.Z += dz * difference;
             if (falling && !wall) {
-                wall = !matching && BlockPalette.FindType(neighbor.Identifier)?.Solid == true;
+                wall = !matching && neighborInfo.Solid;
                 if (!wall) {
                     BlockPermutation? upper = dimension.GetLoadedPermutation(x + dx, y + 1, z + dz, layer);
-                    wall = upper is not null && BlockPalette.FindType(upper.Identifier)?.Solid == true;
+                    wall = upper is not null && upper.GetCollisionInfo().Solid;
                 }
             }
         }
@@ -124,23 +167,37 @@ public sealed class FluidTrait : BlockTrait {
     static readonly BlockPermutation LavaSource = BlockPalette.FindDefaultPermutation("minecraft:lava")!;
 
     static FluidTrait() {
-        foreach (BlockPermutation permutation in BlockPalette.Permutations) {
-            if (permutation.State.Values.GetValueOrDefault("liquid_depth") is not int level || (uint)level >= 16) continue;
-            if (permutation.Identifier == "minecraft:flowing_water") WaterLevels[level] = permutation;
-            else if (permutation.Identifier == "minecraft:flowing_lava") LavaLevels[level] = permutation;
+        if (BlockPalette.FindDefaultPermutation("minecraft:flowing_water") is { } flowingWater) {
+            for (int level = 0; level < 16; level++)
+                WaterLevels[level] = BlockPalette.Find("minecraft:flowing_water", flowingWater.State, "liquid_depth", level);
+        }
+        if (BlockPalette.FindDefaultPermutation("minecraft:flowing_lava") is { } flowingLava) {
+            for (int level = 0; level < 16; level++)
+                LavaLevels[level] = BlockPalette.Find("minecraft:flowing_lava", flowingLava.State, "liquid_depth", level);
         }
     }
 
     internal override bool HasScheduledUpdates => true;
 
-    public override void OnPlaced(Dimension dimension, int x, int y, int z) =>
-        dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, dimension.GetPermutation(x, y, z).Identifier));
+    public override void OnPlaced(Dimension dimension, int x, int y, int z) {
+        BlockPermutation block = dimension.GetPermutation(x, y, z);
+        if (OtherFluid(block.Identifier, false) && TouchesWater(dimension, x, y, z)) {
+            React(dimension, x, y, z, block);
+            return;
+        }
+
+        if (Fluid(block.Identifier)) dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, block.Identifier));
+    }
 
     public override bool OnNeighborUpdate(Dimension dimension, int x, int y, int z, BlockPermutation neighbor) {
         BlockPermutation? block = dimension.GetLoadedPermutation(x, y, z);
         if (block is null || !Fluid(block.Identifier)) return false;
 
         bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+        if (lava && OtherFluid(neighbor.Identifier, lava)) {
+            React(dimension, x, y, z, block);
+            return false;
+        }
         if (Fluid(neighbor.Identifier) && !OtherFluid(neighbor.Identifier, lava)) {
             int currentLevel = block.State.Values.GetValueOrDefault("liquid_depth") is int level ? level : 0;
             int neighborLevel = neighbor.State.Values.GetValueOrDefault("liquid_depth") is int neighborValue ? neighborValue : 0;
@@ -168,6 +225,10 @@ public sealed class FluidTrait : BlockTrait {
         if (block is null || !Fluid(block.Identifier)) return false;
 
         bool lava = block.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+        if (lava && OtherFluid(neighbor.Identifier, lava)) {
+            React(dimension, x, y, z, block);
+            return false;
+        }
         bool previousFluid = Fluid(previous.Identifier) && !OtherFluid(previous.Identifier, lava);
         bool neighborFluid = Fluid(neighbor.Identifier) && !OtherFluid(neighbor.Identifier, lava);
         if (neighborFluid) {
@@ -202,10 +263,14 @@ public sealed class FluidTrait : BlockTrait {
     }
 
     internal override void OnScheduledUpdate(Dimension dimension, int x, int y, int z, BlockPermutation current) {
-        using ProfilerZone zone = Profiler.BeginZone("Fluid.ScheduledUpdate");
+        using ProfilerZone zone = Profiler.Zone("Fluid.ScheduledUpdate");
         if (!Fluid(current.Identifier)) return;
 
         bool lava = current.Identifier is "minecraft:lava" or "minecraft:flowing_lava";
+        if (lava && TouchesWater(dimension, x, y, z)) {
+            React(dimension, x, y, z, current);
+            return;
+        }
         int level = current.State.Values.GetValueOrDefault("liquid_depth") is int value ? value : 0;
         int drop = lava ? 2 : 1;
 
@@ -274,7 +339,7 @@ public sealed class FluidTrait : BlockTrait {
     }
 
     static void SpreadSides(Dimension dimension, int x, int y, int z, int level, bool lava) {
-        using ProfilerZone zone = Profiler.BeginZone("Fluid.SpreadSides");
+        using ProfilerZone zone = Profiler.Zone("Fluid.SpreadSides");
         int nextLevel = level == 0 || level >= 8 ? (lava ? 2 : 1) : level + (lava ? 2 : 1);
         if (nextLevel > 7) return;
 
@@ -286,7 +351,8 @@ public sealed class FluidTrait : BlockTrait {
         distances.Fill(byte.MaxValue);
         Span<byte> directions = stackalloc byte[cellCount];
         Span<byte> cells = stackalloc byte[cellCount];
-        Span<int> queue = stackalloc int[cellCount * 4];
+        cells.Clear();
+        Span<int> queue = stackalloc int[cellCount];
         int origin = radius * width + radius;
         bool hasUsefulSide = false;
         int tail = 0;
@@ -358,13 +424,12 @@ public sealed class FluidTrait : BlockTrait {
                     if ((cells[nextIndex] & 2) == 0) continue;
 
                     if (distances[nextIndex] == nextDistance) {
-                        byte addedDirections = (byte)(directions[index] & ~directions[nextIndex]);
-                        if (addedDirections == 0) continue;
-                        directions[nextIndex] |= addedDirections;
-                    } else {
-                        distances[nextIndex] = nextDistance;
-                        directions[nextIndex] = directions[index];
+                        directions[nextIndex] |= directions[index];
+                        continue;
                     }
+
+                    distances[nextIndex] = nextDistance;
+                    directions[nextIndex] = directions[index];
                     queue[tail++] = nextIndex;
                 }
             }
@@ -375,9 +440,11 @@ public sealed class FluidTrait : BlockTrait {
             int nextX = x + offsetX;
             int nextY = y + offsetY;
             int nextZ = z + offsetZ;
-            BlockPermutation? target = dimension.GetLoadedPermutation(nextX, nextY, nextZ);
             int direction = 1 << (face - 2);
-            if (!CanReceive(target, lava) || bestDistance != int.MaxValue && (bestDirections & direction) == 0) continue;
+            if (bestDistance != int.MaxValue && (bestDirections & direction) == 0) continue;
+
+            BlockPermutation? target = dimension.GetLoadedPermutation(nextX, nextY, nextZ);
+            if (!CanReceive(target, lava)) continue;
 
             if (target is not null && Fluid(target.Identifier)) {
                 if (OtherFluid(target.Identifier, lava)) {
@@ -432,16 +499,30 @@ public sealed class FluidTrait : BlockTrait {
     static void React(Dimension dimension, int x, int y, int z, BlockPermutation fluid) {
         if (fluid.Identifier is not ("minecraft:lava" or "minecraft:flowing_lava")) return;
 
-        string solid = fluid.Identifier == "minecraft:lava" &&
-            fluid.State.Values.GetValueOrDefault("liquid_depth") is 0
-                ? "minecraft:obsidian"
-                : "minecraft:cobblestone";
-        BlockPermutation? result = BlockPalette.FindDefaultPermutation(solid);
-        if (result is not null) SetFluid(dimension, x, y, z, solid, 0, result);
+        BlockPermutation? result = LavaReaction(fluid);
+        if (result is not null) SetFluid(dimension, x, y, z, result.Identifier, 0, result, reacted: true);
     }
 
-    static void SetFluid(Dimension dimension, int x, int y, int z, string identifier, int level, BlockPermutation? permutation = null) {
-        using ProfilerZone zone = Profiler.BeginZone("Fluid.SetFluid");
+    static BlockPermutation? LavaReaction(BlockPermutation fluid) =>
+        BlockPalette.FindDefaultPermutation(fluid.Identifier == "minecraft:lava" &&
+            fluid.State.Values.GetValueOrDefault("liquid_depth") is 0
+                ? "minecraft:obsidian"
+                : "minecraft:cobblestone");
+
+    static bool TouchesWater(Dimension dimension, int x, int y, int z) {
+        foreach ((int offsetX, int offsetY, int offsetZ) in BlockDirections.OffsetByFace) {
+            BlockPermutation? neighbor = dimension.GetLoadedPermutation(x + offsetX, y + offsetY, z + offsetZ);
+            if (neighbor is not null && OtherFluid(neighbor.Identifier, true)) return true;
+        }
+
+        return false;
+    }
+
+    static void SetFluid(
+        Dimension dimension, int x, int y, int z, string identifier, int level,
+        BlockPermutation? permutation = null, bool reacted = false
+    ) {
+        using ProfilerZone zone = Profiler.Zone("Fluid.SetFluid");
         if (permutation is null) {
             if (identifier == "minecraft:water") permutation = WaterSource;
             else if (identifier == "minecraft:lava") permutation = LavaSource;
@@ -450,15 +531,34 @@ public sealed class FluidTrait : BlockTrait {
         }
 
         BlockPermutation? previous = dimension.GetLoadedPermutation(x, y, z);
-        if (permutation is null || previous is null || !dimension.SetPermutation(x, y, z, permutation)) return;
+        if (permutation is null || previous is null) return;
+        if (OtherFluid(permutation.Identifier, false) && TouchesWater(dimension, x, y, z) &&
+            LavaReaction(permutation) is { } solid) {
+            permutation = solid;
+            reacted = true;
+        }
+        if (reacted && dimension.World?.Server?.Events is { } events && events.HasSubscribers<BlockFormEvent>()) {
+            BlockFormEvent forming = new(dimension, new BlockPos { X = x, Y = y, Z = z }, previous, permutation);
+            events.Emit(forming);
+            if (forming.IsCanceled() || dimension.GetLoadedPermutation(x, y, z) != previous) return;
+            permutation = forming.Permutation;
+        }
+
+        if (!dimension.SetPermutation(x, y, z, permutation)) return;
 
         dimension.QueueFluidBlockUpdate(x, y, z, permutation);
+        if (reacted && !dimension.GetChunkViewers(x >> 4, z >> 4).IsEmpty) {
+            dimension.Broadcast(new LevelSoundEventPacket {
+                SoundEvent = "fizz",
+                Position = new Vec3 { X = x + 0.5f, Y = y + 0.5f, Z = z + 0.5f },
+                ActorUniqueId = -1
+            }, x >> 4, z >> 4);
+        }
         dimension.UpdateNeighbors(x, y, z, previous);
-        dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, identifier));
+        if (Fluid(permutation.Identifier)) dimension.ScheduleBlockUpdate(x, y, z, Delay(dimension, permutation.Identifier));
     }
 
-    static bool Solid(BlockPermutation? block) => block is not null &&
-        BlockPalette.FindType(block.Identifier)?.Solid == true;
+    static bool Solid(BlockPermutation? block) => block is not null && block.GetCollisionInfo().Solid;
 
     static bool Fluid(string identifier) => identifier is
         "minecraft:water" or "minecraft:flowing_water" or "minecraft:lava" or "minecraft:flowing_lava";

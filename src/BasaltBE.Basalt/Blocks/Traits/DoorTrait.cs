@@ -30,10 +30,13 @@ public sealed class DoorTrait : BlockSupportTrait {
         permutation = BlockPalette.Find(permutation.Identifier, permutation.State, "door_hinge_bit", hingeRight) ?? permutation;
         permutation = BlockPalette.Find(permutation.Identifier, permutation.State, "upper_block_bit", false) ?? permutation;
         permutation = BlockPalette.Find(permutation.Identifier, permutation.State, "open_bit", false) ?? permutation;
-        if (BlockPalette.Find(permutation.Identifier, permutation.State, "upper_block_bit", true) is not { } upper) return false;
+        return BlockPalette.Find(permutation.Identifier, permutation.State, "upper_block_bit", true) is not null;
+    }
 
-        dimension.SetPermutation(x, y + 1, z, upper);
-        return true;
+    public override void OnPlaced(Dimension dimension, int x, int y, int z) {
+        BlockPermutation lower = dimension.GetPermutation(x, y, z);
+        if (BlockPalette.Find(lower.Identifier, lower.State, "upper_block_bit", true) is { } upper)
+            dimension.SetPermutation(x, y + 1, z, upper);
     }
 
     public override bool OnInteract(Player player, BlockPos position) {

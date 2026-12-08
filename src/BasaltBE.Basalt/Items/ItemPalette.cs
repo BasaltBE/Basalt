@@ -3,10 +3,10 @@ using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Nbt.Types;
-using ArmorSlot = BasaltBE.Basalt.Items.Types.ArmorSlot;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
+using ArmorSlot = BasaltBE.Basalt.Items.Types.ArmorSlot;
 
 namespace BasaltBE.Basalt.Items;
 
@@ -17,13 +17,20 @@ public static class ItemPalette {
     static readonly Dictionary<uint, ItemStack> ByCreativeNetId = [];
     private static readonly List<CustomItem> customItems = [];
     private static readonly HashSet<ItemType> blockItems = [];
+
     private static readonly Lock registryLock = new();
+
     private static ItemRegistryPacket? registryPacket;
     private static CreativeContentPacket? creativePacket;
     private static int nextCustomNetworkId = short.MaxValue;
     internal static bool Frozen;
+
     internal static ItemRegistryPacket RegistryPacket => registryPacket ??= CreateRegistryPacket();
     internal static CreativeContentPacket CreativeContentPacket => creativePacket ??= CreateCreativeContentPacket();
+
+    public static ItemType? Find(string identifier) => ByIdentifier.GetValueOrDefault(identifier);
+
+    public static ItemType? FindByNetworkId(int networkId) => ByNetworkId.GetValueOrDefault(networkId);
 
     internal static CustomItem Create(string identifier) {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
@@ -44,6 +51,7 @@ public static class ItemPalette {
                 Invalidate();
                 return existingDefinition;
             }
+
             while (nextCustomNetworkId > 0 && ByNetworkId.ContainsKey(nextCustomNetworkId))
                 nextCustomNetworkId--;
             if (nextCustomNetworkId == 0) throw new InvalidOperationException("No custom item network IDs remain.");
@@ -93,10 +101,6 @@ public static class ItemPalette {
         blockItems.Add(type);
         Invalidate();
     }
-
-    public static ItemType? Find(string identifier) => ByIdentifier.GetValueOrDefault(identifier);
-
-    public static ItemType? FindByNetworkId(int networkId) => ByNetworkId.GetValueOrDefault(networkId);
 
     public static void RegisterBlockPlacement(string itemIdentifier, string blockIdentifier) {
         ItemType item = Find(itemIdentifier)
@@ -151,6 +155,11 @@ public static class ItemPalette {
 
             string groupName = type.Catalog.GroupIdentifier?.Name ?? string.Empty;
             string groupIcon = type.Catalog.GroupIdentifier?.Icon ?? string.Empty;
+            bool potion = PotionPalette.Bottle(type);
+            bool arrow = type.Identifier == "minecraft:arrow";
+            if (potion && groupName.StartsWith("minecraft:", StringComparison.Ordinal))
+                groupName = groupName["minecraft:".Length..];
+
             (CreativeItemCategory Category, string Name) groupKey = (category, groupName);
             if (!groupIndices.TryGetValue(groupKey, out int groupIndex)) {
                 ItemType iconType = Find(groupIcon) ?? Find("minecraft:air")!;
@@ -170,19 +179,25 @@ public static class ItemPalette {
             }
 
             int blockRuntimeId = type.PlacementPermutation?.NetworkId ?? 0;
-            entries.Add(new CreativeItemEntryPayload {
-                CreativeNetId = entries.Count + 1,
-                ItemInstance = new NetworkItemInstanceDescriptor {
-                    Id = type.NetworkId,
-                    StackSize = 1,
-                    BlockRuntimeId = blockRuntimeId
-                },
-                GroupIndex = checked((uint)groupIndex)
-            });
-            ByCreativeNetId.Add(
-                checked((uint)entries.Count),
-                new ItemStack(type, checked((ushort)type.MaxAmount))
-            );
+            int variants = potion ? PotionPalette.Count : arrow ? PotionPalette.Count + 1 : 1;
+            for (uint metadata = 0; metadata < variants; metadata++) {
+                if (arrow && metadata is >= 1 and <= 5) continue;
+
+                entries.Add(new CreativeItemEntryPayload {
+                    CreativeNetId = entries.Count + 1,
+                    ItemInstance = new NetworkItemInstanceDescriptor {
+                        Id = type.NetworkId,
+                        StackSize = 1,
+                        AuxValue = metadata,
+                        BlockRuntimeId = blockRuntimeId
+                    },
+                    GroupIndex = checked((uint)groupIndex)
+                });
+                ByCreativeNetId.Add(
+                    checked((uint)entries.Count),
+                    new ItemStack(type, checked((ushort)type.MaxAmount), metadata)
+                );
+            }
         }
 
         ItemType enchantedBookType = Find("minecraft:enchanted_book")
@@ -288,18 +303,35 @@ public static class ItemPalette {
                 ToolMaterial.Netherite => 9,
                 _ => 1
             };
-            type.AttackDamageBonus = (type.ToolType, type.ToolMaterial) switch {
-                (ToolType.Sword, ToolMaterial.Wooden or ToolMaterial.Gold) => 3,
-                (ToolType.Sword, ToolMaterial.Stone or ToolMaterial.Copper) => 4,
-                (ToolType.Sword, ToolMaterial.Iron) => 5,
-                (ToolType.Sword, ToolMaterial.Diamond) => 6,
-                (ToolType.Sword, ToolMaterial.Netherite) => 7,
-                (ToolType.Axe, ToolMaterial.Wooden or ToolMaterial.Gold) => 3,
-                (ToolType.Axe, ToolMaterial.Stone or ToolMaterial.Copper) => 4,
-                (ToolType.Axe, ToolMaterial.Iron) => 5,
-                (ToolType.Axe, ToolMaterial.Diamond) => 6,
-                (ToolType.Axe, ToolMaterial.Netherite) => 7,
-                _ => 0
+            type.AttackDamageBonus = type.Identifier switch {
+                "minecraft:mace" => 5,
+                "minecraft:trident" => 8,
+                _ => (type.ToolType, type.ToolMaterial) switch {
+                    (ToolType.Sword, ToolMaterial.Wooden or ToolMaterial.Gold) => 4,
+                    (ToolType.Sword, ToolMaterial.Stone or ToolMaterial.Copper) => 5,
+                    (ToolType.Sword, ToolMaterial.Iron) => 6,
+                    (ToolType.Sword, ToolMaterial.Diamond) => 7,
+                    (ToolType.Sword, ToolMaterial.Netherite) => 8,
+                    (ToolType.Axe, ToolMaterial.Wooden or ToolMaterial.Gold) => 3,
+                    (ToolType.Axe, ToolMaterial.Stone or ToolMaterial.Copper) => 4,
+                    (ToolType.Axe, ToolMaterial.Iron) => 5,
+                    (ToolType.Axe, ToolMaterial.Diamond) => 6,
+                    (ToolType.Axe, ToolMaterial.Netherite) => 7,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Wooden or ToolMaterial.Gold) => 2,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Stone or ToolMaterial.Copper) => 3,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Iron) => 4,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Diamond) => 5,
+                    (ToolType.Pickaxe or ToolType.Hoe, ToolMaterial.Netherite) => 6,
+                    (ToolType.Shovel, ToolMaterial.Wooden or ToolMaterial.Gold) => 1,
+                    (ToolType.Shovel, ToolMaterial.Stone or ToolMaterial.Copper) => 2,
+                    (ToolType.Shovel, ToolMaterial.Iron) => 3,
+                    (ToolType.Shovel, ToolMaterial.Diamond) => 4,
+                    (ToolType.Shovel, ToolMaterial.Netherite) => 5,
+                    _ => type.PropertiesPayload.Values.GetValueOrDefault("item_properties") is CompoundTag damageProperties &&
+                         damageProperties.Get<IntTag>("damage") is { Value: > 0 } itemDamage
+                        ? itemDamage.Value
+                        : 0
+                }
             };
 
             type.MaxDurability = GetMaxDurability(type);
@@ -312,12 +344,15 @@ public static class ItemPalette {
                 tag is "minecraft:is_pickaxe" or "minecraft:is_axe" or "minecraft:is_shovel" or "minecraft:is_hoe" or
                     "minecraft:is_sword" or "minecraft:is_spear" or "minecraft:is_trident" or "minecraft:is_shears") ? 1 : 0;
 
-            string identifier = type.BlockIdentifier ?? type.Identifier;
+            string? identifier = type.BlockIdentifier;
             if (type.PropertiesPayload.Values.GetValueOrDefault("minecraft:block_placer") is CompoundTag placer &&
                 placer.Get<StringTag>("block") is { } block)
                 identifier = block.Value;
-            type.PlacementPermutation = BlockPalette.FindDefaultPermutation(identifier) ??
-                (type.LegacyName is { } legacyName ? BlockPalette.FindDefaultPermutation(legacyName) : null);
+            if (identifier is not null || type.Identifier is not ("minecraft:wheat" or "minecraft:beetroot")) {
+                type.PlacementPermutation = BlockPalette.FindDefaultPermutation(identifier ?? type.Identifier) ??
+                    (type.LegacyName is { } legacyName ? BlockPalette.FindDefaultPermutation(legacyName) : null);
+            }
+
             if (type.PropertiesPayload.Values.GetValueOrDefault("minecraft:seed") is CompoundTag seed &&
                 seed.Get<StringTag>("crop_result") is { } crop && crop.Value is
                     "minecraft:wheat" or "minecraft:carrots" or "minecraft:potatoes" or "minecraft:beetroot" or
@@ -340,7 +375,25 @@ public static class ItemPalette {
                   float.IsFinite(floatSaturation) && floatSaturation > 0
                     ? floatSaturation
                     : 0;
-        type.FoodCanAlwaysEat = (food.Get<IntTag>("can_always_eat")?.Value ?? 0) != 0;
+        if (food.Get<IntTag>("can_always_eat") is { } alwaysEat) {
+            food.Add("can_always_eat", new ByteTag { Value = alwaysEat.Value == 0 ? (byte)0 : (byte)1 });
+        }
+
+        type.FoodCanAlwaysEat = food.Get<ByteTag>("can_always_eat") is { Value: not 0 };
+        if (food.Get<ListTag>("effects") is { Value.Count: > 0 } effects) {
+            List<(int Id, int Duration, int Amplifier, float Chance)> foodEffects = new(effects.Value.Count);
+            foreach (Tag value in effects.Value) {
+                if (value is not CompoundTag entry || entry.Get<IntTag>("id") is not { Value: > 0 } id ||
+                    entry.Get<IntTag>("duration") is not { Value: > 0 and <= int.MaxValue / 20 } duration)
+                    continue;
+
+                int amplifier = entry.Get<IntTag>("amplifier")?.Value ?? 0;
+                float chance = entry.Get<FloatTag>("chance")?.Value ?? entry.Get<IntTag>("chance")?.Value ?? 1;
+                if (amplifier is >= 0 and <= 31 && chance > 0)
+                    foodEffects.Add((id.Value, duration.Value * 20, amplifier, chance));
+            }
+            type.FoodEffects = foodEffects.ToArray();
+        }
 
         if (type.PropertiesPayload.Values.GetValueOrDefault("item_properties") is not CompoundTag itemProperties) {
             itemProperties = new CompoundTag();

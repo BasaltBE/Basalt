@@ -1,5 +1,6 @@
 using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Entities.Traits;
+using BasaltBE.Nbt.Enums;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Items.Types;
@@ -44,28 +45,39 @@ public sealed class EntityRegistry {
         tag.Add("HeadRotation", new FloatTag { Value = entity.HeadRotation });
         tag.Add("identifier", new StringTag { Value = entity.Type.Identifier });
 
-        ListTag position = new() { ElementType = Nbt.Enums.TagType.Float };
-        position.Value.Add(new FloatTag { Value = entity.Position.X });
-        position.Value.Add(new FloatTag { Value = entity.Position.Y });
-        position.Value.Add(new FloatTag { Value = entity.Position.Z });
-        tag.Add("Pos", position);
-
-        ListTag rotation = new() { ElementType = Nbt.Enums.TagType.Float };
-        rotation.Value.Add(new FloatTag { Value = entity.Rotation.Y });
-        rotation.Value.Add(new FloatTag { Value = entity.Rotation.X });
-        tag.Add("Rotation", rotation);
+        tag.Add("Pos", new ListTag {
+            ElementType = TagType.Float,
+            Value = [
+                new FloatTag { Value = entity.Position.X },
+                new FloatTag { Value = entity.Position.Y },
+                new FloatTag { Value = entity.Position.Z }
+            ]
+        });
+        tag.Add("Rotation", new ListTag {
+            ElementType = TagType.Float,
+            Value = [
+                new FloatTag { Value = entity.Rotation.Y },
+                new FloatTag { Value = entity.Rotation.X }
+            ]
+        });
 
         if (entity.GetTrait<EntityMovementTrait>() is { } movement) {
             if (!float.IsFinite(movement.Motion.X) || !float.IsFinite(movement.Motion.Y) || !float.IsFinite(movement.Motion.Z))
                 throw new InvalidDataException("Entity motion is invalid.");
-            ListTag motion = new() { ElementType = Nbt.Enums.TagType.Float };
-            motion.Value.Add(new FloatTag { Value = movement.Motion.X });
-            motion.Value.Add(new FloatTag { Value = movement.Motion.Y });
-            motion.Value.Add(new FloatTag { Value = movement.Motion.Z });
-            tag.Add("Motion", motion);
+
+            tag.Add("Motion", new ListTag {
+                ElementType = TagType.Float,
+                Value = [
+                    new FloatTag { Value = movement.Motion.X },
+                    new FloatTag { Value = movement.Motion.Y },
+                    new FloatTag { Value = movement.Motion.Z }
+                ]
+            });
         }
 
         tag.Add("HeadOffset", new FloatTag { Value = entity.HeadOffset });
+        if (entity.GetTrait<EntityRidingTrait>() is { Vehicle.StorageId: long vehicleId })
+            tag.Add("RidingVehicle", new LongTag { Value = vehicleId });
         return tag;
     }
 
@@ -79,17 +91,22 @@ public sealed class EntityRegistry {
 
         if (tag.Get<ListTag>("Pos") is not { Value.Count: 3 } position ||
             tag.Get<ListTag>("Rotation") is not { Value.Count: 2 } rotation ||
-            position.ElementType != Nbt.Enums.TagType.Float || rotation.ElementType != Nbt.Enums.TagType.Float)
+            position.ElementType != TagType.Float || rotation.ElementType != TagType.Float)
             throw new InvalidDataException("Entity position or rotation is invalid.");
-        foreach (Tag value in position.Value)
+
+        foreach (Tag value in position.Value) {
             if (value is not FloatTag number || !float.IsFinite(number.Value))
                 throw new InvalidDataException("Entity position is invalid.");
-        foreach (Tag value in rotation.Value)
+        }
+
+        foreach (Tag value in rotation.Value) {
             if (value is not FloatTag number || !float.IsFinite(number.Value))
                 throw new InvalidDataException("Entity rotation is invalid.");
+        }
 
         ListTag? motion = tag.Get<ListTag>("Motion");
-        if (motion is not null && (motion.Value.Count != 3 || motion.Value.Any(value => value is not FloatTag number || !float.IsFinite(number.Value))))
+        if (motion is not null && (motion.Value.Count != 3 ||
+            motion.Value.Any(static value => value is not FloatTag number || !float.IsFinite(number.Value))))
             throw new InvalidDataException("Entity motion is invalid.");
 
         Entity entity;
@@ -123,7 +140,9 @@ public sealed class EntityRegistry {
 
         if (!float.IsFinite(entity.HeadRotation)) throw new InvalidDataException("Entity head rotation is invalid.");
         entity.Invulnerable = tag.Get<ByteTag>("Invulnerable") is { Value: not 0 };
+        entity.RidingVehicleStorageId = tag.Get<LongTag>("RidingVehicle")?.Value;
         entity.Flags.Read(tag);
+        if (entity.Flags.Get(BasaltBE.Basalt.Entities.Enums.ActorFlag.Baby)) entity.SetScale(0.5f);
         entity.Read(tag);
 
         if (motion is not null && entity.GetTrait<EntityMovementTrait>() is { } movement) {

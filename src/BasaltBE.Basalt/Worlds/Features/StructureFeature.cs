@@ -1,3 +1,4 @@
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Types;
@@ -8,7 +9,7 @@ using BasaltBE.Nbt.Types;
 namespace BasaltBE.Basalt.Worlds.Features;
 
 public sealed class StructureFeature : Feature {
-    readonly (int X, int Y, int Z, BlockPermutation Block)[] blocks;
+    readonly (int X, int Y, int Z, BlockPermutation Block, int Layer)[] blocks;
     readonly (int X, int Y, int Z, byte[] Data)[] blockActors;
     readonly (string Identifier, float X, float Y, float Z, float Yaw, float Pitch, byte[] Data)[] entities;
 
@@ -23,11 +24,13 @@ public sealed class StructureFeature : Feature {
             if (actor.Data.Get<StringTag>("id") is null) return false;
         }
 
-        for (int z = 0; z < structure.SizeZ; z++) {
-            for (int y = 0; y < structure.SizeY; y++) {
-                for (int x = 0; x < structure.SizeX; x++) {
-                    if (structure.GetBlock(x, y, z) is not { } entry) continue;
-                    if (entry.Permutation is null) return false;
+        for (int layer = 0; layer < 2; layer++) {
+            for (int z = 0; z < structure.SizeZ; z++) {
+                for (int y = 0; y < structure.SizeY; y++) {
+                    for (int x = 0; x < structure.SizeX; x++) {
+                        if (structure.GetBlock(x, y, z, layer) is not { } entry) continue;
+                        if (entry.Permutation is null) return false;
+                    }
                 }
             }
         }
@@ -44,15 +47,17 @@ public sealed class StructureFeature : Feature {
         if (!Supports(structure))
             throw new ArgumentException($"Structure '{structure.Identifier}' is not supported by feature placement.", nameof(structure));
 
-        List<(int X, int Y, int Z, BlockPermutation Block)> entries = [];
-        for (int z = 0; z < structure.SizeZ; z++) {
-            for (int y = 0; y < structure.SizeY; y++) {
-                for (int x = 0; x < structure.SizeX; x++) {
-                    if (structure.GetBlock(x, y, z) is not { } entry) continue;
-                    if (entry.Permutation is not { } block)
-                        throw new ArgumentException($"Structure '{structure.Identifier}' contains an unsupported block.", nameof(structure));
-                    if (block.Identifier == "minecraft:structure_void") continue;
-                    entries.Add((checked(x + structure.OffsetX), checked(y + structure.OffsetY), checked(z + structure.OffsetZ), block));
+        List<(int X, int Y, int Z, BlockPermutation Block, int Layer)> entries = [];
+        for (int layer = 0; layer < 2; layer++) {
+            for (int z = 0; z < structure.SizeZ; z++) {
+                for (int y = 0; y < structure.SizeY; y++) {
+                    for (int x = 0; x < structure.SizeX; x++) {
+                        if (structure.GetBlock(x, y, z, layer) is not { } entry) continue;
+                        if (entry.Permutation is not { } block)
+                            throw new ArgumentException($"Structure '{structure.Identifier}' contains an unsupported block.", nameof(structure));
+                        if (block.Identifier == "minecraft:structure_void") continue;
+                        entries.Add((checked(x + structure.OffsetX), checked(y + structure.OffsetY), checked(z + structure.OffsetZ), block, layer));
+                    }
                 }
             }
         }
@@ -92,12 +97,13 @@ public sealed class StructureFeature : Feature {
     }
 
     public override bool Generate(FeatureContext context, int x, int y, int z) {
-        foreach ((int offsetX, int offsetY, int offsetZ, BlockPermutation block) in blocks) {
+        using ProfilerZone profile = Profiler.Zone("StructureFeature.Generate");
+        foreach ((int offsetX, int offsetY, int offsetZ, BlockPermutation block, int layer) in blocks) {
             long targetX = (long)x + offsetX;
             long targetY = (long)y + offsetY;
             long targetZ = (long)z + offsetZ;
             if (targetX < int.MinValue || targetX > int.MaxValue || targetY < int.MinValue || targetY > int.MaxValue ||
-                targetZ < int.MinValue || targetZ > int.MaxValue || !context.SetBlock((int)targetX, (int)targetY, (int)targetZ, block))
+                targetZ < int.MinValue || targetZ > int.MaxValue || !context.SetBlock((int)targetX, (int)targetY, (int)targetZ, block, layer))
                 return false;
         }
         foreach ((int offsetX, int offsetY, int offsetZ, byte[] data) in blockActors) {

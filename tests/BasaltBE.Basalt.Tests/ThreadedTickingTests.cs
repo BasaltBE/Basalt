@@ -13,9 +13,9 @@ using BasaltBE.Basalt.Network.Events;
 using BasaltBE.Basalt.Worlds.Ticking;
 using BasaltBE.Basalt.Worlds;
 using BasaltBE.Protocol.Packets;
-using BasaltBE.NetherNet.Types;
-using BasaltBE.NetherNet.Enums;
-using BasaltBE.NetherNet;
+using BasaltBE.Network.Types;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network;
 using Xunit;
 
 namespace BasaltBE.Basalt.Tests;
@@ -30,18 +30,18 @@ public sealed class ThreadedTickingTests {
         using MultiplayerFixture fixture = new(port);
         World other = fixture.Server.CreateWorld("other", world => world.CreateDimension("minecraft:overworld"));
         var dimension = other.GetDimension("minecraft:overworld")!;
-        NethernetServer transport = (NethernetServer)typeof(Network.NetworkServer)
-            .GetField("nethernet", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture.Server.Network)!;
-        Channel<NethernetPeer> connected = Channel.CreateUnbounded<NethernetPeer>();
+        NetworkServer transport = (NetworkServer)typeof(Network.NetworkManager)
+            .GetField("transport", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(fixture.Server.Network)!;
+        Channel<NetworkPeer> connected = Channel.CreateUnbounded<NetworkPeer>();
         transport.Start(message => {
-            if (message.Connected)
+            if (message.Type == NetworkEventType.Connected)
                 connected.Writer.TryWrite(message.Peer);
             fixture.Server.Network.OnMessage(message);
         });
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(20));
-        NethernetClientOptions options = new() { SignalingUri = new Uri($"http://127.0.0.1:{port}") };
-        await using NethernetClient first = new(options);
-        await using NethernetClient second = new(options);
+        NetworkClientOptions options = new() { SignalingUri = new Uri($"http://127.0.0.1:{port}") };
+        await using NetworkClient first = new(options);
+        await using NetworkClient second = new(options);
         await first.ConnectAsync(timeout.Token);
         Player one = fixture.CreatePlayer(await connected.Reader.ReadAsync(timeout.Token));
         one.Spawned = false;
@@ -231,9 +231,9 @@ public sealed class ThreadedTickingTests {
         fixture.Server.Network.Events.Subscribe(new PacketEvent<ClientCacheStatusPacket>(1000),
             (_, _, packet) => received.Add(packet.SupportsCache));
         byte[] bytes = [255, 3, 232, 7, 1];
-        Assert.True(fixture.World.Enqueue(new NethernetMessage(player.Peer, MessageReliability.Reliable, bytes)));
+        Assert.True(fixture.World.Enqueue(new NetworkEvent(NetworkEventType.Payload, player.Peer, DeliveryMode.Reliable, bytes)));
         bytes[^1] = 0;
-        Assert.True(fixture.World.Enqueue(new NethernetMessage(player.Peer, MessageReliability.Reliable, bytes)));
+        Assert.True(fixture.World.Enqueue(new NetworkEvent(NetworkEventType.Payload, player.Peer, DeliveryMode.Reliable, bytes)));
         for (int tick = 0; tick < 10 && received.Count < 2; tick++)
             fixture.World.Tick();
         Assert.Equal(new[] { true, false }, received);

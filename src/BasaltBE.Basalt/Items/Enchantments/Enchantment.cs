@@ -2,7 +2,7 @@ using BasaltBE.Basalt.Items.Types;
 
 namespace BasaltBE.Basalt.Items.Enchantments;
 
-public sealed class Enchantment {
+public class Enchantment {
     private readonly Predicate<ItemType> appliesTo;
     private readonly string[] incompatibleWith;
 

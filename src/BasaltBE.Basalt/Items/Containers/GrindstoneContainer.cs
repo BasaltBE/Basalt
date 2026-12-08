@@ -1,5 +1,5 @@
-using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
+using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Protocol.Enums;
@@ -18,7 +18,8 @@ internal sealed class GrindstoneContainer(Player player, BlockPos position) : Bl
         ContainerEnumName.GrindstoneInput,
         ContainerEnumName.GrindstoneAdditional,
         ContainerEnumName.GrindstoneResultPreview
-    ]) {
+    ]
+) {
     internal bool Crafting;
 
     public override bool CanContain(int slot, ItemStack item) => slot == 2 ||
@@ -35,6 +36,7 @@ internal sealed class GrindstoneContainer(Player player, BlockPos position) : Bl
 
     internal ItemStack? CreateResult(ItemStack? first, ItemStack? second, out int experience) {
         experience = 0;
+
         if (first is null) {
             (first, second) = (second, null);
         }

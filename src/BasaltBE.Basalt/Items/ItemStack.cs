@@ -1,5 +1,7 @@
 using Basalt.Binary;
 using BasaltBE.Basalt.Items.Containers;
+using BasaltBE.Basalt.Items.Enchantments.Types;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.Items.Enchantments;
 using BasaltBE.Basalt.Items.Types;
 using BasaltBE.Nbt.Enums;
@@ -23,8 +25,10 @@ public sealed class ItemStack {
     public CompoundTag? Nbt;
     public ushort StackSize => stackSize;
     public bool IsStackFull => stackSize >= Type.MaxAmount;
+
     public bool Enchanted => Nbt?.Get<ListTag>("ench")?.Value.Count > 0 ||
         Nbt?.Get<ListTag>("basalt:enchantments")?.Value.Count > 0;
+
     public int Damage => Nbt?.Get<IntTag>("Damage")?.Value ?? Nbt?.Get<ShortTag>("Damage")?.Value ??
         (Type.MaxDurability > 0 ? checked((int)Metadata) : 0);
     public int RemainingDurability => Math.Max(0, Type.MaxDurability - Damage);
@@ -46,19 +50,43 @@ public sealed class ItemStack {
         ) {
     }
 
-    public void SetStackSize(ushort value) {
-        value = (ushort)Math.Min(value, Type.MaxAmount);
-        if (StackSize == value) return;
+    public void SetStackSize(ushort value, bool update = true) {
+        if (update) value = (ushort)Math.Min(value, Type.MaxAmount);
+        if (stackSize == value) return;
 
-        SetStackSizeRaw(value);
-        Container?.ItemChanged(this, Slot);
+        stackSize = value;
+        netId = Interlocked.Increment(ref nextNetId);
+
+        if (update) Container?.ItemChanged(this, Slot);
     }
+
+    public void IncrementStack(ushort amount = 1) => SetStackSize(checked((ushort)Math.Min(Type.MaxAmount, stackSize + amount)));
+
+    public void DecrementStack(ushort amount = 1) => SetStackSize(amount >= stackSize ? (ushort)0 : (ushort)(stackSize - amount));
+
+    public ItemStack? Pop(ushort amount = 1) {
+        if (amount == 0 || stackSize == 0) return null;
+
+        ushort removed = Math.Min(amount, stackSize);
+        ItemStack result = Clone(removed);
+        DecrementStack(removed);
+        return result;
+    }
+
+    public bool CanStackWith(ItemStack other) =>
+        ReferenceEquals(Type, other.Type) && Metadata == other.Metadata && NbtEquals(Nbt, other.Nbt);
 
     public void SetMetadata(uint value) {
         if (Metadata == value) return;
 
         SetMetadataRaw(value);
         Container?.ItemChanged(this, Slot);
+    }
+
+    internal void SetMetadataRaw(uint value) {
+        if (Metadata == value) return;
+        Metadata = value;
+        netId = Interlocked.Increment(ref nextNetId);
     }
 
     public void SetDamage(int value) {
@@ -76,37 +104,27 @@ public sealed class ItemStack {
         RefreshNetId();
     }
 
-    public bool DamageDurability(int amount = 1) {
+    public bool DamageDurability(int amount = 1) => DamageDurability(amount, DurabilityCause.Unspecified);
+
+    internal bool DamageDurability(int amount, DurabilityCause cause) {
         if (amount <= 0 || Type.MaxDurability <= 0 || stackSize == 0) return false;
 
-        int minimumChance = Type.DurabilityDamageChanceMinimum;
-        int maximumChance = Type.DurabilityDamageChanceMaximum;
-        int unbreaking = GetEnchantmentLevel(EnchantmentPalette.Unbreaking);
-        if (unbreaking == 0) {
-            int chance = minimumChance == maximumChance
-                ? minimumChance
-                : Random.Shared.Next(minimumChance, maximumChance + 1);
-            if (chance < 100 && Random.Shared.Next(100) >= chance) return false;
-        }
-
+        EnchantDurabilityContext context = new(this, amount);
+        int applied = cause switch {
+            DurabilityCause.AttackEntity => UnbreakingEnchantment.OnAttackEntity(context),
+            DurabilityCause.BreakBlock => UnbreakingEnchantment.OnBreakBlock(context),
+            DurabilityCause.Hurt => UnbreakingEnchantment.OnHurt(context),
+            DurabilityCause.ShootBow => UnbreakingEnchantment.OnShootBow(context),
+            DurabilityCause.ShearEntity => UnbreakingEnchantment.OnShearEntity(context),
+            DurabilityCause.Ignite => UnbreakingEnchantment.OnIgnite(context),
+            DurabilityCause.ModifyBlock => UnbreakingEnchantment.OnModifyBlock(context),
+            DurabilityCause.SoulSpeed => UnbreakingEnchantment.OnSoulSpeed(context),
+            DurabilityCause.BlockWithShield => UnbreakingEnchantment.RollWear(context, Type.Identifier == "minecraft:shield"),
+            DurabilityCause.ShootCrossbow => UnbreakingEnchantment.RollWear(context, Type.Identifier == "minecraft:crossbow"),
+            DurabilityCause.ReelIn => UnbreakingEnchantment.OnReelIn(context),
+            _ => UnbreakingEnchantment.RollWear(context, false)
+        };
         int damage = Damage;
-        int applied = 0;
-        for (int i = 0; i < amount; i++) {
-            if (unbreaking > 0) {
-                int chance = minimumChance == maximumChance
-                    ? minimumChance
-                    : Random.Shared.Next(minimumChance, maximumChance + 1);
-                if (chance < 100 && Random.Shared.Next(100) >= chance) continue;
-
-                bool wears = Type.ArmorSlot is not null
-                    ? Random.Shared.Next(100) < 60 || Random.Shared.Next(unbreaking + 1) == 0
-                    : Random.Shared.Next(unbreaking + 1) == 0;
-                if (!wears) continue;
-            }
-
-            applied++;
-        }
-
         if (applied == 0) return false;
         if (applied >= Type.MaxDurability - damage) {
             SetStackSize(0);
@@ -120,28 +138,6 @@ public sealed class ItemStack {
     public int GetEnchantmentLevel(Enchantment enchantment) {
         ArgumentNullException.ThrowIfNull(enchantment);
         return GetEnchantmentLevel(enchantment.Identifier, enchantment.BedrockId);
-    }
-
-    public void AddEnchantment(Enchantment enchantment, int level) {
-        ArgumentNullException.ThrowIfNull(enchantment);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(level);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(level, short.MaxValue);
-        if (Type.Identifier is not ("minecraft:book" or "minecraft:enchanted_book") && !enchantment.AppliesTo(Type))
-            throw new InvalidOperationException($"Enchantment '{enchantment.Identifier}' does not apply to '{Type.Identifier}'.");
-
-        foreach (string incompatible in enchantment.IncompatibleWith.Span)
-            if (GetEnchantmentLevel(incompatible) > 0)
-                throw new InvalidOperationException($"Enchantment '{enchantment.Identifier}' is incompatible with '{incompatible}'.");
-
-        if (GetEnchantmentLevel(enchantment) != level) WriteEnchantment(enchantment, level);
-    }
-
-    public bool RemoveEnchantment(Enchantment enchantment) {
-        ArgumentNullException.ThrowIfNull(enchantment);
-        if (GetEnchantmentLevel(enchantment) == 0) return false;
-
-        WriteEnchantment(enchantment, 0);
-        return true;
     }
 
     public int GetEnchantmentLevel(string identifier) =>
@@ -164,6 +160,28 @@ public sealed class ItemStack {
                 string.Equals(compound.Get<StringTag>("id")?.Value, identifier, StringComparison.Ordinal))
                 return compound.Get<IntTag>("lvl")?.Value ?? 0;
         return 0;
+    }
+
+    public void AddEnchantment(Enchantment enchantment, int level) {
+        ArgumentNullException.ThrowIfNull(enchantment);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(level);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(level, short.MaxValue);
+        if (Type.Identifier is not ("minecraft:book" or "minecraft:enchanted_book") && !enchantment.AppliesTo(Type))
+            throw new InvalidOperationException($"Enchantment '{enchantment.Identifier}' does not apply to '{Type.Identifier}'.");
+
+        foreach (string incompatible in enchantment.IncompatibleWith.Span)
+            if (GetEnchantmentLevel(incompatible) > 0)
+                throw new InvalidOperationException($"Enchantment '{enchantment.Identifier}' is incompatible with '{incompatible}'.");
+
+        if (GetEnchantmentLevel(enchantment) != level) WriteEnchantment(enchantment, level);
+    }
+
+    public bool RemoveEnchantment(Enchantment enchantment) {
+        ArgumentNullException.ThrowIfNull(enchantment);
+        if (GetEnchantmentLevel(enchantment) == 0) return false;
+
+        WriteEnchantment(enchantment, 0);
+        return true;
     }
 
     private void WriteEnchantment(Enchantment enchantment, int level) {
@@ -216,22 +234,6 @@ public sealed class ItemStack {
         Container?.ItemChanged(this, Slot);
     }
 
-    public void IncrementStack(ushort amount = 1) => SetStackSize(checked((ushort)Math.Min(Type.MaxAmount, stackSize + amount)));
-
-    public void DecrementStack(ushort amount = 1) => SetStackSize(amount >= stackSize ? (ushort)0 : (ushort)(stackSize - amount));
-
-    public ItemStack? Pop(ushort amount = 1) {
-        if (amount == 0 || stackSize == 0) return null;
-
-        ushort removed = Math.Min(amount, stackSize);
-        ItemStack result = Clone(removed);
-        DecrementStack(removed);
-        return result;
-    }
-
-    public bool CanStackWith(ItemStack other) =>
-        ReferenceEquals(Type, other.Type) && Metadata == other.Metadata && NbtEquals(Nbt, other.Nbt);
-
     public NetworkItemStackDescriptor ToNetworkStackDescriptor() {
         if (Type.NetworkId == 0 || stackSize == 0) return new NetworkItemStackDescriptor();
 
@@ -254,18 +256,6 @@ public sealed class ItemStack {
             BlockRuntimeId = unchecked((uint)(Type.PlacementPermutation?.Hash ?? 0)),
             UserData = Convert.ToBase64String(stream.Buffer.Span[..stream.Offset])
         };
-    }
-
-    internal void SetStackSizeRaw(ushort value) {
-        if (stackSize == value) return;
-        stackSize = value;
-        netId = Interlocked.Increment(ref nextNetId);
-    }
-
-    internal void SetMetadataRaw(uint value) {
-        if (Metadata == value) return;
-        Metadata = value;
-        netId = Interlocked.Increment(ref nextNetId);
     }
 
     internal void Attach(Container container, int slot) {
@@ -295,27 +285,9 @@ public sealed class ItemStack {
     }
 
     private static CompoundTag? CloneNbt(CompoundTag? tag) {
-        if (tag is null) return null;
-
-        using BinaryStream stream = BinaryStream.Rent(tag.GetSize());
-        BinaryWriter writer = stream.GetWriter();
-        BasaltBE.Nbt.Nbt.Write(tag, ref writer);
-        int offset = 0;
-        return BasaltBE.Nbt.Nbt.Read(stream.Buffer.Span[..stream.Offset], ref offset) as CompoundTag;
+        return tag is null ? null : BasaltBE.Nbt.Nbt.Clone(tag);
     }
 
-    private static bool NbtEquals(CompoundTag? left, CompoundTag? right) {
-        if (ReferenceEquals(left, right)) return true;
-        if (left is null || right is null) return false;
-
-        return CloneNbtBytes(left).AsSpan().SequenceEqual(CloneNbtBytes(right));
-    }
-
-    private static byte[] CloneNbtBytes(CompoundTag tag) {
-        using BinaryStream stream = BinaryStream.Rent(tag.GetSize());
-        BinaryWriter writer = stream.GetWriter();
-        BasaltBE.Nbt.Nbt.Write(tag, ref writer);
-        return stream.Buffer.Span[..stream.Offset].ToArray();
-    }
+    private static bool NbtEquals(CompoundTag? left, CompoundTag? right) => BasaltBE.Nbt.Nbt.AreEqual(left, right);
 
 }

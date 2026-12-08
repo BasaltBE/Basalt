@@ -18,9 +18,11 @@ public sealed class DropperBlockActor(BlockActorContext context) : DispenserBloc
             return base.Dispense(slot);
 
         byte targetFace = BlockDirections.OppositeByFace[facing];
-        if (ReferenceEquals(target.Inventory, Container) || target.InsertItem(item.Clone(1), targetFace) is not null) return false;
+        if (ReferenceEquals(target.Inventory, Container) ||
+            target.Insert(new(item.Type, 1, item.Metadata, item.Nbt), targetFace) is not null)
+            return false;
 
-        Container.TakeItem(slot);
+        Container.ConsumeItem(slot, 1);
         return true;
     }
 }

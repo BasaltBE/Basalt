@@ -1,12 +1,14 @@
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Items.Containers;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Basalt.Warmup;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
+[Warmup]
 internal sealed class ContainerCloseHandler {
-    public void Handle(NethernetPeer peer, Player? player, ContainerClosePacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, ContainerClosePacket packet) {
         if (player is null) throw new InvalidDataException("Container close arrived before player login.");
         if (player.Disposed) return;
 
@@ -14,7 +16,7 @@ internal sealed class ContainerCloseHandler {
         lock (player.Sync)
             opened = player.OpenedContainer;
 
-        if (opened is not null && packet.ContainerId == unchecked((byte)(sbyte)opened.ContainerId)) {
+        if (opened is not null and not VirtualContainer && packet.ContainerId == unchecked((byte)(sbyte)opened.ContainerId)) {
             opened.Close(player, serverInitiated: false);
         }
     }

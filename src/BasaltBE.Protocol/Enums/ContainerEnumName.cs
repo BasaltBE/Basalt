@@ -68,8 +68,9 @@ public enum ContainerEnumName : byte {
     RecipeFood = 64,
     RecipeBlocks = 65,
     RecipeFurnaceItems = 66,
-    ReservedA = 67,
-    ReservedB = 68,
-    ReservedC = 69,
-    ReservedD = 70
+    DiscPressBlock = 67,
+    DiscPressDye = 68,
+    DiscPressDisc = 69,
+    DiscPressResultPreview = 70,
+    VirtualContainer = 71
 }

@@ -9,6 +9,7 @@ namespace BasaltBE.Basalt.LootTables;
 
 public sealed class LootTableManager {
     static readonly string[] Variants = ["default", "silkTouch", "fortune1", "fortune2", "fortune3"];
+
     static readonly string[] EntityVariants = [
         "default",
         "looting1",
@@ -23,36 +24,43 @@ public sealed class LootTableManager {
         "looting2_fireAspect2",
         "looting3_fireAspect2"
     ];
+
     static readonly BlockDrop[][] MatureWheatDrops = [
         [new("minecraft:wheat", 1, 1), new("minecraft:wheat_seeds", 1, 4)],
         [new("minecraft:wheat", 1, 1), new("minecraft:wheat_seeds", 1, 5)],
         [new("minecraft:wheat", 1, 1), new("minecraft:wheat_seeds", 1, 6)],
         [new("minecraft:wheat", 1, 1), new("minecraft:wheat_seeds", 1, 7)]
     ];
+
     static readonly BlockDrop[][] MatureBeetrootDrops = [
         [new("minecraft:beetroot", 1, 1), new("minecraft:beetroot_seeds", 1, 4)],
         [new("minecraft:beetroot", 1, 1), new("minecraft:beetroot_seeds", 1, 5)],
         [new("minecraft:beetroot", 1, 1), new("minecraft:beetroot_seeds", 1, 6)],
         [new("minecraft:beetroot", 1, 1), new("minecraft:beetroot_seeds", 1, 7)]
     ];
+
     static readonly BlockDrop[][] MatureCarrotDrops = [
         [new("minecraft:carrot", 2, 5)],
         [new("minecraft:carrot", 2, 6)],
         [new("minecraft:carrot", 2, 7)],
         [new("minecraft:carrot", 2, 8)]
     ];
+
     static readonly BlockDrop[][] MaturePotatoDrops = [
         [new("minecraft:potato", 2, 5)],
         [new("minecraft:potato", 2, 6)],
         [new("minecraft:potato", 2, 7)],
         [new("minecraft:potato", 2, 8)]
     ];
+
     static readonly Dictionary<string, int> ToolIndices;
     static readonly Dictionary<string, int[]> BlockDropSetIds;
     static readonly BlockDrop[][] DropSets;
     static readonly HashSet<string> RequiresToolDrops;
+
     static readonly Dictionary<string, int[]> EntityDropSetIds;
     static readonly EntityDrop[][] EntityDropSets;
+
     readonly Lock registryLock = new();
     RegistrySnapshot registry = new([], [], [], []);
 
@@ -63,6 +71,7 @@ public sealed class LootTableManager {
 
         BlockDropTableData table = JsonSerializer.Deserialize(stream, BlockDropJsonContext.Default.BlockDropTableData)
             ?? throw new JsonException("Block drop data file 'block-drops.json' is empty.");
+
         if (table.Variants.Length != Variants.Length || !table.Variants.SequenceEqual(Variants, StringComparer.Ordinal))
             throw new InvalidDataException("Block drop data has an unsupported variant layout.");
 
@@ -99,6 +108,7 @@ public sealed class LootTableManager {
                     throw new InvalidDataException($"Block drop data for '{block.Identifier}' contains an invalid drop set id.");
             }
         }
+
         RequiresToolDrops = [];
         int handIndex = ToolIndices["hand"];
         foreach (BlockDropBlockData block in table.Blocks) {
@@ -115,6 +125,7 @@ public sealed class LootTableManager {
                     break;
                 }
             }
+
             if (hasToolDrops) RequiresToolDrops.Add(block.Identifier);
         }
 
@@ -125,6 +136,7 @@ public sealed class LootTableManager {
             entityStream,
             EntityDropJsonContext.Default.EntityDropTableData
         ) ?? throw new JsonException("Entity drop data file 'entity-drops.json' is empty.");
+
         if (!entityTable.Variants.SequenceEqual(EntityVariants, StringComparer.Ordinal))
             throw new InvalidDataException("Entity drop data has an unsupported variant layout.");
 
@@ -161,7 +173,7 @@ public sealed class LootTableManager {
     ) {
         ArgumentNullException.ThrowIfNull(blockIdentifier);
         ArgumentNullException.ThrowIfNull(toolIdentifier);
-        if (fortuneLevel is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(fortuneLevel));
+        if (fortuneLevel is < 0 or > short.MaxValue) throw new ArgumentOutOfRangeException(nameof(fortuneLevel));
 
         RegistrySnapshot current = Volatile.Read(ref registry);
         if (current.CustomDrops.TryGetValue(blockIdentifier, out BlockDrop[]? customDrops)) return customDrops;
@@ -171,9 +183,24 @@ public sealed class LootTableManager {
             !BlockDropSetIds.TryGetValue(blockIdentifier, out int[]? dropSetIds))
             return [];
 
-        int variantIndex = silkTouch ? 1 : fortuneLevel == 0 ? 0 : fortuneLevel + 1;
-        int dropSetId = dropSetIds[toolIndex * Variants.Length + variantIndex];
-        return dropSetId < 0 ? [] : DropSets[dropSetId];
+        int toolOffset = toolIndex * Variants.Length;
+        int variantIndex = silkTouch ? 1 : fortuneLevel == 0 ? 0 : Math.Min(fortuneLevel, 3) + 1;
+        int dropSetId = dropSetIds[toolOffset + variantIndex];
+        if (dropSetId < 0) return [];
+
+        BlockDrop[] drops = DropSets[dropSetId];
+        if (silkTouch || fortuneLevel <= 3 || drops.Length != 1 || dropSetIds[toolOffset] is not (>= 0 and var baseSetId) ||
+            DropSets[baseSetId] is not [var baseDrop] || baseDrop.Identifier != drops[0].Identifier ||
+            drops[0].MaxAmount <= baseDrop.MaxAmount)
+            return drops;
+
+        int maximum = baseDrop.Identifier switch {
+            "minecraft:redstone" or "minecraft:resin_clump" => baseDrop.MaxAmount + fortuneLevel,
+            "minecraft:melon_slice" => Math.Min(9, baseDrop.MaxAmount + fortuneLevel),
+            _ => baseDrop.MaxAmount * (fortuneLevel + 1)
+        };
+
+        return maximum == drops[0].MaxAmount ? drops : new[] { drops[0] with { MaxAmount = maximum } };
     }
 
     public ReadOnlySpan<BlockDrop> Get(
@@ -203,13 +230,21 @@ public sealed class LootTableManager {
             block.State.Values.GetValueOrDefault("growth") is int growth &&
             (block.Identifier, growth) is ("minecraft:wheat", 7) or ("minecraft:beetroot", 3) or
                 ("minecraft:carrots", 7) or ("minecraft:potatoes", 7)) {
-            int fortune = Math.Clamp(fortuneLevel, 0, 3);
-            return block.Identifier switch {
+            if (fortuneLevel is < 0 or > short.MaxValue) throw new ArgumentOutOfRangeException(nameof(fortuneLevel));
+
+            int fortune = silkTouch ? 0 : Math.Min(fortuneLevel, 3);
+            BlockDrop[] drops = block.Identifier switch {
                 "minecraft:wheat" => MatureWheatDrops[fortune],
                 "minecraft:beetroot" => MatureBeetrootDrops[fortune],
                 "minecraft:carrots" => MatureCarrotDrops[fortune],
                 _ => MaturePotatoDrops[fortune]
             };
+
+            if (silkTouch || fortuneLevel <= 3) return drops;
+
+            BlockDrop[] scaled = (BlockDrop[])drops.Clone();
+            scaled[^1] = scaled[^1] with { MaxAmount = scaled[^1].MaxAmount + fortuneLevel - 3 };
+            return scaled;
         }
 
         return Get(block.Identifier, itemStack, fortuneLevel, silkTouch);
@@ -242,6 +277,7 @@ public sealed class LootTableManager {
         int variantIndex = fireAspectLevel == 0
             ? lootingLevel
             : fireAspectLevel * 4 + lootingLevel;
+
         return EntityDropSets[dropSetIds[variantIndex]];
     }
 
@@ -264,6 +300,7 @@ public sealed class LootTableManager {
             };
             HashSet<string> removedVanillaDrops = new(current.RemovedVanillaDrops, StringComparer.Ordinal);
             removedVanillaDrops.Remove(blockIdentifier);
+
             Volatile.Write(ref registry, new RegistrySnapshot(
                 customDrops,
                 removedVanillaDrops,
@@ -280,20 +317,22 @@ public sealed class LootTableManager {
         lock (registryLock) {
             RegistrySnapshot current = Volatile.Read(ref registry);
             bool hadCustomDrops = current.CustomDrops.ContainsKey(blockIdentifier);
-            bool hadVanillaDrops = BlockDropSetIds.ContainsKey(blockIdentifier)
-                && !current.RemovedVanillaDrops.Contains(blockIdentifier);
+            bool hadVanillaDrops = BlockDropSetIds.ContainsKey(blockIdentifier) &&
+                !current.RemovedVanillaDrops.Contains(blockIdentifier);
             if (!hadCustomDrops && !hadVanillaDrops) return false;
 
             Dictionary<string, BlockDrop[]> customDrops = new(current.CustomDrops, StringComparer.Ordinal);
             customDrops.Remove(blockIdentifier);
             HashSet<string> removedVanillaDrops = new(current.RemovedVanillaDrops, StringComparer.Ordinal);
             if (BlockDropSetIds.ContainsKey(blockIdentifier)) removedVanillaDrops.Add(blockIdentifier);
+
             Volatile.Write(ref registry, new RegistrySnapshot(
                 customDrops,
                 removedVanillaDrops,
                 current.CustomEntityDrops,
                 current.RemovedVanillaEntityDrops
             ));
+
             return true;
         }
     }
@@ -305,20 +344,22 @@ public sealed class LootTableManager {
 
         lock (registryLock) {
             RegistrySnapshot current = Volatile.Read(ref registry);
-            bool changed = current.CustomDrops.ContainsKey(blockIdentifier)
-                || current.RemovedVanillaDrops.Contains(blockIdentifier);
+            bool changed = current.CustomDrops.ContainsKey(blockIdentifier) ||
+                current.RemovedVanillaDrops.Contains(blockIdentifier);
             if (!changed) return false;
 
             Dictionary<string, BlockDrop[]> customDrops = new(current.CustomDrops, StringComparer.Ordinal);
             customDrops.Remove(blockIdentifier);
             HashSet<string> removedVanillaDrops = new(current.RemovedVanillaDrops, StringComparer.Ordinal);
             removedVanillaDrops.Remove(blockIdentifier);
+
             Volatile.Write(ref registry, new RegistrySnapshot(
                 customDrops,
                 removedVanillaDrops,
                 current.CustomEntityDrops,
                 current.RemovedVanillaEntityDrops
             ));
+
             return true;
         }
     }
@@ -342,6 +383,7 @@ public sealed class LootTableManager {
             };
             HashSet<string> removedVanillaEntityDrops = new(current.RemovedVanillaEntityDrops, StringComparer.Ordinal);
             removedVanillaEntityDrops.Remove(entityIdentifier);
+
             Volatile.Write(ref registry, new RegistrySnapshot(
                 current.CustomDrops,
                 current.RemovedVanillaDrops,
@@ -358,20 +400,22 @@ public sealed class LootTableManager {
         lock (registryLock) {
             RegistrySnapshot current = Volatile.Read(ref registry);
             bool hadCustomDrops = current.CustomEntityDrops.ContainsKey(entityIdentifier);
-            bool hadVanillaDrops = EntityDropSetIds.ContainsKey(entityIdentifier)
-                && !current.RemovedVanillaEntityDrops.Contains(entityIdentifier);
+            bool hadVanillaDrops = EntityDropSetIds.ContainsKey(entityIdentifier) &&
+                !current.RemovedVanillaEntityDrops.Contains(entityIdentifier);
             if (!hadCustomDrops && !hadVanillaDrops) return false;
 
             Dictionary<string, EntityDrop[]> customEntityDrops = new(current.CustomEntityDrops, StringComparer.Ordinal);
             customEntityDrops.Remove(entityIdentifier);
             HashSet<string> removedVanillaEntityDrops = new(current.RemovedVanillaEntityDrops, StringComparer.Ordinal);
             if (EntityDropSetIds.ContainsKey(entityIdentifier)) removedVanillaEntityDrops.Add(entityIdentifier);
+
             Volatile.Write(ref registry, new RegistrySnapshot(
                 current.CustomDrops,
                 current.RemovedVanillaDrops,
                 customEntityDrops,
                 removedVanillaEntityDrops
             ));
+
             return true;
         }
     }
@@ -383,20 +427,22 @@ public sealed class LootTableManager {
 
         lock (registryLock) {
             RegistrySnapshot current = Volatile.Read(ref registry);
-            bool changed = current.CustomEntityDrops.ContainsKey(entityIdentifier)
-                || current.RemovedVanillaEntityDrops.Contains(entityIdentifier);
+            bool changed = current.CustomEntityDrops.ContainsKey(entityIdentifier) ||
+                current.RemovedVanillaEntityDrops.Contains(entityIdentifier);
             if (!changed) return false;
 
             Dictionary<string, EntityDrop[]> customEntityDrops = new(current.CustomEntityDrops, StringComparer.Ordinal);
             customEntityDrops.Remove(entityIdentifier);
             HashSet<string> removedVanillaEntityDrops = new(current.RemovedVanillaEntityDrops, StringComparer.Ordinal);
             removedVanillaEntityDrops.Remove(entityIdentifier);
+
             Volatile.Write(ref registry, new RegistrySnapshot(
                 current.CustomDrops,
                 current.RemovedVanillaDrops,
                 customEntityDrops,
                 removedVanillaEntityDrops
             ));
+
             return true;
         }
     }

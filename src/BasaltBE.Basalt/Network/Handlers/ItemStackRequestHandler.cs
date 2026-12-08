@@ -1,13 +1,16 @@
 using BasaltBE.Basalt.Crafting;
+using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.Traits;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Events.Containers;
 using BasaltBE.Basalt.Events.Types;
 using BasaltBE.Basalt.Items;
+using BasaltBE.Basalt.Items.Enchantments.Vanilla;
 using BasaltBE.Basalt.Items.Containers;
 using BasaltBE.Basalt.Items.Types;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Basalt.Warmup;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -15,11 +18,12 @@ using BasaltBE.Logging;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
+[Warmup]
 internal sealed class ItemStackRequestHandler {
     [ThreadStatic]
     private static RequestState? cachedState;
 
-    public void Handle(NethernetPeer peer, Player? player, ItemStackRequestPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, ItemStackRequestPacket packet) {
         if (player is null) throw new InvalidDataException("Item stack request arrived before player login.");
         if (player.Disposed) return;
 
@@ -215,14 +219,22 @@ internal sealed class ItemStackRequestHandler {
             }
 
             if (state.Recipe is not null && !ValidateCraft(state)) {
-                failureReason = "craft validation";
+                failureReason = state.FailureReason ?? "craft validation failed";
                 return ErrorResponse(request.ClientRequestId);
             }
 
             EntityArmorTrait? armor = inventoryTrait?.Entity.GetTrait<EntityArmorTrait>();
             foreach (SlotKey key in state.ChangedSlots) {
-                if (!ReferenceEquals(key.Container, armor?.Armor) || state.Staged[key] is not { } item) continue;
-                if (item.Type.ArmorSlot != (ArmorSlot)key.Slot) {
+                if (!ReferenceEquals(key.Container, armor?.Armor)) continue;
+
+                ItemStack? item = state.Staged[key];
+                if (inventoryTrait?.Entity is Player armorPlayer && key.Container.GetItem(key.Slot) is { } equipped &&
+                    !ReferenceEquals(equipped, item) && BindingEnchantment.PreventsUnequip(armorPlayer, equipped)) {
+                    failureReason = "equipped item has Curse of Binding";
+                    return ErrorResponse(request.ClientRequestId);
+                }
+
+                if (item is not null && item.Type.ArmorSlot != (ArmorSlot)key.Slot) {
                     failureReason = "item does not fit armor slot";
                     return ErrorResponse(request.ClientRequestId);
                 }
@@ -280,6 +292,7 @@ internal sealed class ItemStackRequestHandler {
                 ItemStack? item = state.Staged[responseKey.SlotKey];
                 byte slot = responseKey.ContainerName switch {
                     ContainerEnumName.CreatedOutput => 50,
+                    ContainerEnumName.Offhand => state.OffhandRequestSlot,
                     _ => checked((byte)responseKey.SlotKey.Container.GetNetworkSlot(responseKey.SlotKey.Slot))
                 };
                 slots.Add(new ItemStackResponseSlotInfo {
@@ -322,12 +335,13 @@ internal sealed class ItemStackRequestHandler {
             state.BlockDestroyed = false;
             state.Recipe = null;
             state.CraftCount = 0;
+            state.CraftRequestedCount = 0;
             state.CraftConsumption = null;
             state.CraftInputItems = null;
             state.CraftConsumed = null;
             state.CraftSources = null;
             state.AutoCraft = false;
-            state.AutoCraftOutputSlot = null;
+            state.AutoCraftOutputs.Clear();
             state.CraftResults = null;
             state.CreativeCraft = false;
             state.GrindstoneCrafted = false;
@@ -615,6 +629,7 @@ internal sealed class ItemStackRequestHandler {
 
         state.Recipe = recipe;
         state.CraftCount = crafts;
+        state.CraftRequestedCount = crafts;
         state.CraftConsumption = consumption;
         state.CraftInputItems = new ItemStack?[items.Length];
         for (int i = 0; i < items.Length; i++)
@@ -664,14 +679,15 @@ internal sealed class ItemStackRequestHandler {
             state.FailureReason = "craft result count is zero";
             return false;
         }
-        if (state.CraftConsumed is null || state.CraftConsumed.Any(static consumed => consumed != 0)) {
+        if (state.CraftConsumed is null || (!state.AutoCraft && state.CraftConsumed.AsSpan().ContainsAnyExcept(0))) {
             state.FailureReason = "craft results arrived after ingredient consumption";
             return false;
         }
 
-        int crafts = results.NumberOfCrafts;
-        int resultSize = recipe.ResultCount * crafts;
-        if (resultSize > recipe.Result.MaxAmount) {
+        int crafts = state.CraftRequestedCount;
+        int outputSize = recipe.ResultCount * crafts;
+        int reportedResultSize = recipe.ResultCount * results.NumberOfCrafts;
+        if (outputSize > recipe.Result.MaxAmount) {
             state.FailureReason = "craft result exceeds the item stack limit";
             return false;
         }
@@ -686,22 +702,41 @@ internal sealed class ItemStackRequestHandler {
             return false;
         }
 
+        if (state.AutoCraft) {
+            for (int slot = 0; slot < consumption.Length; slot++) {
+                if (state.CraftConsumed![slot] <= consumption[slot]) continue;
+
+                SlotKey key = GetCraftSourceKey(state, slot);
+                state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} " +
+                    $"consumed {state.CraftConsumed[slot]} from {key.Container.ContainerName}[{key.Slot}], " +
+                    $"but {crafts} crafts need {consumption[slot]}";
+                return false;
+            }
+        }
+
         NetworkItemInstanceDescriptorData result = results.CraftResults[0];
-        if (result.ItemDescriptor is not ItemNameDescriptorData descriptor ||
-            descriptor.FullName != recipe.Result.Identifier || result.StackSize != resultSize ||
-            descriptor.AuxValue != 0x7FFF && unchecked((uint)descriptor.AuxValue) != recipe.ResultMetadata) {
-            state.FailureReason = "reported craft result does not match the recipe output";
+        ItemNameDescriptorData? descriptor = result.ItemDescriptor as ItemNameDescriptorData;
+        bool blockItem = BlockPalette.FindDefaultPermutation(recipe.Result.Identifier) is not null;
+        bool resultSizeMatches = result.StackSize == reportedResultSize ||
+            state.AutoCraft && result.StackSize == recipe.ResultCount;
+        if (descriptor is null || descriptor.FullName != recipe.Result.Identifier || !resultSizeMatches ||
+            !blockItem && descriptor.AuxValue != 0x7FFF && unchecked((uint)descriptor.AuxValue) != recipe.ResultMetadata) {
+            string reportedItem = descriptor?.FullName ?? result.ItemDescriptor.DescriptorType.ToString();
+            string reportedAux = descriptor?.AuxValue.ToString() ?? "n/a";
+            state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} expected " +
+                $"{recipe.Result.Identifier} x{reportedResultSize} aux {recipe.ResultMetadata}, got " +
+                $"{reportedItem} x{result.StackSize} aux {reportedAux}";
             return false;
         }
 
         state.CraftCount = (byte)crafts;
         state.CraftConsumption = consumption;
-        state.CraftConsumed = new int[consumption.Length];
+        if (!state.AutoCraft) state.CraftConsumed = new int[consumption.Length];
         if (state.CreatedOutput is null) {
             if (!CreateCraftResult(state, 0)) return false;
         } else {
             SlotKey outputKey = new(state.CreatedOutput, 0);
-            ItemStack output = new(recipe.Result, (ushort)resultSize, recipe.ResultMetadata);
+            ItemStack output = new(recipe.Result, (ushort)outputSize, recipe.ResultMetadata);
             if (state.Staged.GetValueOrDefault(outputKey) is { } previousOutput) output.Nbt = previousOutput.Nbt;
             SetItem(
                 state,
@@ -724,34 +759,47 @@ internal sealed class ItemStackRequestHandler {
         foreach (Container source in sources) {
             for (int slot = 0; slot < source.ContainerSize; slot++, index++) {
                 SlotKey key = new(source, slot);
-                bool isAutoCraftOutput = state.AutoCraftOutputSlot == key;
-                if (state.CraftConsumed![index] != consumption[index] || isAutoCraftOutput && consumption[index] != 0) return false;
+                int consumed = consumption[index];
+                if (state.CraftConsumed![index] != consumed) {
+                    state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} slot {slot} " +
+                        $"expected consumed {consumption[index]}, got {state.CraftConsumed[index]}";
+                    return false;
+                }
 
                 ItemStack? original = state.CraftInputItems![index];
-                if (isAutoCraftOutput) continue;
-
                 ItemStack? current = state.Staged.TryGetValue(key, out ItemStack? staged) ? staged : original;
-                int consumed = consumption[index];
-                if (consumed == 0) {
-                    if (!SameStack(original, current)) return false;
+                if (state.AutoCraftOutputs.TryGetValue(key, out int delivered)) {
+                    int remaining = (original?.StackSize ?? 0) - consumed;
+                    if (remaining < 0 || current is null || current.Type != recipe.Result ||
+                        current.Metadata != recipe.ResultMetadata || current.StackSize != remaining + delivered ||
+                        remaining > 0 && (original is null || !original.CanStackWith(current))) {
+                        state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} " +
+                            $"slot {slot} has an invalid output after consuming {consumed} and delivering {delivered}";
+                        return false;
+                    }
+                } else if (consumed == 0) {
+                    if (!SameStack(original, current)) {
+                        state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} " +
+                            $"changed ingredient slot {slot} unexpectedly";
+                        return false;
+                    }
                 } else if (original is null || current is null && original.StackSize != consumed ||
                     current is not null && (current.Type != original.Type || current.StackSize != original.StackSize - consumed)) {
+                    state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} slot {slot} " +
+                        $"expected {original?.StackSize ?? 0} items with {consumed} consumed, " +
+                        $"got {current?.Type.Identifier ?? "empty"} x{current?.StackSize ?? 0}";
                     return false;
                 }
             }
         }
 
         if (state.CreatedOutput is not { } output ||
-            state.Staged.GetValueOrDefault(new SlotKey(output, 0)) is not null)
+            state.Staged.GetValueOrDefault(new SlotKey(output, 0)) is not null) {
+            state.FailureReason = $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} left an invalid output slot";
             return false;
+        }
 
-        if (state.CraftResults is not { } reported) return true;
-
-        NetworkItemInstanceDescriptorData result = reported.CraftResults[0];
-        return result.ItemDescriptor is ItemNameDescriptorData descriptor &&
-            descriptor.FullName == recipe.Result.Identifier &&
-            result.StackSize == recipe.ResultCount * state.CraftCount &&
-            (descriptor.AuxValue == 0x7FFF || unchecked((uint)descriptor.AuxValue) == recipe.ResultMetadata);
+        return true;
     }
 
     private static bool SameStack(ItemStack? first, ItemStack? second) =>
@@ -822,7 +870,8 @@ internal sealed class ItemStackRequestHandler {
                 : sourceItem.Clone((ushort)(sourceItem.StackSize - amount)),
                 sourceInfo.ContainerName.ContainerName,
                 sourceInfo.ContainerName.DynamicId);
-            if (autoCraftOutput) state.AutoCraftOutputSlot = destinationKey;
+            if (autoCraftOutput)
+                state.AutoCraftOutputs[destinationKey] = state.AutoCraftOutputs.GetValueOrDefault(destinationKey) + amount;
             return true;
         }
 
@@ -853,7 +902,8 @@ internal sealed class ItemStackRequestHandler {
             sourceInfo.ContainerName.ContainerName,
             sourceInfo.ContainerName.DynamicId
         );
-        if (autoCraftOutput) state.AutoCraftOutputSlot = destinationKey;
+        if (autoCraftOutput)
+            state.AutoCraftOutputs[destinationKey] = state.AutoCraftOutputs.GetValueOrDefault(destinationKey) + amount;
         return true;
     }
 
@@ -927,32 +977,42 @@ internal sealed class ItemStackRequestHandler {
                 return false;
             }
             int expected = state.CraftConsumption[sourceIndex] - state.CraftConsumed![sourceIndex];
-            if (amount > expected && state.AutoCraft) {
-                int needed = amount - expected;
-                for (int slot = 0; slot < state.CraftConsumption.Length && needed > 0; slot++) {
-                    if (slot == sourceIndex) continue;
+            if (state.AutoCraft && state.CraftResults is null) {
+                state.CraftConsumed[sourceIndex] += amount;
+            } else {
+                if (amount > expected && state.AutoCraft) {
+                    int needed = amount - expected;
+                    for (int slot = 0; slot < state.CraftConsumption.Length && needed > 0; slot++) {
+                        if (slot == sourceIndex) continue;
 
-                    int available = state.CraftConsumption[slot] - state.CraftConsumed[slot];
-                    if (available <= 0) continue;
+                        int available = state.CraftConsumption[slot] - state.CraftConsumed[slot];
+                        if (available <= 0) continue;
 
-                    SlotKey candidateKey = GetCraftSourceKey(state, slot);
-                    ItemStack? candidate = state.Staged.TryGetValue(candidateKey, out ItemStack? staged)
-                        ? staged
-                        : candidateKey.Container.GetItem(candidateKey.Slot);
-                    if (candidate is null || !candidate.CanStackWith(sourceItem)) continue;
+                        SlotKey candidateKey = GetCraftSourceKey(state, slot);
+                        ItemStack? candidate = state.Staged.TryGetValue(candidateKey, out ItemStack? staged)
+                            ? staged
+                            : candidateKey.Container.GetItem(candidateKey.Slot);
+                        if (candidate is null || !candidate.CanStackWith(sourceItem)) continue;
 
-                    int shifted = Math.Min(available, needed);
-                    state.CraftConsumption[slot] -= shifted;
-                    state.CraftConsumption[sourceIndex] += shifted;
-                    expected += shifted;
-                    needed -= shifted;
+                        int shifted = Math.Min(available, needed);
+                        state.CraftConsumption[slot] -= shifted;
+                        state.CraftConsumption[sourceIndex] += shifted;
+                        expected += shifted;
+                        needed -= shifted;
+                    }
                 }
+                if (amount > expected) {
+                    state.FailureReason = state.Recipe is { } recipe
+                        ? $"recipe {recipe.RecipeId} net ID {recipe.RecipeNetId} " +
+                          $"auto craft: {state.AutoCraft}, requested crafts: {state.CraftRequestedCount}, " +
+                          $"result crafts: {state.CraftResults?.NumberOfCrafts.ToString() ?? "pending"}, " +
+                          $"slot {sourceKey.Container.ContainerName}[{sourceKey.Slot}] " +
+                          $"expected {expected} more {sourceItem.Type.Identifier}, got {amount}"
+                        : $"slot {sourceKey.Slot} expected {expected} more ingredients, got {amount}";
+                    return false;
+                }
+                state.CraftConsumed[sourceIndex] += amount;
             }
-            if (amount > expected) {
-                state.FailureReason = $"slot {sourceKey.Slot} expected {expected} more ingredients, got {amount}";
-                return false;
-            }
-            state.CraftConsumed[sourceIndex] += amount;
         }
 
         ushort remaining = (ushort)(sourceItem.StackSize - amount);
@@ -1015,6 +1075,11 @@ internal sealed class ItemStackRequestHandler {
         bool anvilOutput = info.ContainerName.ContainerName == ContainerEnumName.CreatedOutput &&
             state.AnvilCrafted && ReferenceEquals(container, state.Anvil);
         int localSlot = createdOutputCursor ? 0 : grindstoneOutput || anvilOutput ? 2 : container.GetLocalSlot(info.Slot);
+        if (info.ContainerName.ContainerName == ContainerEnumName.Offhand) {
+            state.OffhandRequestSlot = info.Slot;
+            localSlot = 0;
+        }
+
         if (state.OpenedContainer is { Type: ContainerType.Furnace or ContainerType.BlastFurnace or ContainerType.Smoker } furnace &&
             (info.ContainerName.ContainerName is ContainerEnumName.FurnaceFuel or ContainerEnumName.FurnaceIngredient or ContainerEnumName.FurnaceResult or
                 ContainerEnumName.BlastFurnaceIngredient or ContainerEnumName.SmokerIngredient)) {
@@ -1038,6 +1103,13 @@ internal sealed class ItemStackRequestHandler {
             item = null;
             state.FailureReason ??= $"slot {info.Slot} is outside {info.ContainerName.ContainerName} " +
                 $"(size: {container.ContainerSize}, offset: {container.SlotOffset})";
+            return false;
+        }
+
+        if (container.Type == ContainerType.BrewingStand && info.ContainerName.ContainerName != container.GetContainerName(localSlot)) {
+            key = default;
+            item = null;
+            state.FailureReason ??= $"brewing slot {info.Slot} does not match {info.ContainerName.ContainerName}";
             return false;
         }
 
@@ -1092,6 +1164,13 @@ internal sealed class ItemStackRequestHandler {
             return true;
         }
 
+        if (state.OpenedContainer is { Type: ContainerType.BrewingStand } brewing &&
+            name.ContainerName is ContainerEnumName.BrewingStandInput or ContainerEnumName.BrewingStandResult or ContainerEnumName.BrewingStandFuel &&
+            (brewing.DynamicId == name.DynamicId || name.DynamicId is null or 0)) {
+            container = brewing;
+            return true;
+        }
+
         if (state.OpenedContainer is EnchantingTableContainer enchantingTable &&
             name.ContainerName is ContainerEnumName.EnchantingInput or ContainerEnumName.EnchantingMaterial &&
             (enchantingTable.DynamicId == name.DynamicId || name.DynamicId is null or 0)) {
@@ -1118,6 +1197,7 @@ internal sealed class ItemStackRequestHandler {
         if (state.OpenedContainer is { } openedContainer &&
             openedContainer.ContainerName == name.ContainerName &&
             (openedContainer.DynamicId == name.DynamicId ||
+                openedContainer is VirtualContainer && name.DynamicId is 0 or (uint)ContainerId.First ||
                 name.ContainerName == ContainerEnumName.CraftingInput &&
                 (openedContainer.DynamicId is null or 0) && (name.DynamicId is null or 0))) {
             container = openedContainer;
@@ -1151,6 +1231,7 @@ internal sealed class ItemStackRequestHandler {
         container = name.ContainerName switch {
             ContainerEnumName.Inventory or ContainerEnumName.Hotbar or ContainerEnumName.CombinedHotbarAndInventory => state.Inventory,
             ContainerEnumName.Cursor => state.Cursor,
+            ContainerEnumName.Offhand => state.InventoryTrait?.Offhand,
             ContainerEnumName.Armor => state.InventoryTrait?.Entity.GetTrait<EntityArmorTrait>()?.Armor,
             _ => null
         };
@@ -1235,7 +1316,8 @@ internal sealed class ItemStackRequestHandler {
         internal int[]? CraftConsumed;
         internal Container[]? CraftSources;
         internal bool AutoCraft;
-        internal SlotKey? AutoCraftOutputSlot;
+        internal byte CraftRequestedCount;
+        internal readonly Dictionary<SlotKey, int> AutoCraftOutputs = [];
         internal CraftResultsActionData? CraftResults;
         internal bool CreativeCraft;
         internal bool GrindstoneCrafted;
@@ -1260,6 +1342,7 @@ internal sealed class ItemStackRequestHandler {
         internal readonly List<ResponseSlotKey> ResponseSlots = [];
         internal readonly HashSet<ResponseSlotKey> ResponseSlotSet = [];
         internal readonly List<PendingDrop> DroppedItems = [];
+        internal byte OffhandRequestSlot;
         internal string? FailureReason;
     }
 

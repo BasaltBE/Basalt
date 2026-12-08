@@ -1,3 +1,4 @@
+using System.Buffers;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Events.Players;
 using BasaltBE.Basalt.Items.Types;
@@ -10,8 +11,10 @@ namespace BasaltBE.Basalt.Items.Containers;
 public class Container {
     private readonly Lock sync = new();
     private readonly ItemStack?[] items;
+
     private readonly HashSet<Player> viewers = [];
     private readonly HashSet<Player> persistentViewers = [];
+
     private readonly IReadOnlySet<ItemType>? bannedItems;
     private readonly ContainerEnumName[]? slotNames;
 
@@ -20,6 +23,7 @@ public class Container {
     public readonly ContainerType Type;
     public readonly uint? DynamicId;
     public readonly int SlotOffset;
+
     public int ContainerSize => items.Length;
     internal bool HasViewers {
         get {
@@ -27,6 +31,7 @@ public class Container {
                 return viewers.Count > 0;
         }
     }
+
     public event Action? FirstViewerOpened;
     public event Action? LastViewerClosed;
     public event Action? Changed;
@@ -43,6 +48,7 @@ public class Container {
     ) {
         ArgumentOutOfRangeException.ThrowIfNegative(size);
         ArgumentOutOfRangeException.ThrowIfNegative(slotOffset);
+
         items = new ItemStack?[size];
         ContainerId = containerId;
         ContainerName = containerName;
@@ -50,8 +56,10 @@ public class Container {
         DynamicId = dynamicId;
         SlotOffset = slotOffset;
         this.bannedItems = bannedItems;
+
         if (slotNames is not null && slotNames.Length != size)
             throw new ArgumentException("Slot container names must match the container size.", nameof(slotNames));
+
         this.slotNames = slotNames;
     }
 
@@ -139,36 +147,43 @@ public class Container {
         if (item.Container is not null)
             throw new InvalidOperationException("Remove an item stack from its current slot before adding it.");
 
-        List<int> changedSlots = [];
+        int capacity = Math.Min(item.StackSize, items.Length);
+        int[]? changedBuffer = capacity > 128 ? ArrayPool<int>.Shared.Rent(capacity) : null;
+        Span<int> changedSlots = changedBuffer is null ? stackalloc int[capacity] : changedBuffer;
+        int changedCount = 0;
         int remaining = item.StackSize;
-        lock (sync) {
-            for (int i = 0; i < items.Length && remaining > 0; i++) {
-                ItemStack? existing = items[i];
-                if (existing is null || !CanContain(i, item) || !existing.CanStackWith(item) || existing.StackSize >= item.Type.MaxAmount)
-                    continue;
+        try {
+            lock (sync) {
+                for (int i = 0; i < items.Length && remaining > 0; i++) {
+                    ItemStack? existing = items[i];
+                    if (existing is null || !CanContain(i, item) || !existing.CanStackWith(item) || existing.StackSize >= item.Type.MaxAmount)
+                        continue;
 
-                int moved = Math.Min(remaining, item.Type.MaxAmount - existing.StackSize);
-                existing.SetStackSizeRaw((ushort)(existing.StackSize + moved));
-                remaining -= moved;
-                changedSlots.Add(i);
+                    int moved = Math.Min(remaining, item.Type.MaxAmount - existing.StackSize);
+                    existing.SetStackSize((ushort)(existing.StackSize + moved), update: false);
+                    remaining -= moved;
+                    changedSlots[changedCount++] = i;
+                }
+
+                for (int i = 0; i < items.Length && remaining > 0; i++) {
+                    if (items[i] is not null || !CanContain(i, item)) continue;
+
+                    int moved = Math.Min(remaining, item.Type.MaxAmount);
+                    ItemStack added = item.Clone((ushort)moved);
+                    added.Attach(this, i);
+                    items[i] = added;
+                    remaining -= moved;
+                    changedSlots[changedCount++] = i;
+                }
             }
 
-            for (int i = 0; i < items.Length && remaining > 0; i++) {
-                if (items[i] is not null || !CanContain(i, item)) continue;
+            item.SetStackSize((ushort)remaining, update: false);
+            foreach (int slot in changedSlots[..changedCount]) UpdateSlot(slot);
 
-                int moved = Math.Min(remaining, item.Type.MaxAmount);
-                ItemStack added = item.Clone((ushort)moved);
-                added.Attach(this, i);
-                items[i] = added;
-                remaining -= moved;
-                changedSlots.Add(i);
-            }
+            return remaining == 0 ? null : item;
+        } finally {
+            if (changedBuffer is not null) ArrayPool<int>.Shared.Return(changedBuffer);
         }
-
-        item.SetStackSizeRaw((ushort)remaining);
-        foreach (int slot in changedSlots) UpdateSlot(slot);
-
-        return remaining == 0 ? null : item;
     }
 
     public ItemStack? TakeItem(int slot, ushort amount = 1) {
@@ -187,12 +202,30 @@ public class Container {
                 items[slot] = null;
                 existing.Detach();
             } else {
-                existing.SetStackSizeRaw((ushort)(existing.StackSize - taken));
+                existing.SetStackSize((ushort)(existing.StackSize - taken), update: false);
             }
         }
 
         UpdateSlot(slot);
         return removed;
+    }
+
+    internal void ConsumeItem(int slot, ushort amount) {
+        ArgumentOutOfRangeException.ThrowIfNegative(slot);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(slot, items.Length);
+        if (amount == 0) return;
+
+        lock (sync) {
+            if (items[slot] is not { } item) return;
+            if (amount >= item.StackSize) {
+                items[slot] = null;
+                item.Detach();
+            } else {
+                item.SetStackSize((ushort)(item.StackSize - amount), update: false);
+            }
+        }
+
+        UpdateSlot(slot);
     }
 
     public void Swap(int firstSlot, int secondSlot) {
@@ -235,6 +268,7 @@ public class Container {
         ItemStack?[] snapshot;
         Player[] recipients;
         lock (sync) {
+            if (viewers.Count == 0) return;
             snapshot = (ItemStack?[])items.Clone();
             recipients = [.. viewers];
         }
@@ -282,7 +316,20 @@ public class Container {
     };
 
     private void SendSlot(Player[] recipients, int slot, ItemStack? item) {
+        if (recipients.Length == 0) return;
+
         NetworkItemStackDescriptor descriptor = item?.ToNetworkStackDescriptor() ?? new NetworkItemStackDescriptor();
+        if (ContainerId == ContainerId.Offhand) {
+            InventoryContentPacket content = new() {
+                ContainerId = (uint)ContainerId.Offhand,
+                Slots = [descriptor],
+                FullContainerName = GetFullContainerName(),
+                StorageItem = new NetworkItemStackDescriptor()
+            };
+            foreach (Player player in recipients) player.SendPacket(content);
+            return;
+        }
+
         InventorySlotPacket packet = new() {
             ContainerId = unchecked((byte)(sbyte)(SlotOffset > 0 ? ContainerId.PlayerOnlyUi : ContainerId)),
             Slot = checked((uint)GetNetworkSlot(slot)),
@@ -300,6 +347,12 @@ public class Container {
 
         bool firstViewer;
         lock (player.Sync) {
+            if (this is VirtualContainer) {
+                if (ReferenceEquals(player.OpenedContainer, this)) return true;
+                if (player.ClosingVirtualContainerSessionId != 0 || player.OpenedContainer is VirtualContainer)
+                    return false;
+            }
+
             if (player.OpenedContainer is Container opened && !ReferenceEquals(opened, this)) opened.Close(player);
 
             lock (sync) {
@@ -310,6 +363,11 @@ public class Container {
         }
 
         if (firstViewer) FirstViewerOpened?.Invoke();
+        SendOpen(player);
+        return true;
+    }
+
+    protected virtual void SendOpen(Player player) {
         player.SendPacket(new ContainerOpenPacket {
             ContainerId = unchecked((byte)(sbyte)ContainerId),
             ContainerType = unchecked((byte)(sbyte)Type),
@@ -317,7 +375,6 @@ public class Container {
             TargetActorId = GetTargetActorId()
         });
         if (Type != ContainerType.Enchantment) Update(player);
-        return true;
     }
 
     public bool Close(Player player, bool serverInitiated = true) {
@@ -334,14 +391,18 @@ public class Container {
         }
 
         if (lastViewer) LastViewerClosed?.Invoke();
+        SendClose(player, serverInitiated);
+        PlayerCloseContainerEvent closed = new(player, this, serverInitiated);
+        player.Network.Server.Events.Emit(closed);
+        return true;
+    }
+
+    protected virtual void SendClose(Player player, bool serverInitiated) {
         player.SendPacket(new ContainerClosePacket {
             ContainerId = unchecked((byte)(sbyte)ContainerId),
             ContainerType = unchecked((byte)(sbyte)Type),
             ServerInitiatedClose = serverInitiated
         });
-        PlayerCloseContainerEvent closed = new(player, this, serverInitiated);
-        player.Network.Server.Events.Emit(closed);
-        return true;
     }
 
     public void AddPersistent(Player player) {

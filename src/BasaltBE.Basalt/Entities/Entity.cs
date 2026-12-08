@@ -1,3 +1,5 @@
+using System.Numerics;
+using BasaltBE.Basalt.Blocks.Traits;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Entities.Attributes;
 using BasaltBE.Basalt.Entities.Enums;
@@ -6,57 +8,95 @@ using BasaltBE.Basalt.Entities.Types;
 using BasaltBE.Basalt.Events.Entities;
 using BasaltBE.Basalt.Items;
 using BasaltBE.Basalt.Network;
-using BasaltBE.Nbt.Types;
-using BasaltBE.Protocol.Types;
-using BasaltBE.Basalt.Worlds.Dimensions;
-using BasaltBE.Basalt.Blocks.Traits;
-using System.Numerics;
+using BasaltBE.Basalt.Profiling;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
+using BasaltBE.Basalt.Worlds.Dimensions.Types;
+using BasaltBE.Basalt.Worlds.Dimensions;
+using BasaltBE.Nbt.Types;
+using BasaltBE.Protocol.Enums;
+using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Entities;
 
+[Warmup]
 public class Entity {
+    internal const int VoidDepth = 17;
+    private const float VoidDamage = 4;
+    private const ulong VoidDamageInterval = 10;
+
     private static long nextUniqueId;
     private static long nextRuntimeId = 0;
-    EntityTrait[]? traits;
+
+    public long UniqueId = Interlocked.Increment(ref nextUniqueId);
+    public ulong RuntimeId = checked((ulong)Interlocked.Increment(ref nextRuntimeId));
+    public EntityType? Type;
+
     public readonly EntityAttributes Attributes = new();
     public readonly ActorFlags Flags = new();
+    public bool Dead;
+    public bool Invulnerable;
+
     public readonly Vec3 Position = new();
-    public readonly float HeadOffset;
     public readonly Vec2 Rotation = new();
+    public readonly float HeadOffset;
     public float HeadRotation;
+
+    public int MovementUpdateInterval = 3;
+
+    public float CollisionWidth = 0.6f;
+    public float CollisionHeight = 1.8f;
+    internal float Scale = 1;
+    float adultCollisionWidth;
+    float adultCollisionHeight;
+
     internal Dimension? SpawnedDimension;
-    internal ulong DeathDespawnTick;
     internal ulong SimulationAge;
+    internal ulong DeathDespawnTick;
+    private ulong nextVoidDamageTick;
+    internal ulong PanicUntil;
+    internal string? PanicCause;
+
+    EntityTrait[]? traits;
+    internal EntityMovementTrait? Movement;
+    internal EntityRidingTrait? Riding;
+
     internal long SpatialChunk;
     internal int SpatialSlot = -1;
     internal long SpatialCell;
     internal int SpatialCellSlot = -1;
     internal bool SpatialDirty;
-    public bool Dead;
-    public bool Invulnerable;
-    public float CollisionWidth = 0.6f;
-    public float CollisionHeight = 1.8f;
+
+    public bool Persistent { get; init; } = true;
+    internal CompoundTag? StorageTag;
+    internal Dimension? StorageOwner;
+    internal long? StorageId;
+    internal long? RidingVehicleStorageId;
+
     Vector3 fluidPosition;
-    float fluidHeight;
     float fluidWidth;
+    float fluidHeight;
     float fluidEyeHeight;
     Dimension? fluidDimension;
-    FluidContact fluidContact;
     Chunk? fluidChunk;
     long fluidRevision;
+    FluidContact fluidContact;
 
     public Entity(EntityType? type = null, float headOffset = 0) {
         if (!float.IsFinite(headOffset) || headOffset < 0) throw new ArgumentOutOfRangeException(nameof(headOffset));
 
         HeadOffset = headOffset;
         Type = type;
+
         if (type?.PropertiesPayload?.Components.CollisionBox is { } collision) {
             if (collision.Width is double width && double.IsFinite(width) && width > 0 && width <= 64) CollisionWidth = (float)width;
             if (collision.Height is double height && double.IsFinite(height) && height > 0 && height <= 64)
                 CollisionHeight = (float)height;
         }
         if (this is ItemEntity || type?.Identifier == "minecraft:xp_orb") CollisionWidth = CollisionHeight = 0.25f;
+        adultCollisionWidth = CollisionWidth;
+        adultCollisionHeight = CollisionHeight;
+
         if (this is not Player) {
             Flags.CollisionWidth = CollisionWidth;
             Flags.CollisionHeight = CollisionHeight;
@@ -64,6 +104,7 @@ public class Entity {
 
         traits = EntityPalette.CreateTraits(this, type);
         if (traits is not null) {
+            foreach (EntityTrait trait in traits) CacheTrait(trait, true);
             foreach (EntityTrait trait in traits) trait.OnAdd();
         }
     }
@@ -78,16 +119,6 @@ public class Entity {
             ?? throw new KeyNotFoundException($"Entity type '{identifier}' was not found.");
     }
 
-    internal CompoundTag? StorageTag;
-    internal Dimension? StorageOwner;
-    internal long? StorageId;
-
-    public long UniqueId = Interlocked.Increment(ref nextUniqueId);
-    public ulong RuntimeId = checked((ulong)Interlocked.Increment(ref nextRuntimeId));
-    /// <summary>Number of ticks between movement updates sent to clients.</summary>
-    public int MovementUpdateInterval = 3;
-    public EntityType? Type;
-
     /// <summary>
     /// Returns the entity's feet position. !! Not a snapshot. !!
     /// </summary>
@@ -97,6 +128,48 @@ public class Entity {
     /// Returns a new head-position snapshot.
     /// </summary>
     public Vec3 GetHeadPosition() => new() { X = Position.X, Y = Position.Y + HeadOffset, Z = Position.Z };
+
+    public Vec3 GetLookDirection() {
+        if (!float.IsFinite(Rotation.X) || !float.IsFinite(Rotation.Y))
+            throw new InvalidOperationException("Entity rotation must be finite.");
+
+        float pitch = Rotation.X * (MathF.PI / 180);
+        float yaw = Rotation.Y * (MathF.PI / 180);
+        float horizontal = MathF.Cos(pitch);
+        return new Vec3 {
+            X = -MathF.Sin(yaw) * horizontal,
+            Y = -MathF.Sin(pitch),
+            Z = MathF.Cos(yaw) * horizontal
+        };
+    }
+
+    public Vec2 GetRotationTo(Vec3 target) {
+        ArgumentNullException.ThrowIfNull(target);
+        Vec3 head = GetHeadPosition();
+        return GetRotationFromDirection(new Vec3 {
+            X = target.X - head.X,
+            Y = target.Y - head.Y,
+            Z = target.Z - head.Z
+        });
+    }
+
+    public static Vec2 GetRotationFromDirection(Vec3 direction) {
+        ArgumentNullException.ThrowIfNull(direction);
+        if (!float.IsFinite(direction.X) || !float.IsFinite(direction.Y) || !float.IsFinite(direction.Z))
+            throw new ArgumentOutOfRangeException(nameof(direction));
+
+        float scale = Math.Max(MathF.Abs(direction.X), Math.Max(MathF.Abs(direction.Y), MathF.Abs(direction.Z)));
+        if (scale == 0) throw new ArgumentException("Direction must not be zero.", nameof(direction));
+        float x = direction.X / scale;
+        float y = direction.Y / scale;
+        float z = direction.Z / scale;
+        float horizontal = MathF.Sqrt(x * x + z * z);
+
+        return new Vec2 {
+            X = -MathF.Atan2(y, horizontal) * (180 / MathF.PI),
+            Y = MathF.Atan2(-x, z) * (180 / MathF.PI)
+        };
+    }
 
     public float GetCollisionHeight() {
         if (this is Player) {
@@ -114,6 +187,23 @@ public class Entity {
         }
 
         return HeadOffset > 0 ? HeadOffset : CollisionHeight * 0.85f;
+    }
+
+    public void SetFlag(ActorFlag flag, bool enabled) {
+        Flags.Set(flag, enabled);
+        if (flag == ActorFlag.Baby) SetScale(enabled ? 0.5f : 1);
+    }
+
+    internal void SetScale(float scale) {
+        if (!float.IsFinite(scale) || scale <= 0) throw new ArgumentOutOfRangeException(nameof(scale));
+        if (Scale == scale) return;
+
+        Scale = scale;
+        CollisionWidth = adultCollisionWidth * scale;
+        CollisionHeight = adultCollisionHeight * scale;
+        Flags.CollisionWidth = adultCollisionWidth;
+        Flags.CollisionHeight = adultCollisionHeight;
+        Flags.SetScale(scale);
     }
 
     public FluidContact GetFluidContact() {
@@ -147,6 +237,18 @@ public class Entity {
         return fluidContact;
     }
 
+    public BlockRaycastHit? GetBlockFromViewDirection(BlockRaycastOptions? options = null) =>
+        GetRaycastDimension().GetBlockFromRay(GetEyePosition(), GetLookDirection(), options);
+
+    public IReadOnlyList<EntityRaycastHit> GetEntitiesFromViewDirection(EntityRaycastOptions? options = null) =>
+        GetRaycastDimension().GetEntitiesFromRay(GetEyePosition(), GetLookDirection(), options, excluded: this);
+
+    Vec3 GetEyePosition() => new() { X = Position.X, Y = Position.Y + GetEyeHeight(), Z = Position.Z };
+
+    Dimension GetRaycastDimension() =>
+        (this is Player player ? player.Dimension : SpawnedDimension)
+        ?? throw new InvalidOperationException("The entity is not spawned in a dimension.");
+
     public void Spawn(Dimension dimension) {
         ArgumentNullException.ThrowIfNull(dimension);
         if (Type is null) throw new InvalidOperationException("An entity requires a type before it can spawn.");
@@ -166,6 +268,7 @@ public class Entity {
             throw new InvalidOperationException($"Entity already has trait '{trait.GetType()}'.");
 
         traits = traits is null ? [trait] : [.. traits, trait];
+        CacheTrait(trait, true);
 
         trait.OnAdd();
     }
@@ -186,6 +289,7 @@ public class Entity {
                 traits = reduced;
             }
 
+            CacheTrait(removed, false);
             removed.OnRemove();
             return true;
         }
@@ -203,16 +307,46 @@ public class Entity {
         return null;
     }
 
+    EntityTrait? GetTrait(Type traitType) {
+        if (traits is null) return null;
+
+        foreach (EntityTrait trait in traits) {
+            if (trait.GetType() == traitType) return trait;
+        }
+
+        return null;
+    }    void CacheTrait(EntityTrait trait, bool added) {
+        if (trait is EntityMovementTrait movement) Movement = added ? movement : null;
+        else if (trait is EntityRidingTrait riding) Riding = added ? riding : null;
+        else if (trait is PlayerChunkRenderingTrait rendering && this is Player player) player.ChunkRendering = added ? rendering : null;
+    }
+
     public void OnSpawn() => Dispatch(static trait => trait.OnSpawn());
     public void OnRespawn() => Dispatch(static trait => trait.OnRespawn());
     public void OnDespawn() => Dispatch(static trait => trait.OnDespawn());
+
     public void OnDeath() => Dispatch(static trait => trait.OnDeath());
+
+    public virtual void OnDeath(EntityDeathEvent death) {
+        if (traits is null) return;
+        foreach (EntityTrait trait in traits) trait.OnDeath(death);
+    }
+
+    public virtual bool ConsumeExtraLife() => false;
+
     public void OnHurt() => Dispatch(static trait => trait.OnHurt());
-    public void OnDeath(EntityDeathEvent death) => Dispatch(trait => trait.OnDeath(death));
-    public void OnHurt(EntityHurtEvent hurt) => Dispatch(trait => trait.OnHurt(hurt));
+
+    public void OnHurt(EntityHurtEvent hurt) {
+        if (traits is null) return;
+        foreach (EntityTrait trait in traits) trait.OnHurt(hurt);
+    }
+
     public void OnMove() {
-        SpawnedDimension?.World?.CheckOwnership();
-        SpawnedDimension?.EntityIndex.Update(this);
+        if (SpawnedDimension is { } dimension) {
+            dimension.World?.CheckOwnership();
+            dimension.EntityIndex.Update(this);
+        }
+
         Dispatch(static trait => trait.OnMove());
     }
 
@@ -234,19 +368,53 @@ public class Entity {
     }
 
     public void OnUseItemOnEntity(ItemStack? item, Entity target, Vec3 hitPosition) {
+        if (traits is { } currentTraits)
+            foreach (EntityTrait trait in currentTraits) trait.OnUseItemOnEntity(item, target, hitPosition);
+        target.OnItemUsedOnEntity(this, item, hitPosition);
+    }
+
+    void OnItemUsedOnEntity(Entity user, ItemStack? item, Vec3 hitPosition) {
         if (traits is null) return;
-        foreach (EntityTrait trait in traits) trait.OnUseItemOnEntity(item, target, hitPosition);
+        foreach (EntityTrait trait in traits) trait.OnItemUsedOnEntity(user, item, hitPosition);
     }
 
     public virtual void Tick() {
+        using ProfilerZone profile = Profiler.Zone("Entity.Tick");
         SimulationAge++;
-        Dispatch(static trait => trait.Tick());
+
+        if (SpawnedDimension is not { } voidDimension || Position.Y >= voidDimension.MinimumY - VoidDepth) {
+            nextVoidDamageTick = 0;
+        } else if (!Dead && SimulationAge >= nextVoidDamageTick) {
+            nextVoidDamageTick = SimulationAge + VoidDamageInterval;
+            if (this is Player voidPlayer) {
+                if (voidPlayer.GameType is GameType.Survival or GameType.Adventure)
+                    GetTrait<EntityHealthTrait>()?.ApplyDamage(VoidDamage, EntityDamageCause.Void);
+                if (Dead) return;
+            } else {
+                bool canceled = false;
+                if (voidDimension.Events is { } events && events.HasSubscribers<EntityHurtEvent>()) {
+                    EntityHurtEvent hurt = new(this, null, VoidDamage, EntityDamageCause.Void);
+                    events.Emit(hurt);
+                    canceled = hurt.IsCanceled();
+                }
+
+                if (!ReferenceEquals(SpawnedDimension, voidDimension)) return;
+                if (!canceled && Position.Y < voidDimension.MinimumY - VoidDepth) {
+                    Despawn();
+                    return;
+                }
+            }
+        }
+
+        if (traits is { } currentTraits) {
+            foreach (EntityTrait trait in currentTraits) trait.Tick();
+        }
         if (this is ItemEntity item) item.TickItem();
 
         if (this is Player player) {
             if (!player.Spawned || player.Disposed) return;
 
-            ulong tick = player.GetTrait<EntityMovementTrait>()?.InputTick ?? 0;
+            ulong tick = player.Movement?.InputTick ?? 0;
             if (Attributes.CreateUpdate(RuntimeId, tick: tick) is { } playerAttributes)
                 player.Dimension.Broadcast(playerAttributes, entity: player);
             if (Flags.Dirty) player.Dimension.Broadcast(Flags.CreateUpdate(RuntimeId, tick), entity: player);
@@ -256,7 +424,7 @@ public class Entity {
                 player.Dimension.Broadcast(player.Abilities.CreateUpdate(UniqueId, player.Permissions), entity: player);
             if (permissionsChanged) {
                 var commands = player.Network.Server.Commands.GetCatalog(player.Permissions);
-                player.Network.SendSerializedPacket(player, commands.Packet, commands.Payload);
+                player.Network.SendPreparedPacket(player, commands.Payload);
             }
             return;
         }
@@ -264,10 +432,6 @@ public class Entity {
         if (SpawnedDimension is not { } dimension) return;
         if (Attributes.CreateUpdate(RuntimeId) is { } attributes) dimension.Broadcast(attributes, this);
         if (Flags.Dirty) dimension.Broadcast(Flags.CreateUpdate(RuntimeId), this);
-    }
-
-    public void SetFlag(ActorFlag flag, bool enabled) {
-        Flags.Set(flag, enabled);
     }
 
     public virtual void Read(CompoundTag entityTag) {
@@ -288,15 +452,5 @@ public class Entity {
         if (traits is null) return;
 
         foreach (EntityTrait trait in traits) callback(trait);
-    }
-
-    EntityTrait? GetTrait(Type traitType) {
-        if (traits is null) return null;
-
-        foreach (EntityTrait trait in traits) {
-            if (trait.GetType() == traitType) return trait;
-        }
-
-        return null;
     }
 }

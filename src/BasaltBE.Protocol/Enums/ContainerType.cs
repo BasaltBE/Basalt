@@ -40,5 +40,7 @@ public enum ContainerType : sbyte {
     ChestBoat = 34,
     DecoratedPot = 35,
     Crafter = 36,
-    DataDrivenContainer = 37
+    DataDrivenContainer = 37,
+    DiscPress = 38,
+    VirtualContainer = 39
 }

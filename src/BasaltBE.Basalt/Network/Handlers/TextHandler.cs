@@ -1,7 +1,7 @@
 using System.Text;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Events.Players;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 
@@ -10,7 +10,7 @@ namespace BasaltBE.Basalt.Network.Handlers;
 internal sealed class TextHandler {
     private const int MaximumMessageLength = 512;
 
-    public void Handle(NethernetPeer peer, Player? player, TextPacket packet) {
+    public void Handle(NetworkPeer peer, Player? player, TextPacket packet) {
         if (player is null) return;
         if (player.Disposed || !player.Spawned) return;
         if (packet.Type != TextMessageType.Chat || packet.Localize ||

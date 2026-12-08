@@ -13,7 +13,7 @@ public sealed class OpCommand : Command {
 
     public override CommandResult Execute(CommandContext context) {
         if (context.Arguments[0] is Entity[] targets) {
-            if (targets.Length == 0) return new(false, "No players matched the target.");
+            if (targets.Length == 0) return new(false, "§cNo players matched the target.§r");
 
             List<string> granted = [];
             foreach (Entity target in targets) {
@@ -23,15 +23,15 @@ public sealed class OpCommand : Command {
             }
 
             return granted.Count == 0
-                ? new(false, $"Could not op (already op or higher): {string.Join(", ", targets.OfType<Player>().Select(static player => player.Username))}.")
-                : new(true, $"Opped: {string.Join(", ", granted)}.");
+                ? new(false, $"§cCould not op (already op or higher): {string.Join(", ", targets.OfType<Player>().Select(static player => player.Username))}.§r")
+                : new(true, $"§7Opped §a{string.Join("§7, §a", granted)}§7.§r");
         }
 
         string name = context.Get<string>("player");
         PlayerPermissions? permissions = context.Server.Permissions.GetByName(name);
-        if (permissions is null) return new(false, $"Unknown player '{name}'. The player must have joined before.");
-        if (!permissions.Add("basalt.operator")) return new(false, $"Could not op (already op or higher): {name}.");
+        if (permissions is null) return new(false, $"§cUnknown player '{name}'. The player must have joined before.§r");
+        if (!permissions.Add("basalt.operator")) return new(false, $"§cCould not op (already op or higher): {name}.§r");
 
-        return new(true, $"Opped: {name}.");
+        return new(true, $"§7Opped §a{name}§7.§r");
     }
 }

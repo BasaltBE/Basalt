@@ -1,0 +1,41 @@
+<Project>
+  <PropertyGroup>
+    <BuildTracyClient Condition="'$(BuildTracyClient)' == ''">true</BuildTracyClient>
+    <_TracyRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_TracyRid>
+    <_TracyRid Condition="'$(_TracyRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_TracyRid>
+    <_TracyDirectory>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)tracy-client/$(Configuration)/$(_TracyRid)', '$(MSBuildProjectDirectory)'))</_TracyDirectory>
+    <_TracyLibrary Condition="'$(_TracyRid)' == 'win-x64' Or '$(_TracyRid)' == 'win-arm64'">TracyClient.dll</_TracyLibrary>
+    <_TracyLibrary Condition="'$(_TracyRid)' == 'linux-x64' Or '$(_TracyRid)' == 'linux-arm64'">libTracyClient.so</_TracyLibrary>
+    <_TracyLibrary Condition="'$(_TracyRid)' == 'osx-x64' Or '$(_TracyRid)' == 'osx-arm64'">libTracyClient.dylib</_TracyLibrary>
+    <_TracyCMakeOptions Condition="'$(_TracyRid)' == 'win-x64'">-A x64</_TracyCMakeOptions>
+    <_TracyCMakeOptions Condition="'$(_TracyRid)' == 'win-arm64'">-A ARM64</_TracyCMakeOptions>
+    <_TracyCMakeOptions Condition="'$(_TracyRid)' == 'osx-x64'">-DCMAKE_OSX_ARCHITECTURES=x86_64</_TracyCMakeOptions>
+    <_TracyCMakeOptions Condition="'$(_TracyRid)' == 'osx-arm64'">-DCMAKE_OSX_ARCHITECTURES=arm64</_TracyCMakeOptions>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(BuildTracyClient)' == 'true' And '$(_TracyLibrary)' != ''">
+    <None Include="$(_TracyDirectory)/client/$(_TracyLibrary);$(_TracyDirectory)/client/Tracy-LICENSE.txt"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <Target Name="CompileTracyClient" BeforeTargets="AssignTargetPaths"
+          Condition="'$(BuildTracyClient)' == 'true' And '$(_TracyLibrary)' != '' And '$(DesignTimeBuild)' != 'true'"
+          Inputs="$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)CMakeLists.txt;$(MSBuildThisFileDirectory)WindowsSymbolRetry.cmake"
+          Outputs="$(_TracyDirectory)/client/$(_TracyLibrary);$(_TracyDirectory)/client/Tracy-LICENSE.txt">
+    <Error Condition="'$(_TracyLibrary)' == 'TracyClient.dll' And !$([MSBuild]::IsOSPlatform('Windows'))"
+           Text="Build the Windows Tracy client on Windows, or set BuildTracyClient=false." />
+    <Error Condition="'$(_TracyLibrary)' == 'libTracyClient.dylib' And !$([MSBuild]::IsOSPlatform('OSX'))"
+           Text="Build the macOS Tracy client on macOS, or set BuildTracyClient=false." />
+    <Error Condition="'$(_TracyLibrary)' == 'libTracyClient.so' And '$(_TracyRid)' != '$(NETCoreSdkPortableRuntimeIdentifier)'"
+           Text="Build the Linux Tracy client on a matching Linux host, or set BuildTracyClient=false." />
+    <Exec Command="cmake -S &quot;$(MSBuildThisFileDirectory).&quot; -B &quot;$(_TracyDirectory)&quot; $(_TracyCMakeOptions)" />
+    <Exec Command="cmake --build &quot;$(_TracyDirectory)&quot; --config Release --target BasaltTracyClient" />
+    <Touch Files="$(_TracyDirectory)/client/$(_TracyLibrary);$(_TracyDirectory)/client/Tracy-LICENSE.txt" />
+  </Target>
+
+  <Target Name="CleanTracyClient" AfterTargets="CoreClean"
+          Condition="'$(_TracyLibrary)' != '' And Exists('$(_TracyDirectory)')">
+    <RemoveDir Directories="$(_TracyDirectory)" />
+  </Target>
+</Project>

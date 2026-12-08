@@ -10,7 +10,7 @@ public sealed class SaveAllCommand : Command {
     public override CommandResult Execute(CommandContext context) {
         bool queued = context.Server.SaveAll();
         return new(queued, queued
-            ? "Saving all world and player data."
-            : "Could not queue all saves because a storage queue is full.");
+            ? "§7Saving all world and player data.§r"
+            : "§cCould not queue all saves because a storage queue is full.§r");
     }
 }

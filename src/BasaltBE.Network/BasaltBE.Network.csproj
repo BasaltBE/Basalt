@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>BasaltBE.Network</RootNamespace>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\BasaltBE.Logger\BasaltBE.Logger.csproj" />
+    <PackageReference Include="Basalt.Binary" Version="0.1.0" />
+    <PackageReference Include="DataChannelDotnet" Version="1.3.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="BasaltBE.Basalt" />
+    <InternalsVisibleTo Include="BasaltBE.Basalt.Tests" />
+  </ItemGroup>
+  <Import Project="NetherNet/Perseus.targets" />
+</Project>

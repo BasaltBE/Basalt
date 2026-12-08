@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Network.ResourcePacks;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Logging;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Types;
 using BasaltBE.Nbt.Types;
 using BasaltBE.Protocol;
 using BasaltBE.Protocol.Enums;
@@ -12,9 +14,51 @@ using BasaltBE.Protocol.Types;
 
 namespace BasaltBE.Basalt.Network.Handlers;
 
-internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
-    public void Handle(NethernetPeer peer, Player? player, ResourcePackClientResponsePacket packet) {
-        using ProfilerZone zone = Profiler.BeginZone("Network.ResourcePackResponse");
+[Warmup]
+internal sealed class ResourcePackClientResponseHandler {
+    private static readonly Experiments PreviewExperiments = new() {
+        Toggles = [new ExperimentToggle { Name = "offhand_parity", Enabled = true }],
+        ExperimentsEverToggled = true
+    };
+
+    private readonly NetworkManager network;
+    private readonly byte[] stackWithPacks;
+    private readonly byte[] emptyStack;
+    private readonly byte[] emptyStructures;
+
+    public ResourcePackClientResponseHandler(NetworkManager network) {
+        this.network = network;
+        ResourcePack[] packs = network.ResourcePacks.Packs;
+        stackWithPacks = network.PreparePacket(new ResourcePackStackPacket {
+            TexturePackRequired = network.ResourcePacks.Required,
+            TexturePacks = Array.ConvertAll(packs, static pack => new PackInstanceId {
+                PackId = pack.Id.ToString(),
+                Version = pack.Version
+            }),
+            BaseGameVersion = BedrockProtocol.MinecraftVersion,
+            Experiments = PreviewExperiments
+        });
+        emptyStack = packs.Length == 0 ? stackWithPacks : network.PreparePacket(new ResourcePackStackPacket {
+            TexturePackRequired = network.ResourcePacks.Required,
+            BaseGameVersion = BedrockProtocol.MinecraftVersion,
+            Experiments = PreviewExperiments
+        });
+        emptyStructures = network.PreparePackets(EmptyStructurePackets);
+    }
+
+    static readonly DataPacket[] EmptyStructurePackets = [
+        new JigsawStructureDataPacket {
+            StructureData = new CompoundTag()
+                .Add("processors", new ListTag())
+                .Add("template_pools", new ListTag())
+                .Add("jigsaws", new ListTag())
+                .Add("structure_sets", new ListTag())
+        },
+        new VoxelShapesPacket()
+    ];
+
+    public void Handle(NetworkPeer peer, Player? player, ResourcePackClientResponsePacket packet) {
+        using ProfilerZone zone = Profiler.Zone("Network.ResourcePackResponse");
         if (player is null) throw new InvalidDataException("Resource pack response arrived before player login.");
 
         switch (packet.Response) {
@@ -22,24 +66,21 @@ internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
                 SendPackData(player, downloading);
                 break;
             case ResourcePackClientResponseDownloadingFinished:
-                SendStack(player, includePacks: true);
+                network.SendPreparedPacket(player, stackWithPacks);
                 break;
             case ResourcePackClientResponseStackFinished:
-                Logger.Scoped("Network").Debug($"Resource packs applied by {peer.ConnectionId}.");
-                CompoundTag structureData = new();
-                structureData.Add("processors", new ListTag());
-                structureData.Add("template_pools", new ListTag());
-                structureData.Add("jigsaws", new ListTag());
-                structureData.Add("structure_sets", new ListTag());
-
-                player.SendPacket(new JigsawStructureDataPacket {
-                    StructureData = structureData
-                });
-                player.SendPacket(new VoxelShapesPacket());
+                long started = Stopwatch.GetTimestamp();
+                Logger.Scoped("Network").Debug("Resource packs applied by client.");
                 if (network.Server.CustomDimensions.Count > 0) {
-                    network.SendPreparedPacket(player, network.SerializedPackets.Get<DimensionDataPacket>());
-                    network.SendPreparedPacket(player, network.SerializedPackets.Get<BiomeDefinitionListPacket>());
+                    network.SendPreparedPackets(player, [
+                        emptyStructures,
+                        network.SerializedPackets.Get<DimensionDataPacket>(),
+                        network.SerializedPackets.Get<BiomeDefinitionListPacket>()
+                    ]);
+                } else {
+                    network.SendPreparedPacket(player, emptyStructures);
                 }
+                long beforeStartGame = Stopwatch.GetTimestamp();
                 player.SendPacket(new StartGamePacket {
                     EntityId = player.UniqueId,
                     RuntimeId = player.RuntimeId,
@@ -49,7 +90,10 @@ internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
                         : player.Dimension.TickValue % 24000,
                     Position = player.GetHeadPosition(),
                     Settings = new LevelSettings {
+                        Experiments = PreviewExperiments,
                         Rules = player.Dimension.World?.GameRules.CreatePacketData() ?? new GameRulesChangedPacketData(),
+                        RainLevel = player.Dimension.Raining ? 1 : 0,
+                        LightningLevel = player.Dimension.Thundering ? 1 : 0,
                         SpawnSettings = new SpawnSettings {
                             SpawnBiomeType = SpawnBiomeType.Default,
                             Dimension = player.Dimension.RuntimeId
@@ -85,20 +129,36 @@ internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
                     BlockNetworkIdsAreHashes = true,
                     BlockProperties = BlockPalette.Properties
                 });
-                network.SendPreparedPacket(player, network.SerializedPackets.Get<ItemRegistryPacket>());
-                player.SendPacket(player.Attributes.CreateUpdate(player.RuntimeId, all: true)!);
-                player.SendPacket(player.Flags.CreateUpdate(player.RuntimeId));
+                long afterStartGame = Stopwatch.GetTimestamp();
+                network.SendPreparedPackets(player, [
+                    network.SerializedPackets.Get<ItemRegistryPacket>(),
+                    network.SerializedPackets.Get<AvailableActorIdentifiersPacket>()
+                ]);
                 Volatile.Write(ref player.Permissions.Dirty, false);
-                player.SendPacket(player.Abilities.CreateUpdate(player.UniqueId, player.Permissions));
-                network.SendPreparedPacket(player, network.SerializedPackets.Get<AvailableActorIdentifiersPacket>());
-                player.SendPacket(new PlayStatusPacket {
-                    Status = PlayStatus.PlayerSpawn
-                });
-                player.SendPacket(new SetCommandsEnabledPacket { Enabled = true });
+                player.SendPacket([
+                    player.Attributes.CreateUpdate(player.RuntimeId, all: true)!,
+                    player.Flags.CreateUpdate(player.RuntimeId),
+                    player.Abilities.CreateUpdate(player.UniqueId, player.Permissions),
+                    new PlayStatusPacket {
+                        Status = PlayStatus.PlayerSpawn
+                    },
+                    new SetCommandsEnabledPacket { Enabled = true }
+                ]);
                 var commands = network.Server.Commands.GetCatalog(player.Permissions);
-                network.SendSerializedPacket(player, commands.Packet, commands.Payload);
-                network.SendPreparedPacket(player, network.SerializedPackets.Get<CreativeContentPacket>());
-                network.SendPreparedPacket(player, network.SerializedPackets.Get<CraftingDataPacket>());
+                network.SendPreparedPackets(player, [
+                    commands.Payload,
+                    network.SerializedPackets.Get<CreativeContentPacket>(),
+                    network.SerializedPackets.Get<CraftingDataPacket>()
+                ]);
+                long finished = Stopwatch.GetTimestamp();
+                if (Stopwatch.GetElapsedTime(started, finished).TotalMilliseconds >= 20) {
+                    double setup = Stopwatch.GetElapsedTime(started, beforeStartGame).TotalMilliseconds;
+                    double startGame = Stopwatch.GetElapsedTime(beforeStartGame, afterStartGame).TotalMilliseconds;
+                    double remaining = Stopwatch.GetElapsedTime(afterStartGame, finished).TotalMilliseconds;
+                    Logger.Scoped("Network").Warn(FormattableString.Invariant(
+                        $"Slow resource-pack completion (setup: {setup:F3} ms, StartGame: {startGame:F3} ms, registries and player state: {remaining:F3} ms)."
+                    ));
+                }
                 break;
             case ResourcePackClientResponseCancel:
                 if (network.ResourcePacks.Required) {
@@ -112,7 +172,7 @@ internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
                 }
 
                 player.RequestedResourcePacks.Clear();
-                SendStack(player, includePacks: false);
+                network.SendPreparedPacket(player, emptyStack);
                 break;
             default:
                 throw new InvalidDataException("Unknown resource pack response.");
@@ -134,23 +194,5 @@ internal sealed class ResourcePackClientResponseHandler(NetworkServer network) {
                 PackType = 6
             });
         }
-    }
-
-    private void SendStack(Player player, bool includePacks) {
-        ResourcePack[] packs = includePacks ? network.ResourcePacks.Packs : [];
-        PackInstanceId[] texturePacks = new PackInstanceId[packs.Length];
-        for (int i = 0; i < packs.Length; i++) {
-            ResourcePack pack = packs[i];
-            texturePacks[i] = new PackInstanceId {
-                PackId = pack.Id.ToString(),
-                Version = pack.Version
-            };
-        }
-
-        player.SendPacket(new ResourcePackStackPacket {
-            TexturePackRequired = network.ResourcePacks.Required,
-            TexturePacks = texturePacks,
-            BaseGameVersion = BedrockProtocol.MinecraftVersion
-        });
     }
 }

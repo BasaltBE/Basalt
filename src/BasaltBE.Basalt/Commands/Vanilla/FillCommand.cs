@@ -56,15 +56,8 @@ public sealed class FillCommand : Command {
     }
 
     public override CommandResult Execute(CommandContext context) {
-        Dimension? dimension = context.Player?.Dimension;
-        if (dimension is null) {
-            foreach (Dimension candidate in context.Server.GetWorld().Dimensions.Values) {
-                dimension = candidate;
-                break;
-            }
-        }
-
-        if (dimension is null) return new(false, "No dimension is available.");
+        Dimension? dimension = context.Player?.Dimension ?? context.Server.GetWorld().Dimensions.Values.FirstOrDefault();
+        if (dimension is null) return new(false, "§cNo dimension is available.§r");
 
         BlockPos from = context.Get<BlockPos>("from");
         BlockPos to = context.Get<BlockPos>("to");
@@ -75,47 +68,40 @@ public sealed class FillCommand : Command {
         int maximumY = Math.Max(from.Y, to.Y);
         int maximumZ = Math.Max(from.Z, to.Z);
 
-        if (minimumY < dimension.MinimumY || maximumY > dimension.MaximumY)
-            return new(false, "Cannot place blocks outside of the world.");
-
-        if (minimumX < -30_000_000 || maximumX > 30_000_000 || minimumZ < -30_000_000 || maximumZ > 30_000_000)
-            return new(false, "Cannot place blocks outside of the world.");
+        if (minimumY < dimension.MinimumY || maximumY > dimension.MaximumY ||
+            minimumX < -30_000_000 || maximumX > 30_000_000 || minimumZ < -30_000_000 || maximumZ > 30_000_000)
+            return new(false, "§cCannot place blocks outside of the world.§r");
 
         decimal volume = (maximumX - (decimal)minimumX + 1) * (maximumY - (decimal)minimumY + 1) *
             (maximumZ - (decimal)minimumZ + 1);
         if (volume > MaximumBlocks)
             return new(false, string.Format(CultureInfo.InvariantCulture,
-                "Too many blocks in the specified area ({0} > {1}).", volume, MaximumBlocks));
+                "§cToo many blocks in the specified area ({0} > {1}).§r", volume, MaximumBlocks));
 
         BlockType blockType = context.Get<BlockType>("tileName");
         BlockPermutation? target = BlockPalette.FindDefaultPermutation(blockType.Identifier);
-        if (target is null) return new(false, $"Cannot fill with block '{blockType.Identifier}'.");
+        if (target is null) return new(false, $"§cCannot fill with block '{blockType.Identifier}'.§r");
 
-        bool hasBlockStates = Array.Exists(context.Parameters, static parameter => parameter.Name == "blockStates");
-        if (hasBlockStates && context.Get<BlockState>("blockStates") is { } blockStates) {
+        if (context.Get<BlockState?>("blockStates") is { } blockStates) {
             target = BlockPalette.Find(blockType.Identifier, target.State, blockStates);
-            if (target is null) return new(false, $"Invalid block states for '{blockType.Identifier}'.");
+            if (target is null) return new(false, $"§cInvalid block states for '{blockType.Identifier}'.§r");
         }
 
-        string mode = Array.Exists(context.Parameters, static parameter => parameter.Name == "oldBlockHandling")
-            ? context.Get<string>("oldBlockHandling")
-            : "replace";
-        BlockType? filterType = Array.Exists(context.Parameters, static parameter => parameter.Name == "replaceTileName")
-            ? context.Get<BlockType>("replaceTileName")
-            : null;
-        BlockState? filterStates = Array.Exists(context.Parameters, static parameter => parameter.Name == "replaceBlockStates")
-            ? context.Get<BlockState>("replaceBlockStates")
-            : null;
+        string mode = context.Get("oldBlockHandling", "replace");
+        BlockType? filterType = context.Get<BlockType?>("replaceTileName");
+        BlockState? filterStates = context.Get<BlockState?>("replaceBlockStates");
 
         if (filterType is not null && mode != "replace")
-            return new(false, "A replacement block can only be used with the replace fill mode.");
+            return new(false, "§cA replacement block can only be used with the replace fill mode.§r");
         if (filterStates is not null && filterType is null)
-            return new(false, "A replacement block is required when block states are specified.");
-        BlockPermutation? filterDefault = filterType is null ? null : BlockPalette.FindDefaultPermutation(filterType.Identifier);
-        if (filterType is not null && filterDefault is null) return new(false, $"Cannot filter by block '{filterType.Identifier}'.");
-        if (filterType is not null && filterStates is not null &&
-            BlockPalette.Find(filterType.Identifier, filterDefault!.State, filterStates) is null)
-            return new(false, $"Invalid replacement block states for '{filterType.Identifier}'.");
+            return new(false, "§cA replacement block is required when block states are specified.§r");
+
+        if (filterType is not null) {
+            if (BlockPalette.FindDefaultPermutation(filterType.Identifier) is not { } filterDefault)
+                return new(false, $"§cCannot filter by block '{filterType.Identifier}'.§r");
+            if (filterStates is not null && BlockPalette.Find(filterType.Identifier, filterDefault.State, filterStates) is null)
+                return new(false, $"§cInvalid replacement block states for '{filterType.Identifier}'.§r");
+        }
 
         Dictionary<(int X, int Y, int Z), List<UpdateSubChunkNetworkBlockInfo>> updates = [];
         HashSet<(int X, int Y, int Z)> neighbors = [];
@@ -154,35 +140,8 @@ public sealed class FillCommand : Command {
 
                     if (!dimension.SetPermutation(blockX, blockY, blockZ, replacement)) continue;
 
-                    if (mode == "destroy") {
-                        if (actor is not null) {
-                            if (context.Player is null && actorDrop is null && actor.Inventory is { } inventory) {
-                                for (int slot = 0; slot < inventory.ContainerSize; slot++) {
-                                    if (inventory.TakeItem(slot, ushort.MaxValue) is { } item)
-                                        new ItemEntity(item, blockX, blockY, blockZ).Spawn(dimension);
-                                }
-                            }
-
-                            if (actorDrop is not null) new ItemEntity(actorDrop, blockX, blockY, blockZ).Spawn(dimension);
-                        }
-
-                        if (current.State.Values.GetValueOrDefault("upper_block_bit") is not true) {
-                            foreach (BlockDrop drop in context.Server.LootTables.Get(current.Identifier)) {
-                                if (ItemPalette.Find(drop.Identifier) is not { } itemType || itemType.NetworkId == 0 ||
-                                    itemType.MaxAmount is <= 0 or > ushort.MaxValue)
-                                    continue;
-
-                                int amount = drop.MinAmount == drop.MaxAmount
-                                    ? drop.MinAmount
-                                    : (int)Random.Shared.NextInt64(drop.MinAmount, (long)drop.MaxAmount + 1);
-                                while (amount > 0) {
-                                    ushort stackSize = (ushort)Math.Min(itemType.MaxAmount, amount);
-                                    new ItemEntity(new ItemStack(itemType, stackSize), blockX, blockY, blockZ).Spawn(dimension);
-                                    amount -= stackSize;
-                                }
-                            }
-                        }
-                    }
+                    if (mode == "destroy")
+                        DropDestroyedBlock(context, dimension, current, actor, actorDrop, blockX, blockY, blockZ);
 
                     (int X, int Y, int Z) subChunk = (blockX >> 4, blockY >> 4, blockZ >> 4);
                     if (!updates.TryGetValue(subChunk, out List<UpdateSubChunkNetworkBlockInfo>? blocks)) {
@@ -215,7 +174,37 @@ public sealed class FillCommand : Command {
         foreach ((int x, int y, int z) in neighbors) dimension.UpdateNeighbor(x, y, z);
 
         return filled == 0
-            ? new(false, "No blocks filled")
-            : new(true, string.Format(CultureInfo.InvariantCulture, "{0} blocks filled", filled));
+            ? new(false, "§cNo blocks filled§r")
+            : new(true, string.Format(CultureInfo.InvariantCulture, "§a{0} §7blocks filled.§r", filled));
+    }
+
+    private static void DropDestroyedBlock(
+        CommandContext context, Dimension dimension, BlockPermutation current, BlockActor? actor, ItemStack? actorDrop,
+        int blockX, int blockY, int blockZ
+    ) {
+        if (context.Player is null && actorDrop is null && actor?.Inventory is { } inventory) {
+            for (int slot = 0; slot < inventory.ContainerSize; slot++) {
+                if (inventory.TakeItem(slot, ushort.MaxValue) is { } item)
+                    new ItemEntity(item, blockX, blockY, blockZ).Spawn(dimension);
+            }
+        }
+
+        if (actorDrop is not null) new ItemEntity(actorDrop, blockX, blockY, blockZ).Spawn(dimension);
+        if (current.State.Values.GetValueOrDefault("upper_block_bit") is true) return;
+
+        foreach (BlockDrop drop in context.Server.LootTables.Get(current.Identifier)) {
+            if (ItemPalette.Find(drop.Identifier) is not { } itemType || itemType.NetworkId == 0 ||
+                itemType.MaxAmount is <= 0 or > ushort.MaxValue)
+                continue;
+
+            int amount = drop.MinAmount == drop.MaxAmount
+                ? drop.MinAmount
+                : (int)Random.Shared.NextInt64(drop.MinAmount, (long)drop.MaxAmount + 1);
+            while (amount > 0) {
+                ushort stackSize = (ushort)Math.Min(itemType.MaxAmount, amount);
+                new ItemEntity(new ItemStack(itemType, stackSize), blockX, blockY, blockZ).Spawn(dimension);
+                amount -= stackSize;
+            }
+        }
     }
 }

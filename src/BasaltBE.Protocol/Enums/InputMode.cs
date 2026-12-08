@@ -6,5 +6,6 @@ public enum InputMode {
     Touch = 2,
     Gamepad = 3,
     MotionController = 4,
-    Count = 5
+    GamepadAndMouse = 5,
+    Count = 6
 }

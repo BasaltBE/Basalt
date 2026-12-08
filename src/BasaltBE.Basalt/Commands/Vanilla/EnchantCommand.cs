@@ -21,7 +21,7 @@ public sealed class EnchantCommand : Command {
         Entity[] targets = context.Get<Entity[]>("target");
         Enchantment enchantment = context.Get<Enchantment>("enchantment");
         int level = context.Get("level", 1);
-        if (targets.Length is 0 or > 128) return new(false, "Select between 1 and 128 players.");
+        if (targets.Length is 0 or > 128) return new(false, "§cSelect between 1 and 128 players.§r");
 
         List<string> enchanted = [];
         foreach (Entity entity in targets) {
@@ -44,7 +44,7 @@ public sealed class EnchantCommand : Command {
         }
 
         return enchanted.Count == 0
-            ? new(false, $"The selected enchantment can't be added to the target item: {enchantment.Identifier}.")
-            : new(true, $"Enchanting succeeded for {string.Join(", ", enchanted)}.");
+            ? new(false, $"§cThe selected enchantment can't be added to the target item: {enchantment.Identifier}.§r")
+            : new(true, $"§7Enchanted items for §a{string.Join("§7, §a", enchanted)}§7.§r");
     }
 }

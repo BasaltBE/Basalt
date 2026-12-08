@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 using Basalt.Binary;
 using BasaltBE.Basalt.Blocks;
@@ -10,8 +12,9 @@ using BasaltBE.Basalt.Blocks.Traits;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Entities.Traits;
 using BasaltBE.Basalt.Entities.Types;
-using BasaltBE.NetherNet;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network.Types;
 using BasaltBE.Protocol.Enums;
 using BasaltBE.Protocol.Packets;
 using BasaltBE.Protocol.Types;
@@ -23,7 +26,122 @@ namespace BasaltBE.Basalt.Tests;
 
 [Collection("Block trait registrations")]
 public sealed class MultiplayerTransportTests {
-    readonly Dictionary<NethernetClient, Queue<(uint Id, byte[] Payload)>> receivedPackets = [];
+    readonly Dictionary<NetworkClient, Queue<(uint Id, byte[] Payload)>> receivedPackets = [];
+
+    [Fact]
+    public async Task DisconnectingOnePeerDoesNotAffectAnotherPeer() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "Network isolation test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0),
+            ReliableFragmentLength = 128
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => events.Writer.TryWrite(message));
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        NetworkClientOptions options = new() {
+            SignalingUri = new Uri($"http://127.0.0.1:{port}"),
+            ReliableFragmentLength = 128
+        };
+        await using NetworkClient first = new(options);
+        await using NetworkClient second = new(options);
+        await first.ConnectAsync(timeout.Token);
+        NetworkEvent firstConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, firstConnected.Type);
+        NetworkPeer firstPeer = firstConnected.Peer;
+        await second.ConnectAsync(timeout.Token);
+        NetworkEvent secondConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, secondConnected.Type);
+        NetworkPeer secondPeer = secondConnected.Peer;
+        Assert.NotEqual(default, firstPeer);
+        Assert.NotEqual(firstPeer, secondPeer);
+
+        transport.Disconnect(firstPeer);
+        NetworkEvent disconnected;
+        do disconnected = await events.Reader.ReadAsync(timeout.Token);
+        while (disconnected.Type != NetworkEventType.Disconnected || disconnected.Peer != firstPeer);
+
+        byte[] payload = GC.AllocateUninitializedArray<byte>(4096);
+        Random.Shared.NextBytes(payload);
+        await second.SendAsync(payload, DeliveryMode.Reliable, timeout.Token);
+        NetworkEvent received;
+        do received = await events.Reader.ReadAsync(timeout.Token);
+        while (received.Type != NetworkEventType.Payload);
+        Assert.Equal(secondPeer, received.Peer);
+        Assert.Equal(payload, received.Payload.ToArray());
+    }
+
+    [Fact]
+    public async Task ClientReceiveQueueOverflowDisconnectsOnlyThatPeer() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "Network receive queue test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0)
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => {
+            events.Writer.TryWrite(message);
+            if (message.Type == NetworkEventType.Payload)
+                transport.Send(message.Peer, message.Payload, message.Delivery);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        Uri signalingUri = new($"http://127.0.0.1:{port}");
+        await using NetworkClient overloadedClient = new(new NetworkClientOptions {
+            SignalingUri = signalingUri,
+            MaximumQueuedMessages = 1
+        });
+        await using NetworkClient healthyClient = new(new NetworkClientOptions { SignalingUri = signalingUri });
+        await overloadedClient.ConnectAsync(timeout.Token);
+        NetworkEvent overloadedConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, overloadedConnected.Type);
+
+        await healthyClient.ConnectAsync(timeout.Token);
+        NetworkEvent healthyConnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, healthyConnected.Type);
+
+        byte[] overflowPayload = [42];
+        transport.Send(overloadedConnected.Peer, overflowPayload);
+        transport.Send(overloadedConnected.Peer, overflowPayload);
+
+        byte[] healthyPayload = [84];
+        await healthyClient.SendAsync(healthyPayload, DeliveryMode.Reliable, timeout.Token);
+        NetworkEvent healthyEcho = await healthyClient.ReceiveAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Payload, healthyEcho.Type);
+        Assert.Equal(healthyPayload, healthyEcho.Payload.ToArray());
+        Assert.True(healthyClient.Connected);
+
+        while (overloadedClient.Connected) await Task.Delay(10, timeout.Token);
+
+        Assert.Equal(NetworkEventType.Payload, (await overloadedClient.ReceiveAsync(timeout.Token)).Type);
+        Assert.Equal(NetworkEventType.Disconnected, (await overloadedClient.ReceiveAsync(timeout.Token)).Type);
+
+        NetworkEvent disconnected = await events.Reader.ReadAsync(timeout.Token);
+        while (disconnected.Type != NetworkEventType.Disconnected)
+            disconnected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(overloadedConnected.Peer, disconnected.Peer);
+    }
 
     [Fact]
     public async Task ScheduledButtonUpdateAndSoundReachItsChunkViewer() {
@@ -33,16 +151,16 @@ public sealed class MultiplayerTransportTests {
         reservation.Stop();
         using MultiplayerFixture fixture = new(port);
         var network = fixture.Server.Network;
-        NethernetServer transport = (NethernetServer)typeof(Network.NetworkServer)
-            .GetField("nethernet", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
-        Channel<NethernetPeer> connected = Channel.CreateUnbounded<NethernetPeer>();
+        NetworkServer transport = (NetworkServer)typeof(Network.NetworkManager)
+            .GetField("transport", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
+        Channel<NetworkPeer> connected = Channel.CreateUnbounded<NetworkPeer>();
         transport.Start(message => {
-            if (message.Connected)
+            if (message.Type == NetworkEventType.Connected)
                 connected.Writer.TryWrite(message.Peer);
         });
 
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(45));
-        await using NethernetClient client = new(new NethernetClientOptions {
+        await using NetworkClient client = new(new NetworkClientOptions {
             SignalingUri = new Uri($"http://127.0.0.1:{port}")
         });
         await client.ConnectAsync(timeout.Token);
@@ -100,20 +218,20 @@ public sealed class MultiplayerTransportTests {
         reservation.Stop();
         using MultiplayerFixture fixture = new(port);
         var network = fixture.Server.Network;
-        NethernetServer transport = (NethernetServer)typeof(Network.NetworkServer)
-            .GetField("nethernet", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
-        Channel<NethernetPeer> connected = Channel.CreateUnbounded<NethernetPeer>();
+        NetworkServer transport = (NetworkServer)typeof(Network.NetworkManager)
+            .GetField("transport", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(network)!;
+        Channel<NetworkPeer> connected = Channel.CreateUnbounded<NetworkPeer>();
         transport.Start(message => {
-            if (message.Connected)
+            if (message.Type == NetworkEventType.Connected)
                 connected.Writer.TryWrite(message.Peer);
         });
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(45));
-        NethernetClientOptions options = new() { SignalingUri = new Uri($"http://127.0.0.1:{port}") };
-        await using NethernetClient first = new(options);
-        await using NethernetClient second = new(options);
-        await using NethernetClient third = new(options);
+        NetworkClientOptions options = new() { SignalingUri = new Uri($"http://127.0.0.1:{port}") };
+        await using NetworkClient first = new(options);
+        await using NetworkClient second = new(options);
+        await using NetworkClient third = new(options);
         await first.ConnectAsync(timeout.Token);
-        NethernetPeer firstPeer = await connected.Reader.ReadAsync(timeout.Token);
+        NetworkPeer firstPeer = await connected.Reader.ReadAsync(timeout.Token);
 
         using BinaryStream skinStream = BinaryStream.Rent(32 * 1024);
         BinaryWriter skinWriter = skinStream.GetWriter();
@@ -206,14 +324,14 @@ public sealed class MultiplayerTransportTests {
         return list;
     }
 
-    private async Task<(uint Id, byte[] Payload)> ReceivePacket(NethernetClient client, CancellationToken token) {
+    private async Task<(uint Id, byte[] Payload)> ReceivePacket(NetworkClient client, CancellationToken token) {
         if (!receivedPackets.TryGetValue(client, out var packets)) {
             packets = new();
             receivedPackets.Add(client, packets);
         }
         if (packets.TryDequeue(out var queued)) return queued;
-        NethernetMessage message = await client.ReceiveAsync(token);
-        Assert.False(message.Disconnected);
+        NetworkEvent message = await client.ReceiveAsync(token);
+        Assert.Equal(NetworkEventType.Payload, message.Type);
         ReadOnlyMemory<byte> payload = message.Payload;
         byte[] batch;
         if (payload.Span[0] == 0) {
@@ -222,6 +340,9 @@ public sealed class MultiplayerTransportTests {
             using MemoryStream output = new();
             deflate.CopyTo(output);
             batch = output.ToArray();
+        }
+        else if (payload.Span[0] == 1) {
+            batch = Snappier.Snappy.DecompressToArray(payload.Span[1..]);
         }
         else {
             Assert.Equal(0xFF, payload.Span[0]);
@@ -238,5 +359,149 @@ public sealed class MultiplayerTransportTests {
         }
 
         return packets.Dequeue();
+    }
+
+    [Fact]
+    public async Task HttpsSignalingWithEphemeralSelfSignedTlsConnectsAndExchangesPayloads() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "HTTPS ephemeral test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0),
+            Tls = true
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => {
+            events.Writer.TryWrite(message);
+            if (message.Type == NetworkEventType.Payload)
+                transport.Send(message.Peer, message.Payload, message.Delivery);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await using NetworkClient client = new(new NetworkClientOptions {
+            SignalingUri = new Uri($"https://127.0.0.1:{port}"),
+            ServerCertificateCustomValidationCallback = static (_, _, _, _) => true
+        });
+        await client.ConnectAsync(timeout.Token);
+
+        NetworkEvent connected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, connected.Type);
+
+        byte[] payload = GC.AllocateUninitializedArray<byte>(65_536);
+        Random.Shared.NextBytes(payload);
+        await client.SendAsync(payload, DeliveryMode.Reliable, timeout.Token);
+
+        NetworkEvent echoed = await client.ReceiveAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Payload, echoed.Type);
+        Assert.Equal(payload, echoed.Payload.ToArray());
+    }
+
+    [Fact]
+    public async Task HttpsSignalingWithProvidedEcdsaCertificateConnectsAndExchangesPayloads() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        CertificateRequest request = new("CN=localhost", key, HashAlgorithmName.SHA256);
+        using X509Certificate2 cert = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddMinutes(-5),
+            DateTimeOffset.UtcNow.AddHours(1));
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "HTTPS custom cert test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0),
+            TlsCertificate = cert
+        }, new TestIdentity());
+        Channel<NetworkEvent> events = Channel.CreateUnbounded<NetworkEvent>();
+        transport.Start(message => {
+            events.Writer.TryWrite(message);
+            if (message.Type == NetworkEventType.Payload)
+                transport.Send(message.Peer, message.Payload, message.Delivery);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        string expectedThumbprint = cert.Thumbprint;
+        await using NetworkClient client = new(new NetworkClientOptions {
+            SignalingUri = new Uri($"https://127.0.0.1:{port}"),
+            ServerCertificateCustomValidationCallback = (_, serverCert, _, _) =>
+                serverCert is not null && string.Equals(serverCert.Thumbprint, expectedThumbprint, StringComparison.OrdinalIgnoreCase)
+        });
+        await client.ConnectAsync(timeout.Token);
+
+        NetworkEvent connected = await events.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Connected, connected.Type);
+
+        byte[] payload = GC.AllocateUninitializedArray<byte>(32_768);
+        Random.Shared.NextBytes(payload);
+        await client.SendAsync(payload, DeliveryMode.Reliable, timeout.Token);
+
+        NetworkEvent echoed = await client.ReceiveAsync(timeout.Token);
+        Assert.Equal(NetworkEventType.Payload, echoed.Type);
+        Assert.Equal(payload, echoed.Payload.ToArray());
+    }
+
+    [Fact]
+    public async Task SendSharedFansOutFragmentedPayloadToMultiplePeers() {
+        using TcpListener reservation = new(IPAddress.Loopback, 0);
+        reservation.Start();
+        int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        using NetworkServer transport = new(new NetworkServerOptions {
+            Advertisement = new ServerAdvertisement {
+                Name = "Test",
+                Protocol = 1,
+                Version = "1",
+                Level = "test"
+            },
+            HttpAddress = new IPEndPoint(IPAddress.Loopback, port),
+            DiscoveryAddress = new IPEndPoint(IPAddress.Loopback, 0)
+        }, new TestIdentity());
+        Channel<NetworkPeer> connected = Channel.CreateUnbounded<NetworkPeer>();
+        transport.Start(message => {
+            if (message.Type == NetworkEventType.Connected)
+                connected.Writer.TryWrite(message.Peer);
+        });
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        await using NetworkClient first = new(new NetworkClientOptions { SignalingUri = new Uri($"http://127.0.0.1:{port}") });
+        await using NetworkClient second = new(new NetworkClientOptions { SignalingUri = new Uri($"http://127.0.0.1:{port}") });
+        await first.ConnectAsync(timeout.Token);
+        NetworkPeer firstPeer = await connected.Reader.ReadAsync(timeout.Token);
+        await second.ConnectAsync(timeout.Token);
+        NetworkPeer secondPeer = await connected.Reader.ReadAsync(timeout.Token);
+
+        byte[] expected = GC.AllocateUninitializedArray<byte>(28_000);
+        Random.Shared.NextBytes(expected);
+        byte[] shared = System.Buffers.ArrayPool<byte>.Shared.Rent(expected.Length + 1);
+        expected.CopyTo(shared.AsSpan(1));
+        transport.SendShared([firstPeer, secondPeer], shared, payloadOffset: 1, expected.Length, DeliveryMode.Reliable);
+
+        NetworkEvent firstMsg = await first.ReceiveAsync(timeout.Token);
+        NetworkEvent secondMsg = await second.ReceiveAsync(timeout.Token);
+        Assert.Equal(expected, firstMsg.Payload.ToArray());
+        Assert.Equal(expected, secondMsg.Payload.ToArray());
+    }
+
+    private sealed class TestIdentity : IServerIdentity {
+        public string AddAssertion(string answerSdp) => answerSdp;
+        public void Dispose() { }
     }
 }

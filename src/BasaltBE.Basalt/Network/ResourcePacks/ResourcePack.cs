@@ -22,7 +22,7 @@ internal sealed class ResourcePack {
     }
 
     public ReadOnlyMemory<byte> GetChunk(uint chunk, uint chunkSize) {
-        using ProfilerZone zone = Profiler.BeginZone("ResourcePacks.GetChunk");
+        using ProfilerZone zone = Profiler.Zone("ResourcePacks.GetChunk");
         uint count = GetChunkCount(chunkSize);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(chunk, count);
         int offset = checked((int)((ulong)chunk * chunkSize));
@@ -31,7 +31,7 @@ internal sealed class ResourcePack {
     }
 
     internal static ResourcePack Load(string directory) {
-        using ProfilerZone zone = Profiler.BeginZone("ResourcePacks.LoadPack");
+        using ProfilerZone zone = Profiler.Zone("ResourcePacks.LoadPack");
         string manifestPath = Path.Combine(directory, "manifest.json");
         using FileStream manifestStream = File.OpenRead(manifestPath);
         ResourcePackManifest manifest = JsonSerializer.Deserialize<ResourcePackManifest>(manifestStream, JsonOptions)
@@ -76,7 +76,7 @@ internal sealed class ResourcePack {
         int archiveLength;
         if (archive is null) {
             using MemoryStream archiveStream = new();
-            using (Profiler.BeginZone("ResourcePacks.Archive")) {
+            using (Profiler.Zone("ResourcePacks.Archive")) {
                 using ZipArchive zip = new(archiveStream, ZipArchiveMode.Create, leaveOpen: true);
                 foreach (FileInfo file in files) {
                     string name = Path.GetRelativePath(directory, file.FullName).Replace('\\', '/');

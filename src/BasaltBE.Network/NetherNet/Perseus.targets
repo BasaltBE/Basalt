@@ -1,0 +1,73 @@
+<Project>
+  <PropertyGroup>
+    <_PerseusRid Condition="'$(PerseusRuntimeIdentifier)' != ''">$(PerseusRuntimeIdentifier)</_PerseusRid>
+    <_PerseusRid Condition="'$(_PerseusRid)' == '' and '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_PerseusRid>
+    <_PerseusRid Condition="'$(_PerseusRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</_PerseusRid>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'win-x64'">x86_64-windows</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'win-arm64'">aarch64-windows</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'linux-x64'">x86_64-linux</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'linux-arm64'">aarch64-linux</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'linux-musl-x64'">x86_64-linux-musl</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'linux-musl-arm64'">aarch64-linux-musl</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'osx-x64'">x86_64-macos</_PerseusTarget>
+    <_PerseusTarget Condition="'$(_PerseusRid)' == 'osx-arm64'">aarch64-macos</_PerseusTarget>
+    <_PerseusLibrary Condition="$([System.String]::Copy('$(_PerseusRid)').StartsWith('win-'))">bin/perseus.dll</_PerseusLibrary>
+    <_PerseusLibrary Condition="$([System.String]::Copy('$(_PerseusRid)').StartsWith('linux-'))">lib/libperseus.so</_PerseusLibrary>
+    <_PerseusLibrary Condition="$([System.String]::Copy('$(_PerseusRid)').StartsWith('osx-'))">lib/libperseus.dylib</_PerseusLibrary>
+  </PropertyGroup>
+
+  <Target Name="ResolvePerseus" BeforeTargets="PrepareForBuild;AssignTargetPaths"
+          Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(PerseusNativeLibrary)' != '' and !Exists('$(PerseusNativeLibrary)')"
+           Text="PerseusNativeLibrary does not exist: $(PerseusNativeLibrary)" />
+    <PropertyGroup>
+      <_PerseusBinary>$(PerseusNativeLibrary)</_PerseusBinary>
+    </PropertyGroup>
+    <CallTarget Targets="BuildPerseus" Condition="'$(PerseusNativeLibrary)' == ''">
+      <Output TaskParameter="TargetOutputs" PropertyName="_PerseusBinary" />
+    </CallTarget>
+    <ItemGroup>
+      <None Include="$(_PerseusBinary)"
+            Link="$([System.IO.Path]::GetFileName('$(_PerseusBinary)'))"
+            CopyToOutputDirectory="IfDifferent"
+            CopyToPublishDirectory="IfDifferent" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="BuildPerseus" Returns="$(_PerseusBinary)">
+    <Error Condition="'$(_PerseusTarget)' == ''" Text="Perseus cannot build for $(_PerseusRid). Set PerseusNativeLibrary to a compatible library." />
+    <PropertyGroup>
+      <_PerseusCache>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'perseus'))</_PerseusCache>
+      <_PerseusRevisionFile>$(_PerseusCache)revision-v2.txt</_PerseusRevisionFile>
+    </PropertyGroup>
+    <ReadLinesFromFile File="$(_PerseusRevisionFile)">
+      <Output TaskParameter="Lines" PropertyName="_PerseusCachedRevision" />
+    </ReadLinesFromFile>
+    <Exec Condition="'$(_PerseusCachedRevision)' == ''"
+          Command="git ls-remote --exit-code https://github.com/AnyBananaGAME/Perseus.git HEAD"
+          ConsoleToMSBuild="true" StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_PerseusHead" />
+    </Exec>
+    <PropertyGroup>
+      <_PerseusRevision>$(_PerseusCachedRevision)</_PerseusRevision>
+      <_PerseusRevision Condition="'$(_PerseusRevision)' == ''">$([System.Text.RegularExpressions.Regex]::Replace('$(_PerseusHead)', '^([0-9a-f]{40})\s+HEAD$', '$1'))</_PerseusRevision>
+    </PropertyGroup>
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(_PerseusRevision)', '^[0-9a-f]{40}$'))"
+           Text="Could not resolve the Perseus commit. Check GitHub access or remove an invalid $(_PerseusRevisionFile)." />
+    <PropertyGroup>
+      <_PerseusDir>$([MSBuild]::NormalizeDirectory('$(_PerseusCache)', '$(_PerseusRevision)', '$(_PerseusRid)', '$(Configuration)'))</_PerseusDir>
+      <_PerseusArchive>$(_PerseusDir)source.zip</_PerseusArchive>
+      <_PerseusSource>$(_PerseusDir)Perseus-$(_PerseusRevision)</_PerseusSource>
+      <_PerseusBinary>$(_PerseusDir)native/$(_PerseusLibrary)</_PerseusBinary>
+    </PropertyGroup>
+    <DownloadFile Condition="!Exists('$(_PerseusBinary)') and !Exists('$(_PerseusArchive)')"
+                  SourceUrl="https://codeload.github.com/AnyBananaGAME/Perseus/zip/$(_PerseusRevision)"
+                  DestinationFolder="$(_PerseusDir)" DestinationFileName="source.zip" />
+    <Unzip Condition="!Exists('$(_PerseusBinary)')" SourceFiles="$(_PerseusArchive)" DestinationFolder="$(_PerseusDir)" />
+    <Exec Condition="!Exists('$(_PerseusBinary)')" WorkingDirectory="$(_PerseusSource)"
+          Command="zig build capi -Doptimize=ReleaseFast -Dtarget=$(_PerseusTarget) --prefix ../native" />
+    <Error Condition="!Exists('$(_PerseusBinary)')" Text="The Perseus build did not produce $(_PerseusBinary)." />
+    <WriteLinesToFile Condition="'$(_PerseusCachedRevision)' == ''"
+                      File="$(_PerseusRevisionFile)" Lines="$(_PerseusRevision)" Overwrite="true" />
+  </Target>
+</Project>

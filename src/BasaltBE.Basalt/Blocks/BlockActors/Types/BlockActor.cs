@@ -30,7 +30,7 @@ public abstract class BlockActor(BlockActorContext context) {
     /// </summary>
     public virtual bool CanExtract(int slot, ItemStack item, byte face) => true;
 
-    internal ItemStack? InsertItem(ItemStack item, byte face) {
+    internal ItemStack? Insert(ItemStack item, byte face) {
         ArgumentNullException.ThrowIfNull(item);
         if (Inventory is not { } inventory) return item;
 
@@ -62,6 +62,7 @@ public abstract class BlockActor(BlockActorContext context) {
     public abstract void OnWrite(CompoundTag nbt);
     public virtual void OnPlace(ItemStack? item, byte face) { }
     public virtual void OnInteract(Player player) { }
+    public virtual bool OnUseItem(Player player, ItemStack item, int slot) => false;
     public virtual bool CanRemove() => true;
     public virtual void OnBreak(Player player) { }
     public virtual void OnRemove() { }

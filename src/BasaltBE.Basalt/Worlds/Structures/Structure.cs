@@ -18,6 +18,7 @@ public sealed class Structure {
     public readonly byte IndexWidth;
     public readonly uint VoidIndex;
     public readonly byte[] Indices;
+    public readonly byte[]? SecondaryIndices;
     public readonly StructureBlockActor[] BlockActors;
     public readonly CompoundTag[] Entities;
     public readonly CompoundTag Extra;
@@ -35,7 +36,8 @@ public sealed class Structure {
         byte[] indices,
         StructureBlockActor[] blockActors,
         CompoundTag[] entities,
-        CompoundTag? extra = null
+        CompoundTag? extra = null,
+        byte[]? secondaryIndices = null
     ) {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
         ArgumentNullException.ThrowIfNull(palette);
@@ -51,6 +53,8 @@ public sealed class Structure {
         int volume = checked(sizeX * sizeY * sizeZ);
         if (indices.Length != checked(volume * indexWidth))
             throw new ArgumentException("Structure index data does not match its dimensions.", nameof(indices));
+        if (secondaryIndices is not null && secondaryIndices.Length != indices.Length)
+            throw new ArgumentException("Secondary structure indices do not match its dimensions.", nameof(secondaryIndices));
         uint voidIndex = indexWidth switch {
             1 => byte.MaxValue,
             2 => ushort.MaxValue,
@@ -68,6 +72,11 @@ public sealed class Structure {
             };
             if (index != voidIndex && index >= palette.Length)
                 throw new ArgumentException("Structure index data refers outside its palette.", nameof(indices));
+            if (secondaryIndices is not null) {
+                uint secondaryIndex = ReadIndex(secondaryIndices, cell, indexWidth);
+                if (secondaryIndex != voidIndex && secondaryIndex >= palette.Length)
+                    throw new ArgumentException("Secondary structure index refers outside its palette.", nameof(secondaryIndices));
+            }
         }
 
         Identifier = identifier;
@@ -81,30 +90,37 @@ public sealed class Structure {
         IndexWidth = indexWidth;
         VoidIndex = voidIndex;
         Indices = indices;
+        SecondaryIndices = secondaryIndices;
         BlockActors = blockActors;
         Entities = entities;
         Extra = extra ?? new CompoundTag();
     }
 
-    public StructurePaletteEntry? GetBlock(int x, int y, int z) {
+    public StructurePaletteEntry? GetBlock(int x, int y, int z, int layer = 0) {
+        if ((uint)layer > 1) throw new ArgumentOutOfRangeException(nameof(layer));
         if ((uint)x >= (uint)SizeX)
             throw new ArgumentOutOfRangeException(nameof(x), "Structure coordinates are outside its dimensions.");
         if ((uint)y >= (uint)SizeY)
             throw new ArgumentOutOfRangeException(nameof(y), "Structure coordinates are outside its dimensions.");
         if ((uint)z >= (uint)SizeZ)
             throw new ArgumentOutOfRangeException(nameof(z), "Structure coordinates are outside its dimensions.");
+        if (layer == 1 && SecondaryIndices is null) return null;
 
         int cell = x + SizeX * (y + SizeY * z);
-        int offset = cell * IndexWidth;
-        uint index = IndexWidth switch {
-            1 => Indices[offset],
-            2 => (uint)(Indices[offset] | Indices[offset + 1] << 8),
-            _ => (uint)(Indices[offset] | Indices[offset + 1] << 8 | Indices[offset + 2] << 16 | Indices[offset + 3] << 24)
-        };
+        uint index = ReadIndex(layer == 0 ? Indices : SecondaryIndices!, cell, IndexWidth);
         if (index == VoidIndex) return null;
         if (index >= Palette.Length)
             throw new InvalidDataException($"Structure '{Identifier}' has a block index outside its palette.");
 
         return Palette[(int)index];
+    }
+
+    private static uint ReadIndex(byte[] indices, int cell, byte width) {
+        int offset = cell * width;
+        return width switch {
+            1 => indices[offset],
+            2 => (uint)(indices[offset] | indices[offset + 1] << 8),
+            _ => (uint)(indices[offset] | indices[offset + 1] << 8 | indices[offset + 2] << 16 | indices[offset + 3] << 24)
+        };
     }
 }

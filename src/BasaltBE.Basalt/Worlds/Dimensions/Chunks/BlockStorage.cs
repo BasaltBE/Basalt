@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.Types;
 using BasaltBE.Nbt;
@@ -11,6 +12,7 @@ namespace BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 public sealed class BlockStorage {
     public const int Size = 16;
     public const int CellCount = Size * Size * Size;
+    const int PaletteDictionaryThreshold = 16;
 
     static readonly byte[] SingletonIndices = new byte[CellCount / 8];
     [ThreadStatic] static (BlockPermutation Permutation, byte[] Nbt)[]? nativePermutations;
@@ -25,8 +27,12 @@ public sealed class BlockStorage {
     byte[]? nativeImplicitNbt;
     int nonAirCount;
     internal int RandomTickCount;
+    internal bool MayHaveObservers;
 
     public bool Empty => nonAirCount == 0;
+    internal BlockPermutation? UniformPermutation => indices is null ? implicitPermutation : null;
+    internal ReadOnlySpan<ushort> Indices => indices;
+    internal ReadOnlySpan<BlockPermutation> Palette => CollectionsMarshal.AsSpan(palette);
 
     internal bool HasRedstone {
         get {
@@ -56,19 +62,22 @@ public sealed class BlockStorage {
             }
 
             indices = new ushort[CellCount];
-            palette = [implicitPermutation];
-            paletteIndices = new Dictionary<BlockPermutation, ushort> { [implicitPermutation] = 0 };
+            palette = new List<BlockPermutation>(4) { implicitPermutation };
             if (nativeImplicitNbt is not null) nativePaletteNbt = [nativeImplicitNbt];
         }
 
+        List<BlockPermutation> blockPalette = palette!;
         ushort oldIndex = indices[index];
-        BlockPermutation previous = palette![oldIndex];
+        BlockPermutation previous = blockPalette[oldIndex];
         if (previous == permutation) {
             return;
         }
 
-        if (BlockPalette.HasRandomTicks(previous.Identifier)) RandomTickCount--;
-        if (BlockPalette.HasRandomTicks(permutation.Identifier)) RandomTickCount++;
+        if (!MayHaveObservers && permutation.Identifier == "minecraft:observer") MayHaveObservers = true;
+        if (previous.Identifier != permutation.Identifier) {
+            if (previous.HasRandomTicks()) RandomTickCount--;
+            if (permutation.HasRandomTicks()) RandomTickCount++;
+        }
 
         bool wasAir = previous == Air;
         bool isAir = permutation == Air;
@@ -76,20 +85,45 @@ public sealed class BlockStorage {
             nonAirCount++;
         } else if (!wasAir && isAir) {
             nonAirCount--;
+            if (nonAirCount == 0) {
+                indices = null;
+                implicitPermutation = Air;
+                palette = null;
+                paletteIndices = null;
+                nativePaletteNbt = null;
+                nativeImplicitNbt = null;
+                MayHaveObservers = false;
+                return;
+            }
         }
 
-        if (!paletteIndices!.TryGetValue(permutation, out ushort paletteIndex)) {
-            if (palette!.Count > CellCount) {
+        int paletteIndex;
+        if (paletteIndices is null) {
+            paletteIndex = blockPalette.IndexOf(permutation);
+        } else if (paletteIndices.TryGetValue(permutation, out ushort existingIndex)) {
+            paletteIndex = existingIndex;
+        } else {
+            paletteIndex = -1;
+        }
+
+        if (paletteIndex < 0) {
+            if (blockPalette.Count > CellCount) {
                 throw new InvalidOperationException("A subchunk cannot contain more unique permutations than cells.");
             }
 
-            paletteIndex = checked((ushort)palette.Count);
-            palette.Add(permutation);
-            paletteIndices.Add(permutation, paletteIndex);
+            paletteIndex = blockPalette.Count;
+            blockPalette.Add(permutation);
+            if (paletteIndices is not null) {
+                paletteIndices.Add(permutation, checked((ushort)paletteIndex));
+            } else if (blockPalette.Count > PaletteDictionaryThreshold) {
+                paletteIndices = new Dictionary<BlockPermutation, ushort>(blockPalette.Count);
+                for (int i = 0; i < blockPalette.Count; i++)
+                    paletteIndices.TryAdd(blockPalette[i], checked((ushort)i));
+            }
             nativePaletteNbt?.Add(null);
         }
 
-        indices[index] = paletteIndex;
+        indices[index] = checked((ushort)paletteIndex);
     }
 
     public void Serialize(ref BinaryWriter writer, ChunkSerializationMode mode = ChunkSerializationMode.Network) {
@@ -100,23 +134,7 @@ public sealed class BlockStorage {
         if (indices is null) {
             writer.WriteBytes(SingletonIndices);
         } else {
-            int valuesPerWord = 32 / bitsPerBlock;
-            int wordCount = (CellCount + valuesPerWord - 1) / valuesPerWord;
-            uint mask = (1u << bitsPerBlock) - 1;
-            for (int wordIndex = 0; wordIndex < wordCount; wordIndex++) {
-                uint word = 0;
-                for (int valueIndex = 0; valueIndex < valuesPerWord; valueIndex++) {
-                    int cellIndex = wordIndex * valuesPerWord + valueIndex;
-                    if (cellIndex >= CellCount) {
-                        break;
-                    }
-
-                    uint paletteIndex = indices[cellIndex];
-                    word |= (paletteIndex & mask) << (valueIndex * bitsPerBlock);
-                }
-
-                writer.WriteUInt32(word, true);
-            }
+            PaletteEncoding.WriteIndices(ref writer, indices, bitsPerBlock);
         }
 
         if (mode == ChunkSerializationMode.Network) {
@@ -165,12 +183,14 @@ public sealed class BlockStorage {
         BlockStorage storage = new();
         if (paletteCount > 1) {
             storage.palette = new List<BlockPermutation>(paletteCount);
-            storage.paletteIndices = new Dictionary<BlockPermutation, ushort>(paletteCount);
+            if (paletteCount > PaletteDictionaryThreshold)
+                storage.paletteIndices = new Dictionary<BlockPermutation, ushort>(paletteCount);
             if (mode == ChunkSerializationMode.LevelDb) storage.nativePaletteNbt = new List<byte[]?>(paletteCount);
         }
 
-        bool hasRandomTickingBlocks = false;
-        Span<bool> randomTicking = stackalloc bool[paletteCount];
+        // Each count is at most CellCount, so the low half cannot carry into the high half.
+        const int randomTickShift = 16;
+        Span<uint> paletteCounts = stackalloc uint[paletteCount];
         for (int i = 0; i < paletteCount; i++) {
             BlockPermutation permutation;
             byte[]? nativeNbt = null;
@@ -182,49 +202,70 @@ public sealed class BlockStorage {
                 nativeNbt = encoded;
             }
 
-            randomTicking[i] = BlockPalette.HasRandomTicks(permutation.Identifier);
-            hasRandomTickingBlocks |= randomTicking[i];
+            if (permutation.Identifier == "minecraft:observer") storage.MayHaveObservers = true;
+            paletteCounts[i] = (permutation != Air ? 1u : 0u) |
+                (permutation.HasRandomTicks() ? 1u << randomTickShift : 0u);
             if (paletteCount == 1) {
                 storage.implicitPermutation = permutation;
                 storage.nativeImplicitNbt = nativeNbt;
             } else {
                 storage.palette!.Add(permutation);
-                storage.paletteIndices!.TryAdd(permutation, checked((ushort)i));
+                storage.paletteIndices?.TryAdd(permutation, checked((ushort)i));
                 storage.nativePaletteNbt?.Add(nativeNbt);
             }
         }
 
+        uint counts;
         if (paletteCount == 1) {
-            storage.nonAirCount = storage.implicitPermutation == Air ? 0 : CellCount;
-            if (hasRandomTickingBlocks) storage.RandomTickCount = CellCount;
-            return storage;
-        }
+            counts = paletteCounts[0] * CellCount;
+        } else {
+            int paletteEnd = reader.Offset;
+            reader.Offset = wordsOffset;
+            ushort[] indices = storage.indices = new ushort[CellCount];
+            if (bitsPerBlock == 1) {
+                int ones = PaletteEncoding.ReadOneBitIndices(ref reader, indices);
+                counts = paletteCounts[0] * (uint)(CellCount - ones) + paletteCounts[1] * (uint)ones;
+            } else {
+                counts = 0;
+                uint mask = (1u << bitsPerBlock) - 1;
+                int fullWords = CellCount / valuesPerWord;
+                int cellIndex = 0;
+                ReadOnlySpan<uint> words = BitConverter.IsLittleEndian
+                    ? MemoryMarshal.Cast<byte, uint>(reader.Buffer.Slice(wordsOffset, wordBytes))
+                    : default;
 
-        int paletteEnd = reader.Offset;
-        reader.Offset = wordsOffset;
-        storage.indices = new ushort[CellCount];
-        uint mask = (1u << bitsPerBlock) - 1;
-        int cellIndex = 0;
-        for (int wordIndex = 0; wordIndex < wordCount; wordIndex++) {
-            uint word = reader.ReadUInt32(true);
-            int count = Math.Min(valuesPerWord, CellCount - cellIndex);
-            for (int valueIndex = 0; valueIndex < count; valueIndex++, cellIndex++) {
-                ushort paletteIndex = (ushort)((word >> (valueIndex * bitsPerBlock)) & mask);
-                if (paletteIndex >= paletteCount) throw new InvalidDataException("Block palette index is out of range.");
+                for (int wordIndex = 0; wordIndex < fullWords; wordIndex++) {
+                    uint word = BitConverter.IsLittleEndian ? words[wordIndex] : reader.ReadUInt32(true);
+                    for (int valueIndex = 0; valueIndex < valuesPerWord; valueIndex++, cellIndex++, word >>= bitsPerBlock) {
+                        ushort paletteIndex = (ushort)(word & mask);
+                        if (paletteIndex >= paletteCount) throw new InvalidDataException("Block palette index is out of range.");
 
-                storage.indices[cellIndex] = paletteIndex;
-                BlockPermutation permutation = storage.palette![paletteIndex];
-                if (permutation != Air) storage.nonAirCount++;
-                if (hasRandomTickingBlocks && randomTicking[paletteIndex]) storage.RandomTickCount++;
+                        indices[cellIndex] = paletteIndex;
+                        counts += paletteCounts[paletteIndex];
+                    }
+                }
+
+                if (cellIndex < CellCount) {
+                    uint word = BitConverter.IsLittleEndian ? words[fullWords] : reader.ReadUInt32(true);
+                    for (; cellIndex < CellCount; cellIndex++, word >>= bitsPerBlock) {
+                        ushort paletteIndex = (ushort)(word & mask);
+                        if (paletteIndex >= paletteCount) throw new InvalidDataException("Block palette index is out of range.");
+
+                        indices[cellIndex] = paletteIndex;
+                        counts += paletteCounts[paletteIndex];
+                    }
+                }
             }
+            reader.Offset = paletteEnd;
         }
-        reader.Offset = paletteEnd;
+        storage.nonAirCount = (ushort)counts;
+        storage.RandomTickCount = (int)(counts >> randomTickShift);
 
         return storage;
     }
 
     static void WritePermutation(ref BinaryWriter writer, BlockPermutation permutation) =>
-        NbtCodec.Write(CreatePermutationTag(permutation), ref writer, Options.LittleEndian);
+        writer.WriteBytes(permutation.GetLevelDbNbt());
 
     internal static CompoundTag CreatePermutationTag(BlockPermutation permutation) {
         CompoundTag state = new();
@@ -257,12 +298,21 @@ public sealed class BlockStorage {
             nativePermutations ??= new (BlockPermutation Permutation, byte[] Nbt)[1024];
             HashCode hash = new();
             hash.AddBytes(unread[..32]);
-            cacheIndex = hash.ToHashCode() & (nativePermutations.Length - 1);
+            cacheIndex = hash.ToHashCode() & (nativePermutations.Length - 2);
             var cached = nativePermutations[cacheIndex];
             if (cached.Nbt is not null && unread.StartsWith(cached.Nbt)) {
                 reader.Offset += cached.Nbt.Length;
                 nativeNbt = cached.Nbt;
                 return cached.Permutation;
+            }
+
+            var alternate = nativePermutations[cacheIndex + 1];
+            if (alternate.Nbt is not null && unread.StartsWith(alternate.Nbt)) {
+                nativePermutations[cacheIndex] = alternate;
+                nativePermutations[cacheIndex + 1] = cached;
+                reader.Offset += alternate.Nbt.Length;
+                nativeNbt = alternate.Nbt;
+                return alternate.Permutation;
             }
         }
 
@@ -272,9 +322,11 @@ public sealed class BlockStorage {
 
         nativeNbt = reader.Buffer[start..reader.Offset].ToArray();
         BlockPermutation? permutation = ReadPermutation(state);
-        if (permutation is null) throw new InvalidDataException("A stored block palette entry has an unknown block state.");
-        if (cacheIndex >= 0 && nativeNbt.Length is >= 32 and <= 1024)
-            nativePermutations![cacheIndex] = (permutation, nativeNbt);
+        if (permutation is null) throw new InvalidDataException($"Unknown stored block state for {state.Get<StringTag>("name")?.Value} ({string.Join(", ", state.Get<CompoundTag>("states")?.Tags.Select(pair => pair.Value is StringTag value ? $"{pair.Key}={value.Value}" : pair.Key) ?? [])}).");
+        if (cacheIndex >= 0 && nativeNbt.Length is >= 32 and <= 1024) {
+            nativePermutations![cacheIndex + 1] = nativePermutations[cacheIndex];
+            nativePermutations[cacheIndex] = (permutation, nativeNbt);
+        }
 
         return permutation;
     }
@@ -284,7 +336,9 @@ public sealed class BlockStorage {
             state.Get<CompoundTag>("states") is not { } blockStates)
             return null;
 
-        BlockType? type = BlockPalette.FindType(identifier.Value);
+        string blockName = LegacyBlockNames.Resolve(identifier.Value, blockStates);
+
+        BlockType? type = BlockPalette.FindType(blockName);
         if (type is null) return null;
 
         BlockState blockState = new();
@@ -309,7 +363,12 @@ public sealed class BlockStorage {
             blockState.Values.Add(name, stateValue);
         }
 
-        return BlockPalette.FindStored(identifier.Value, blockState);
+        if (Array.IndexOf(type.States, "minecraft:vertical_half") >= 0 &&
+            !blockState.Values.ContainsKey("minecraft:vertical_half") &&
+            blockStates.Get<ByteTag>("top_slot_bit") is { } top)
+            blockState.Values.Add("minecraft:vertical_half", top.Value == 0 ? "bottom" : "top");
+
+        return BlockPalette.FindStored(blockName, blockState);
     }
 
     internal static int GetIndex(int x, int y, int z) {
@@ -327,5 +386,5 @@ public sealed class BlockStorage {
             "minecraft:redstone_torch" or "minecraft:unlit_redstone_torch" or
             "minecraft:daylight_detector" or "minecraft:daylight_detector_inverted" ||
         permutation.State.Values.ContainsKey("button_pressed_bit") ||
-        BlockPalette.FindType(permutation.Identifier)?.Components.RedstoneProducer is not null;
+        permutation.HasRedstoneProducer();
 }

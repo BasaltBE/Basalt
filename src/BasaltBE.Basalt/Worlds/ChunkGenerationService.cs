@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Worlds.Dimensions;
 using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using BasaltBE.Basalt.Worlds.Types;
@@ -66,7 +67,9 @@ internal sealed class ChunkGenerationService : IDisposable {
     }
 
     void Work() {
+        Profiler.SetThreadName(Thread.CurrentThread.Name!);
         foreach (GenerationRequest request in requests.GetConsumingEnumerable()) {
+            using ProfilerZone zone = Profiler.Zone("ChunkGeneration.Generate", $"Chunk: {request.ChunkX}, {request.ChunkZ}");
             try {
                 Chunk chunk = request.Generator.Generate(request.Dimension, request.ChunkX, request.ChunkZ);
                 if (chunk.X != request.ChunkX || chunk.Z != request.ChunkZ) {

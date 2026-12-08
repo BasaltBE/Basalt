@@ -28,7 +28,7 @@ public sealed class InventoryTransactionPacket : DataPacket {
             uint count = reader.ReadVarUInt();
             if (count > 100 || count > reader.Remaining)
                 throw new InvalidDataException("Inventory transaction contains too many legacy slot sets.");
-            LegacySetItemSlots = new LegacySetSlot[(int)count];
+            LegacySetItemSlots = count == 0 ? [] : new LegacySetSlot[(int)count];
             for (int i = 0; i < LegacySetItemSlots.Length; i++) {
                 LegacySetItemSlots[i] = new LegacySetSlot();
                 LegacySetItemSlots[i].Read(ref reader);

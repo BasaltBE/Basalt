@@ -1,22 +1,24 @@
 using System.Buffers;
-using System.Security.Cryptography;
 
 namespace BasaltBE.Basalt.Network.Types;
 
 internal sealed class PooledBufferStream : Stream {
     byte[] buffer;
+    readonly int prefixLength;
     int length;
 
-    internal PooledBufferStream(int capacity) {
+    internal PooledBufferStream(int capacity, bool reserveMarker = false) {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
-        buffer = ArrayPool<byte>.Shared.Rent(capacity);
+        prefixLength = reserveMarker ? 1 : 0;
+        buffer = ArrayPool<byte>.Shared.Rent(checked(capacity + prefixLength));
     }
 
-    internal ReadOnlyMemory<byte> WrittenMemory => buffer.AsMemory(0, length);
+    internal ReadOnlyMemory<byte> WrittenMemory => buffer.AsMemory(prefixLength, length);
+    internal Memory<byte> MarkerFrame => prefixLength == 0 ? default : buffer.AsMemory(0, length + prefixLength);
+    internal int Capacity => buffer.Length;
 
     internal void Clear() {
         ObjectDisposedException.ThrowIf(buffer.Length == 0, this);
-        CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length));
         length = 0;
     }
 
@@ -36,19 +38,18 @@ internal sealed class PooledBufferStream : Stream {
 
     public override void Write(ReadOnlySpan<byte> value) {
         ObjectDisposedException.ThrowIf(buffer.Length == 0, this);
-        int required = checked(length + value.Length);
+        int required = checked(length + value.Length + prefixLength);
         if (required > buffer.Length) {
             byte[] expanded = ArrayPool<byte>.Shared.Rent(Math.Max(required, checked(buffer.Length * 2)));
-            buffer.AsSpan(0, length).CopyTo(expanded);
-            value.CopyTo(expanded.AsSpan(length));
-            CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length));
+            buffer.AsSpan(0, length + prefixLength).CopyTo(expanded);
+            value.CopyTo(expanded.AsSpan(length + prefixLength));
             ArrayPool<byte>.Shared.Return(buffer);
             buffer = expanded;
-            length = required;
+            length = required - prefixLength;
             return;
         }
-        value.CopyTo(buffer.AsSpan(length));
-        length = required;
+        value.CopyTo(buffer.AsSpan(length + prefixLength));
+        length = required - prefixLength;
     }
 
     public override void Write(byte[] value, int offset, int count) {
@@ -69,7 +70,6 @@ internal sealed class PooledBufferStream : Stream {
 
     protected override void Dispose(bool disposing) {
         if (buffer.Length != 0) {
-            CryptographicOperations.ZeroMemory(buffer.AsSpan(0, length));
             ArrayPool<byte>.Shared.Return(buffer);
             buffer = [];
             length = 0;

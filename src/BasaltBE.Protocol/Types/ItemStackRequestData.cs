@@ -18,7 +18,7 @@ public sealed class ItemStackRequestData : DataType {
         Actions = new ItemStackRequestActionData[(int)actionCount];
         for (int i = 0; i < Actions.Length; i++) Actions[i] = ItemStackRequestActionData.ReadAction(ref reader);
         uint stringCount = reader.ReadVarUInt();
-        StringsToFilter = new string[(int)stringCount];
+        StringsToFilter = stringCount == 0 ? [] : new string[(int)stringCount];
         for (int i = 0; i < StringsToFilter.Length; i++) {
             StringsToFilter[i] = reader.ReadVarString();
             if (StringsToFilter[i].Length > 1000) throw new InvalidDataException("Item stack request filter strings cannot exceed 1000 characters.");

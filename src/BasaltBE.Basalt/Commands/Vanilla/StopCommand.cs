@@ -10,6 +10,6 @@ public sealed class StopCommand : Command {
 
     public override CommandResult Execute(CommandContext context) {
         context.Server.Stop();
-        return new(true, "Stopping the server.");
+        return new(true, "§7Stopping the server.§r");
     }
 }

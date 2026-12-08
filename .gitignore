@@ -39,6 +39,7 @@ jspm_packages/
 web_modules/
 dist/
 build/
+!/src/BasaltBE.Tracy/Build/
 .next/
 .nuxt/
 .output/
@@ -161,7 +162,11 @@ worlds/
 !src/BasaltBE.Basalt/Worlds/
 !src/BasaltBE.Basalt/Worlds/**
 world/
+!src/BasaltBE.Client/World/
+!src/BasaltBE.Client/World/**
 players/
+!/src/BasaltBE.Basalt/Events/Players/
+!/src/BasaltBE.Basalt/Events/Players/**
 behavior_packs/
 resource_packs/
 development_behavior_packs/
@@ -197,6 +202,7 @@ ClientTest
 # Local NetherNet and server identity data
 nethernet-identity.*
 nethernet-identity/
+.nethernet/
 identity.pem
 identity.key
 private-key.pem

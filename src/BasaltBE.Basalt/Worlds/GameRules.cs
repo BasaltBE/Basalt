@@ -20,6 +20,7 @@ public sealed class GameRules {
     private bool showCoordinates;
     private bool fallDamage = true;
     private bool tntExplodes = true;
+    private bool showDeathMessages = true;
 
     internal GameRules(World world, byte[]? data) {
         this.world = world;
@@ -35,6 +36,7 @@ public sealed class GameRules {
                 worldData.Add("showcoordinates", savedWorldData.Get<ByteTag>("showcoordinates") ?? new ByteTag());
                 worldData.Add("falldamage", savedWorldData.Get<ByteTag>("falldamage") ?? new ByteTag { Value = 1 });
                 worldData.Add("tntexplodes", savedWorldData.Get<ByteTag>("tntexplodes") ?? new ByteTag { Value = 1 });
+                worldData.Add("showdeathmessages", savedWorldData.Get<ByteTag>("showdeathmessages") ?? new ByteTag { Value = 1 });
                 if (savedWorldData.Get<LongTag>("Time") is { } savedTime) worldData.Add("Time", savedTime);
                 if (savedWorldData.Get<LongTag>("currentTick") is { } savedCurrentTick) worldData.Add("currentTick", savedCurrentTick);
             } else {
@@ -52,6 +54,7 @@ public sealed class GameRules {
             if (worldData.Get<ByteTag>("showcoordinates") is { } showCoordinatesTag) showCoordinates = showCoordinatesTag.Value != 0;
             if (worldData.Get<ByteTag>("falldamage") is { } fallDamageTag) fallDamage = fallDamageTag.Value != 0;
             if (worldData.Get<ByteTag>("tntexplodes") is { } tntExplodesTag) tntExplodes = tntExplodesTag.Value != 0;
+            if (worldData.Get<ByteTag>("showdeathmessages") is { } deathMessagesTag) showDeathMessages = deathMessagesTag.Value != 0;
         } catch (Exception error) when (error is IOException or ArgumentException or IndexOutOfRangeException or OverflowException) {
             Logger.Scoped("Storage").Warn($"Could not load game rules for world {world.Identifier}: {error.Message}");
         }
@@ -62,6 +65,7 @@ public sealed class GameRules {
         GameRule.ShowCoordinates => showCoordinates,
         GameRule.FallDamage => fallDamage,
         GameRule.TntExplodes => tntExplodes,
+        GameRule.ShowDeathMessages => showDeathMessages,
         _ => throw new ArgumentOutOfRangeException(nameof(rule))
     };
 
@@ -82,6 +86,9 @@ public sealed class GameRules {
             case GameRule.TntExplodes:
                 tntExplodes = value;
                 break;
+            case GameRule.ShowDeathMessages:
+                showDeathMessages = value;
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(rule));
         }
@@ -100,7 +107,9 @@ public sealed class GameRules {
             }
         };
         foreach (Dimension dimension in world.Dimensions.Values) {
-            foreach (Player player in dimension.GetPlayers()) player.SendPacket(packet);
+            ReadOnlySpan<Player> dimensionPlayers = dimension.GetPlayers();
+            if (!dimensionPlayers.IsEmpty)
+                world.Server?.Network.Broadcast(packet, dimensionPlayers, requireSpawned: false, ignoreDisconnected: false);
         }
 
         return true;
@@ -111,7 +120,8 @@ public sealed class GameRules {
             CreatePacketRule(GameRule.KeepInventory, keepInventory),
             CreatePacketRule(GameRule.ShowCoordinates, showCoordinates),
             CreatePacketRule(GameRule.FallDamage, fallDamage),
-            CreatePacketRule(GameRule.TntExplodes, tntExplodes)
+            CreatePacketRule(GameRule.TntExplodes, tntExplodes),
+            CreatePacketRule(GameRule.ShowDeathMessages, showDeathMessages)
         ]
     };
 
@@ -122,6 +132,7 @@ public sealed class GameRules {
         worldData.Add("showcoordinates", new ByteTag { Value = showCoordinates ? (byte)1 : (byte)0 });
         worldData.Add("falldamage", new ByteTag { Value = fallDamage ? (byte)1 : (byte)0 });
         worldData.Add("tntexplodes", new ByteTag { Value = tntExplodes ? (byte)1 : (byte)0 });
+        worldData.Add("showdeathmessages", new ByteTag { Value = showDeathMessages ? (byte)1 : (byte)0 });
         worldData.Add("SpawnX", new IntTag { Value = (int)MathF.Floor(world.SpawnPosition.X) });
         worldData.Add("SpawnY", new IntTag { Value = (int)MathF.Floor(world.SpawnPosition.Y) });
         worldData.Add("SpawnZ", new IntTag { Value = (int)MathF.Floor(world.SpawnPosition.Z) });
@@ -145,6 +156,7 @@ public sealed class GameRules {
         GameRule.ShowCoordinates => "showcoordinates",
         GameRule.FallDamage => "falldamage",
         GameRule.TntExplodes => "tntexplodes",
+        GameRule.ShowDeathMessages => "showdeathmessages",
         _ => throw new ArgumentOutOfRangeException(nameof(rule))
     };
 }

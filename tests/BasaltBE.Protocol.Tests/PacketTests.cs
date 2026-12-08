@@ -44,6 +44,54 @@ public sealed class PacketTests {
     }
 
     [Fact]
+    public void ModalFormPacketsRoundTripResponseAndCancellation() {
+        ModalFormRequestPacket request = new() { FormId = 300, FormData = "{\"type\":\"form\"}" };
+        using BinaryStream requestStream = BinaryStream.Rent(128);
+        BinaryWriter requestWriter = requestStream.GetWriter();
+        request.Serialize(ref requestWriter);
+        requestStream.Offset = 0;
+        BinaryReader requestReader = requestStream.GetReader();
+        ModalFormRequestPacket decodedRequest = new();
+        decodedRequest.Deserialize(ref requestReader);
+
+        Assert.Equal(request.FormId, decodedRequest.FormId);
+        Assert.Equal(request.FormData, decodedRequest.FormData);
+
+        ModalFormResponsePacket response = new() {
+            FormId = request.FormId,
+            ResponseData = "[true,25,1,\"hello\"]",
+            CancelReason = ModalFormCancelReason.UserClosed
+        };
+        using BinaryStream responseStream = BinaryStream.Rent(128);
+        BinaryWriter responseWriter = responseStream.GetWriter();
+        response.Serialize(ref responseWriter);
+        responseStream.Offset = 0;
+        BinaryReader responseReader = responseStream.GetReader();
+        ModalFormResponsePacket decodedResponse = new();
+        decodedResponse.Deserialize(ref responseReader);
+
+        Assert.Equal(response.FormId, decodedResponse.FormId);
+        Assert.Equal(response.ResponseData, decodedResponse.ResponseData);
+        Assert.Equal(response.CancelReason, decodedResponse.CancelReason);
+    }
+
+    [Fact]
+    public void ModalFormResponsePacketSupportsMissingOptionalFields() {
+        ModalFormResponsePacket response = new() { FormId = 5 };
+        using BinaryStream stream = BinaryStream.Rent(16);
+        BinaryWriter writer = stream.GetWriter();
+        response.Serialize(ref writer);
+        stream.Offset = 0;
+        BinaryReader reader = stream.GetReader();
+        ModalFormResponsePacket decoded = new();
+        decoded.Deserialize(ref reader);
+
+        Assert.Equal(5U, decoded.FormId);
+        Assert.Null(decoded.ResponseData);
+        Assert.Null(decoded.CancelReason);
+    }
+
+    [Fact]
     public void PlayStatusPacketRoundTripsLoginSuccess() {
         PlayStatusPacket packet = new() { Status = PlayStatus.LoginSuccess };
         using BinaryStream stream = BinaryStream.Rent(8);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime;
 using BasaltBE.Basalt;
 using BasaltBE.Basalt.Blocks;
 using BasaltBE.Basalt.Blocks.BlockActors;
@@ -19,6 +20,7 @@ using BasaltBE.Basalt.Worlds;
 using BasaltBE.Basalt.Worlds.Providers;
 using BasaltBE.Basalt.Worlds.Types;
 using BasaltBE.Basalt.Worlds.Ticking;
+using BasaltBE.Basalt.Worlds.Structures;
 using BasaltBE.Logging;
 using BasaltBE.Plugins;
 using BasaltBE.Logging.Enums;
@@ -33,10 +35,17 @@ internal static class Program {
 
     private static void Main(string[] args) {
         long startupStarted = Stopwatch.GetTimestamp();
+
         #region Startup
 
         Profiler.Enabled = args.Contains("--tracy", StringComparer.OrdinalIgnoreCase);
-        Profiler.SetThreadName("DedicatedServer");
+        try {
+            Profiler.SetThreadName("DedicatedServer");
+        } catch (DllNotFoundException error) {
+            Console.Error.WriteLine($"Could not load the Tracy client. Build Basalt with Tracy enabled for this platform. {error.Message}");
+            Environment.ExitCode = 1;
+            return;
+        }
         Logger.MinimumLevel = LogLevel.Info;
 
         using ManualResetEventSlim shutdown = new(false);
@@ -58,25 +67,36 @@ internal static class Program {
             ServerProperties properties = ServerPropertiesFile.LoadFromPath(propertiesPath);
             ServerPropertiesFile.SaveToPath(propertiesPath, properties);
 
+            _ = BlockPalette.Types;
             foreach (BlockType type in BlockPalette.Types) {
                 type.Solid |= type.Identifier is "minecraft:farmland" or "minecraft:grass_path" ||
                     type.Identifier.EndsWith("_stairs", StringComparison.Ordinal) ||
                     type.Identifier.EndsWith("_slab", StringComparison.Ordinal);
             }
 
+            _ = EntityPalette.Types;
+
+            EntityPalette.RegisterTrait<PlayerInventoryTrait>();
             EntityPalette.RegisterTrait<PlayerChunkRenderingTrait>();
             EntityPalette.RegisterTrait<PlayerBucketTrait>();
-            EntityPalette.RegisterTrait<PlayerInventoryTrait>();
             EntityPalette.RegisterTrait<EntityArmorTrait>();
             EntityPalette.RegisterTrait<PlayerToolTrait>();
+            EntityPalette.RegisterAiTraits();
+            EntityPalette.RegisterTrait<RideableTrait>();
+            EntityPalette.RegisterTrait<FarmAnimalTrait>();
             EntityPalette.RegisterTrait<EntityMovementTrait>();
+            EntityPalette.RegisterTrait<ProjectileTrait>();
             EntityPalette.RegisterTrait<PrimedTntTrait>();
             EntityPalette.RegisterTrait<EntityHealthTrait>();
+            EntityPalette.RegisterTrait<EntityEffectTrait>();
             EntityPalette.RegisterTrait<PlayerHungerTrait>();
             EntityPalette.RegisterTrait<PlayerExperienceTrait>();
             EntityPalette.RegisterTrait<ExperienceOrbTrait>();
+
+            _ = ItemPalette.Types;
             ItemPalette.RegisterBlockPlacement("minecraft:repeater", "minecraft:unpowered_repeater");
             ItemPalette.RegisterBlockPlacement("minecraft:comparator", "minecraft:unpowered_comparator");
+
             BlockPalette.RegisterTrait<CraftingTableTrait>();
             BlockPalette.RegisterTrait<EnchantingTableTrait>();
             BlockPalette.RegisterTrait<GrindstoneTrait>();
@@ -87,9 +107,11 @@ internal static class Program {
             BlockPalette.RegisterTrait<BambooTrait>();
             BlockPalette.RegisterTrait<RedstoneWireTrait>();
             BlockPalette.RegisterTrait<FluidTrait>();
+            BlockPalette.RegisterTrait<FrostedIceTrait>();
             BlockPalette.RegisterTrait<RedstoneTorchTrait>();
             BlockPalette.RegisterTrait<RedstoneDeviceTrait>();
             BlockPalette.RegisterTrait<ObserverTrait>();
+            BlockPalette.RegisterTrait<LightningRodTrait>();
             BlockPalette.RegisterTrait<PistonTrait>();
             BlockPalette.RegisterTrait<HopperTrait>();
             BlockPalette.RegisterTrait<DispenserTrait>();
@@ -126,6 +148,9 @@ internal static class Program {
             server.BlockActors.Register("minecraft:hopper", static context => new HopperBlockActor(context), tick: true);
             server.BlockActors.Register("minecraft:dispenser", static context => new DispenserBlockActor(context));
             server.BlockActors.Register("minecraft:dropper", static context => new DropperBlockActor(context));
+            server.BlockActors.Register("minecraft:mob_spawner", static context => new MobSpawnerBlockActor(context), tick: true);
+            server.BlockActors.Register("minecraft:brewing_stand", static context => new BrewingStandBlockActor(context), tick: true);
+            server.BlockActors.Register("minecraft:cauldron", static context => new CauldronBlockActor(context));
             server.BlockActors.Register("minecraft:piston", static context => new PistonArmBlockActor(context));
             server.BlockActors.Register("minecraft:sticky_piston", static context => new PistonArmBlockActor(context));
             server.BlockActors.Register("minecraft:powered_comparator", static context => new ComparatorBlockActor(context));
@@ -148,6 +173,7 @@ internal static class Program {
             server.Commands.Register(new StatusCommand());
             server.Commands.Register(new GiveCommand());
             server.Commands.Register(new ExperienceCommand());
+            server.Commands.Register(new EffectCommand());
             server.Commands.Register(new EnchantCommand(server.Enchantments));
             server.Commands.Register(new ListCommand());
             server.Commands.Register(new OpCommand());
@@ -157,12 +183,12 @@ internal static class Program {
             server.Commands.Register(new SummonCommand());
             server.Commands.Register(new GameModeCommand());
             server.Commands.Register(new GameRuleCommand());
+            server.Commands.Register(new WeatherCommand());
             server.Commands.Register(new WorldsCommand());
             server.Commands.Register(new TeleportCommand());
             server.Commands.Register(new SetWorldSpawnCommand());
             server.Commands.Register(new FillCommand());
             server.Commands.Register(new FeatureCommand(server.Features));
-            server.Commands.Register(new StructureCommand(server.Structures.Values));
 
             string[] operators = args.Where(argument => argument.StartsWith("--operator=", StringComparison.Ordinal))
                 .Select(argument => argument[11..]).ToArray();
@@ -193,6 +219,11 @@ internal static class Program {
             PluginManager plugins = new(server) { CompileSource = args.Contains("--roslyn", StringComparer.OrdinalIgnoreCase) };
             plugins.LoadAll(startup.Token);
 
+            string structuresDirectory = Path.Combine(Environment.CurrentDirectory, "structures");
+            int loadedStructures = StructureFileLoader.LoadDirectory(server.Structures, structuresDirectory);
+            if (loadedStructures > 0) Log.Info($"Loaded {loadedStructures} structures.");
+            server.Commands.Register(new StructureCommand(server.Structures.Values));
+
             World? world = server.Worlds.FirstOrDefault(world =>
                 string.Equals(world.Identifier, properties.DefaultWorldName, StringComparison.OrdinalIgnoreCase)
             );
@@ -209,6 +240,8 @@ internal static class Program {
             plugins.Enable();
 
             server.Start();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
             Log.Info(FormattableString.Invariant($"Server started in {Stopwatch.GetElapsedTime(startupStarted).TotalMilliseconds:F3} ms."));
 
             #region Console Input
@@ -238,21 +271,35 @@ internal static class Program {
 
             #region Tick Loop
 
+            try {
+                Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+            } catch {
+            }
+
             long tickDuration = Stopwatch.Frequency / TickRate;
-            long nextTick = Stopwatch.GetTimestamp();
             long reportStart = 0;
-            using TickTimer timer = new(shutdown, server.Poll);
+            long reportedServerPeak = 0;
+            long reportedWorldPeak = 0;
+            long maxWakeDelay = 0;
+            int skippedTicks = 0;
+            double tickBudgetMilliseconds = 1000.0 / TickRate;
+            bool worldTicking = properties.Ticking == "world";
+            using TickTimer timer = new(shutdown, worldTicking ? server.Poll : null);
             int ticks = 0;
             TimeSpan lastGcPauseDuration = GC.GetTotalPauseDuration();
             int lastGen0CollectionCount = GC.CollectionCount(0);
             int lastGen1CollectionCount = GC.CollectionCount(1);
             int lastGen2CollectionCount = GC.CollectionCount(2);
+            long nextTick = Stopwatch.GetTimestamp();
 
             while (!shutdown.IsSet && !server.Stopping) {
                 if (!timer.Wait(nextTick)) break;
 
                 long tickStart = Stopwatch.GetTimestamp();
                 if (server.Stopping) break;
+
+                long wakeDelay = tickStart - nextTick;
+                if (wakeDelay > maxWakeDelay) maxWakeDelay = wakeDelay;
 
                 server.Tick();
 
@@ -279,19 +326,55 @@ internal static class Program {
                         lastGen0CollectionCount = gen0Collections;
                         lastGen1CollectionCount = gen1Collections;
                         lastGen2CollectionCount = gen2Collections;
-                        if (ticksPerSecond < WarningTickRate) {
+                        if (worldTicking) {
+                            World? slowestWorld = null;
+                            double slowestTick = 0;
+                            foreach (World candidate in server.Worlds) {
+                                double candidatePeak = candidate.Ticks.MaximumMilliseconds;
+                                if (candidatePeak < tickBudgetMilliseconds || candidatePeak <= slowestTick) continue;
+
+                                slowestWorld = candidate;
+                                slowestTick = candidatePeak;
+                            }
+
+                            if (slowestWorld is not null) {
+                                var worldPeak = slowestWorld.Ticks.DescribePeak();
+                                if (worldPeak.Start > reportedWorldPeak && worldPeak.Milliseconds >= tickBudgetMilliseconds) {
+                                    reportedWorldPeak = worldPeak.Start;
+                                    Log.Warn(FormattableString.Invariant(
+                                        $"World {slowestWorld.Identifier} peak tick ({worldPeak.Milliseconds:F3} ms)\n` {worldPeak.Breakdown}"
+                                    ));
+                                }
+                            }
+                        }
+
+                        double maximumTick = server.Ticks.MaximumMilliseconds;
+                        var peak = ticksPerSecond < WarningTickRate || maximumTick >= tickBudgetMilliseconds
+                            ? server.Ticks.DescribePeak()
+                            : default;
+                        if (ticksPerSecond < WarningTickRate ||
+                            peak.Milliseconds >= tickBudgetMilliseconds && peak.Start > reportedServerPeak) {
                             double averageMilliseconds = server.Ticks.AverageMilliseconds;
                             double lastMilliseconds = server.Ticks.LastMilliseconds;
-                            double peakMilliseconds = server.Ticks.MaximumMilliseconds;
+                            double peakMilliseconds = peak.Milliseconds;
+                            double wakeDelayMilliseconds = maxWakeDelay * 1000.0 / Stopwatch.Frequency;
+                            reportedServerPeak = Math.Max(reportedServerPeak, peak.Start);
+                            string clock = worldTicking ? "Control TPS" : "TPS";
                             string averageColor = averageMilliseconds >= 40 ? "§c" : averageMilliseconds >= 20 ? "§e" : "§a";
                             string lastColor = lastMilliseconds >= 40 ? "§c" : lastMilliseconds >= 20 ? "§e" : "§a";
                             string peakColor = peakMilliseconds >= 40 ? "§c" : peakMilliseconds >= 20 ? "§e" : "§a";
                             string gcColor = gcPauseMilliseconds >= 40 ? "§c" : gcPauseMilliseconds >= 20 ? "§e" : "§a";
+                            string phases = string.IsNullOrEmpty(peak.Breakdown)
+                                ? string.Empty
+                                : $"\n§8` §7Peak phases ({peak.Breakdown})§r";
+                            string schedule = wakeDelayMilliseconds >= 5 || skippedTicks > 0
+                                ? FormattableString.Invariant($"\n§8` §7Schedule ({wakeDelayMilliseconds:F3} ms max wakeup delay, {skippedTicks} skipped)§r")
+                                : string.Empty;
                             Log.Warn(FormattableString.Invariant(
                                 $"""
                                 §6Server Performance§r
-                                §8` §7TPS (§c{ticksPerSecond:F2}§7)  MSPT ({averageColor}{averageMilliseconds:F3}§7)§r
-                                §8` §7Tick ({lastColor}{lastMilliseconds:F3}§7 ms last, {peakColor}{peakMilliseconds:F3}§7 ms peak)§r
+                                §8` §7{clock} (§c{ticksPerSecond:F2}§7)  MSPT ({averageColor}{averageMilliseconds:F3}§7)§r
+                                §8` §7Tick ({lastColor}{lastMilliseconds:F3}§7 ms last, {peakColor}{peakMilliseconds:F3}§7 ms peak)§r{phases}{schedule}
                                 §8` §7GC ({gcColor}{gcPauseMilliseconds:F2}§7 ms pause, Gen0/1/2 {gen0CollectionsInSample}/{gen1CollectionsInSample}/{gen2CollectionsInSample})§r
                                 """
                             ));
@@ -299,13 +382,17 @@ internal static class Program {
 
                         ticks = 1;
                         reportStart = tickStart;
+                        maxWakeDelay = 0;
+                        skippedTicks = 0;
                     }
                 }
 
                 nextTick += tickDuration;
                 long now = Stopwatch.GetTimestamp();
                 if (nextTick <= now) {
-                    nextTick += ((now - nextTick) / tickDuration + 1) * tickDuration;
+                    long skipped = (now - nextTick) / tickDuration + 1;
+                    skippedTicks += (int)Math.Min(skipped, int.MaxValue - skippedTicks);
+                    nextTick += skipped * tickDuration;
                 }
             }
 
@@ -315,4 +402,5 @@ internal static class Program {
             Console.CancelKeyPress -= cancel;
         }
     }
+
 }

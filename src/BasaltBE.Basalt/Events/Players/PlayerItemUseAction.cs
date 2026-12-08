@@ -5,5 +5,6 @@ public enum PlayerItemUseAction : byte {
     UseOnBlock,
     UseOnEntity,
     Attack,
-    BreakBlock
+    BreakBlock,
+    Release
 }

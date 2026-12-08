@@ -31,6 +31,6 @@ public sealed class CommandContext {
                 throw new InvalidCastException($"Command parameter '{name}' is not {typeof(T).Name}.");
         }
 
-        throw new KeyNotFoundException($"Command parameter '{name}' does not exist.");
+        return fallback;
     }
 }

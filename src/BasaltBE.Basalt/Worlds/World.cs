@@ -2,9 +2,11 @@ using System.Diagnostics;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
-using BasaltBE.NetherNet.Types;
+using BasaltBE.Network.Enums;
+using BasaltBE.Network.Types;
 using BasaltBE.Basalt.Entities;
 using BasaltBE.Basalt.Profiling;
+using BasaltBE.Basalt.Warmup;
 using BasaltBE.Basalt.Events;
 using BasaltBE.Basalt.Events.Worlds;
 using BasaltBE.Basalt.LootTables;
@@ -19,6 +21,7 @@ using BasaltBE.Protocol.Packets;
 
 namespace BasaltBE.Basalt.Worlds;
 
+[Warmup]
 public sealed class World : IDisposable {
     internal long ChunkSendBudgetRemaining;
     readonly Lock playersSync = new();
@@ -33,7 +36,9 @@ public sealed class World : IDisposable {
     internal int OwnerThread;
     internal bool Started;
     internal long GameTime;
-    readonly ConcurrentQueue<(NethernetMessage Message, byte[]? Buffer)> inbound = new();
+    readonly ConcurrentQueue<(NetworkEvent Message, byte[]? Buffer)> inbound = new();
+    readonly Dictionary<uint, (int Count, long Total, long Maximum)> inboundPackets = [];
+    internal long InboundDecompression;
     long queuedBytes;
     int queuedMessages;
     Player[] autosavePlayers = [];
@@ -54,6 +59,7 @@ public sealed class World : IDisposable {
     public WorldStorageMetrics StorageMetrics => storage?.Metrics ?? default;
     private readonly Dictionary<string, Dimension> dimensions = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, Dimension> dimensionSnapshot;
+    private Dimension[] dimensionList = [];
     public IReadOnlyDictionary<string, Dimension> Dimensions => Volatile.Read(ref dimensionSnapshot);
     public bool Initialized => Volatile.Read(ref initialization) == 2;
 
@@ -104,7 +110,7 @@ public sealed class World : IDisposable {
     public Dimension? GetDimension(string identifier) => Dimensions.GetValueOrDefault(identifier);
 
     public Dimension? GetDimension(DimensionType type) {
-        foreach (Dimension dimension in Dimensions.Values) {
+        foreach (Dimension dimension in Volatile.Read(ref dimensionList)) {
             if (dimension.Type == type) return dimension;
         }
 
@@ -159,6 +165,7 @@ public sealed class World : IDisposable {
         dimension.World = this;
         dimension.SimulationRadius = Server?.Properties.TickDistance ?? 4;
         dimensions.Add(identifier, dimension);
+        Volatile.Write(ref dimensionList, dimensions.Values.ToArray());
         Volatile.Write(ref dimensionSnapshot,
             new ReadOnlyDictionary<string, Dimension>(new Dictionary<string, Dimension>(dimensions, StringComparer.OrdinalIgnoreCase)));
         return dimension;
@@ -182,8 +189,11 @@ public sealed class World : IDisposable {
             Position = new BlockPos { X = position.X, Y = position.Y, Z = position.Z },
             DimensionId = dimension.RuntimeId
         };
-        foreach (Dimension current in Dimensions.Values)
-            foreach (Player player in current.GetPlayers()) player.SendPacket(packet);
+        foreach (Dimension current in Dimensions.Values) {
+            ReadOnlySpan<Player> currentPlayers = current.GetPlayers();
+            if (!currentPlayers.IsEmpty)
+                Server?.Network.Broadcast(packet, currentPlayers, requireSpawned: false, ignoreDisconnected: false);
+        }
     }
 
     public void AddPlayer(Player player) {
@@ -220,9 +230,9 @@ public sealed class World : IDisposable {
         }
     }
 
-    internal bool Enqueue(NethernetMessage message) {
-        if (message.Disconnected) {
-            inbound.Enqueue((message, null));
+    internal bool Enqueue(NetworkEvent message, bool takePooledOwnership = false) {
+        if (message.Type == NetworkEventType.Disconnected) {
+            inbound.Enqueue((message with { PooledBuffer = null }, null));
             return true;
         }
         int length = message.Payload.Length;
@@ -235,9 +245,13 @@ public sealed class World : IDisposable {
             Interlocked.Decrement(ref queuedMessages);
             return false;
         }
+        if (takePooledOwnership && message.PooledBuffer is { } owned) {
+            inbound.Enqueue((message with { PooledBuffer = null }, owned));
+            return true;
+        }
         byte[] buffer = ArrayPool<byte>.Shared.Rent(length);
         message.Payload.Span.CopyTo(buffer);
-        inbound.Enqueue((message with { Payload = buffer.AsMemory(0, length) }, buffer));
+        inbound.Enqueue((message with { Payload = buffer.AsMemory(0, length), PooledBuffer = null }, buffer));
         return true;
     }
 
@@ -246,63 +260,104 @@ public sealed class World : IDisposable {
             throw new InvalidOperationException("Gameplay state belongs to another tick thread.");
     }
 
+    internal void RecordInboundPacket(uint id, long elapsed) {
+        if (!inboundPackets.TryGetValue(id, out var timing) && inboundPackets.Count >= 128) return;
+
+        inboundPackets[id] = (timing.Count + 1, timing.Total + elapsed, Math.Max(timing.Maximum, elapsed));
+    }
+
     public void Tick() {
         CheckOwnership();
 
         long start = Stopwatch.GetTimestamp();
-        using ProfilerZone zone = Profiler.BeginZone("World.Tick");
+        using TickMetrics.TickScope timing = Ticks.Begin(start);
+        using ProfilerZone zone = Profiler.Zone("World.Tick");
         TickValue++;
         if (GameTime < long.MaxValue) GameTime++;
-        Server?.Network.Login.ProcessCompletions(this);
+        if (Server?.Network.Login is { HasCompletions: true } login) {
+            using (TickMetrics.Measure(TickPhase.Login)) login.ProcessCompletions(this);
+        }
 
-        long ingressDeadline = start + Stopwatch.Frequency / 250;
-        for (int count = 0;
-             count < 256 && Stopwatch.GetTimestamp() < ingressDeadline && inbound.TryDequeue(out var entry);
-             count++) {
-            try {
-                Server!.Network.ProcessMessage(entry.Message, this);
-            } finally {
-                if (entry.Buffer is not null) {
-                    Server!.Network.ReleaseInbound(entry.Message);
-                    Interlocked.Add(ref queuedBytes, -entry.Message.Payload.Length);
-                    Interlocked.Decrement(ref queuedMessages);
-                    ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: true);
+        if (!inbound.IsEmpty) {
+            using TickMetrics.PhaseScope inboundTiming = TickMetrics.Measure(TickPhase.Inbound);
+            using ProfilerZone inboundProfile = Profiler.Zone("World.ProcessInbound");
+            long inboundStarted = Stopwatch.GetTimestamp();
+            long ingressDeadline = inboundStarted + Stopwatch.Frequency / 250;
+            inboundPackets.Clear();
+            InboundDecompression = 0;
+            int batches = 0;
+            long disconnectTime = 0;
+            for (int count = 0;
+                 count < 256 && Stopwatch.GetTimestamp() < ingressDeadline && inbound.TryDequeue(out var entry);
+                 count++) {
+                batches++;
+                bool disconnected = entry.Message.Type == NetworkEventType.Disconnected;
+                long disconnectStarted = disconnected ? Stopwatch.GetTimestamp() : 0;
+                try {
+                    Server!.Network.ProcessMessage(entry.Message, this);
+                } finally {
+                    if (disconnected) disconnectTime += Stopwatch.GetTimestamp() - disconnectStarted;
+                    if (entry.Buffer is not null) {
+                        Server!.Network.ReleaseInbound(entry.Message);
+                        Interlocked.Add(ref queuedBytes, -entry.Message.Payload.Length);
+                        Interlocked.Decrement(ref queuedMessages);
+                        ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: false);
+                    }
                 }
             }
+
+            double elapsed = Stopwatch.GetElapsedTime(inboundStarted).TotalMilliseconds;
+            if (elapsed >= 20) {
+                double scale = 1000.0 / Stopwatch.Frequency;
+                var packets = inboundPackets.OrderByDescending(entry => entry.Value.Total).Take(5);
+                string breakdown = string.Join(", ", packets.Select(entry => FormattableString.Invariant(
+                    $"{Server!.Network.Events.PacketName(entry.Key)} (0x{entry.Key:X}, count: {entry.Value.Count}, total: {entry.Value.Total * scale:F3} ms, max: {entry.Value.Maximum * scale:F3} ms)"
+                )));
+                long packetTime = inboundPackets.Values.Sum(packet => packet.Total);
+                double other = Math.Max(0, elapsed - (packetTime + InboundDecompression + disconnectTime) * scale);
+                Logger.Scoped("Network").Warn(FormattableString.Invariant(
+                    $"Slow inbound tick in {Identifier} ({elapsed:F3} ms, batches: {batches}, decompress: {InboundDecompression * scale:F3} ms, disconnect: {disconnectTime * scale:F3} ms, other: {other:F3} ms)"
+                    ) + (breakdown.Length == 0 ? "" : $"\n  Packets by total time ({breakdown})"));
+            }
         }
+
         ChunkSendBudgetRemaining = Stopwatch.Frequency * Dimension.ChunkSendBudgetMilliseconds / 1000;
-        foreach (Dimension dimension in Dimensions.Values) dimension.Tick();
+        foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.Tick();
 
         if (Server is { } server) {
             int requested = Volatile.Read(ref AutosaveRequested);
-            if (requested != autosaveRequest) {
-                autosaveRequest = requested;
-                foreach (Dimension dimension in Dimensions.Values) dimension.QueueEntitySaves();
-                if (storage is { SupportsWorldData: true } && !GameRules.Save())
-                    Logger.Scoped("Storage").Warn($"Could not queue world data save for {Identifier}; provider queue is full.");
-                if (storage is not null && !storage.Flush(Identifier))
-                    Logger.Scoped("Storage").Warn($"Could not queue autosave flush for world {Identifier}; provider queue is full.");
+            if (requested != autosaveRequest || autosaveRequest != Volatile.Read(ref AutosaveCompleted)) {
+                using TickMetrics.PhaseScope autosaveTiming = TickMetrics.Measure(TickPhase.Autosave);
+                using ProfilerZone autosaveProfile = Profiler.Zone("World.Autosave");
+                if (requested != autosaveRequest) {
+                    autosaveRequest = requested;
+                    foreach (Dimension dimension in Volatile.Read(ref dimensionList)) dimension.QueueEntitySaves();
+                    if (storage is { SupportsWorldData: true } && !GameRules.Save())
+                        Logger.Scoped("Storage").Warn($"Could not queue world data save for {Identifier}; provider queue is full.");
+                    if (storage is not null && !storage.Flush(Identifier))
+                        Logger.Scoped("Storage").Warn($"Could not queue autosave flush for world {Identifier}; provider queue is full.");
 
-                List<Player> snapshot = [];
-                foreach (Dimension dimension in Dimensions.Values)
-                    foreach (Player player in dimension.GetPlayers()) snapshot.Add(player);
-                autosavePlayers = snapshot.ToArray();
-                autosavePlayerIndex = 0;
-            }
+                    List<Player> snapshot = [];
+                    foreach (Dimension dimension in Volatile.Read(ref dimensionList))
+                        foreach (Player player in dimension.GetPlayers()) snapshot.Add(player);
+                    autosavePlayers = snapshot.ToArray();
+                    autosavePlayerIndex = 0;
+                }
 
-            if (autosavePlayerIndex < autosavePlayers.Length) {
-                long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
-                do {
-                    Player player = autosavePlayers[autosavePlayerIndex++];
-                    if (!player.Disposed) server.PlayerData.Save(player, autosave: true);
-                } while (autosavePlayerIndex < autosavePlayers.Length && Stopwatch.GetTimestamp() < deadline);
-            }
+                if (autosavePlayerIndex < autosavePlayers.Length) {
+                    long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
+                    do {
+                        Player player = autosavePlayers[autosavePlayerIndex++];
+                        if (!player.Disposed) server.PlayerData.Save(player, autosave: true);
+                    } while (autosavePlayerIndex < autosavePlayers.Length && Stopwatch.GetTimestamp() < deadline);
+                }
 
-            if (autosaveRequest != Volatile.Read(ref AutosaveCompleted) && autosavePlayerIndex == autosavePlayers.Length) {
-                autosavePlayers = [];
-                autosavePlayerIndex = 0;
-                AutosaveFinished = Stopwatch.GetTimestamp();
-                Volatile.Write(ref AutosaveCompleted, autosaveRequest);
+                if (autosaveRequest != Volatile.Read(ref AutosaveCompleted) && autosavePlayerIndex == autosavePlayers.Length) {
+                    autosavePlayers = [];
+                    autosavePlayerIndex = 0;
+                    AutosaveFinished = Stopwatch.GetTimestamp();
+                    Volatile.Write(ref AutosaveCompleted, autosaveRequest);
+                }
             }
         }
 
@@ -318,7 +373,7 @@ public sealed class World : IDisposable {
         storage?.Dispose();
         if (ownsGenerationService) generationService.Dispose();
         while (inbound.TryDequeue(out var entry)) {
-            if (entry.Buffer is not null) ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: true);
+            if (entry.Buffer is not null) ArrayPool<byte>.Shared.Return(entry.Buffer, clearArray: false);
         }
     }
 }

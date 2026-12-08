@@ -34,7 +34,11 @@ public sealed class SubChunk {
 
     public int LayerCount => layers?.Count ?? 0;
 
+    internal BlockStorage? BaseLayer => layers is { Count: > 0 } ? layers[0] : null;
+
     internal bool RandomTicking => layers is { Count: > 0 } && layers[0].RandomTickCount > 0;
+
+    internal bool MayHaveObservers => layers is { Count: > 0 } && layers[0].MayHaveObservers;
 
     internal bool HasRedstone {
         get {
@@ -75,15 +79,24 @@ public sealed class SubChunk {
             return;
         }
 
-        if (GetPermutationAt(index, layer) == permutation) return;
+        BlockPermutation previous = GetPermutationAt(index, layer);
+        if (previous == permutation) return;
 
         layers ??= [];
         while (layers.Count <= layer) {
             layers.Add(new BlockStorage());
         }
 
-        layers[layer].SetPermutationAt(index, permutation);
-        Chunk?.MarkDirty();
+        BlockStorage storage = layers[layer];
+        bool wasRandomTicking = storage.RandomTickCount != 0;
+        storage.SetPermutationAt(index, permutation);
+        if (Chunk is { } chunk) {
+            bool randomTicking = storage.RandomTickCount != 0;
+            if (layer == 0 && wasRandomTicking != randomTicking)
+                chunk.RandomTickingSubChunks += randomTicking ? 1 : -1;
+            if (layer == 0) chunk.Dimension?.Redstone.BlockTopologyChanged(chunk.X, chunk.Z, previous, permutation);
+            chunk.MarkDirty();
+        }
     }
 
     public int GetBiome(int x, int y, int z) => Biomes.Initialized
@@ -100,20 +113,15 @@ public sealed class SubChunk {
 
     public void Serialize(ref BinaryWriter writer, sbyte index, ChunkSerializationMode mode = ChunkSerializationMode.Network) {
         int layerCount = layers?.Count ?? 0;
-        if (layerCount > 2) {
-            throw new InvalidOperationException("A subchunk supports two block layers.");
-        }
+        if (layerCount > 2) throw new InvalidOperationException("A subchunk supports two block layers.");
+
+        while (layerCount > 0 && layers![layerCount - 1].Empty) layerCount--;
 
         writer.WriteUInt8(9);
         writer.WriteUInt8((byte)layerCount);
         writer.WriteInt8(index);
-        if (layers is null) {
-            return;
-        }
 
-        foreach (BlockStorage layer in layers) {
-            layer.Serialize(ref writer, mode);
-        }
+        for (int i = 0; i < layerCount; i++) layers![i].Serialize(ref writer, mode);
     }
 
     public static SubChunk Deserialize(

@@ -35,9 +35,9 @@ public sealed class PlayerBlockBreakTests {
         Assert.Equal(12, ItemPalette.Find("minecraft:golden_pickaxe")!.MiningSpeed);
         Assert.Equal(8, ItemPalette.Find("minecraft:diamond_pickaxe")!.MiningSpeed);
         Assert.Equal(9, ItemPalette.Find("minecraft:netherite_pickaxe")!.MiningSpeed);
-        Assert.Equal(3, ItemPalette.Find("minecraft:wooden_sword")!.AttackDamageBonus);
-        Assert.Equal(4, ItemPalette.Find("minecraft:copper_sword")!.AttackDamageBonus);
-        Assert.Equal(7, ItemPalette.Find("minecraft:netherite_sword")!.AttackDamageBonus);
+        Assert.Equal(4, ItemPalette.Find("minecraft:wooden_sword")!.AttackDamageBonus);
+        Assert.Equal(5, ItemPalette.Find("minecraft:copper_sword")!.AttackDamageBonus);
+        Assert.Equal(8, ItemPalette.Find("minecraft:netherite_sword")!.AttackDamageBonus);
 
         using MultiplayerFixture fixture = new();
         Assert.False(fixture.Server.LootTables.CanHarvest("minecraft:stone"));
@@ -69,20 +69,27 @@ public sealed class PlayerBlockBreakTests {
 
     [Fact]
     public void SwordAndAxeDamageBonusesMatchTheirMaterial() {
-        (string Material, float Sword, float Axe)[] materials = [
-            ("wooden", 3, 3),
-            ("stone", 4, 4),
-            ("copper", 4, 4),
-            ("iron", 5, 5),
-            ("golden", 3, 3),
-            ("diamond", 6, 6),
-            ("netherite", 7, 7)
+        (string Material, float Sword, float Axe, float Pickaxe, float Shovel, float Spear)[] materials = [
+            ("wooden", 4, 3, 2, 1, 1),
+            ("stone", 5, 4, 3, 2, 2),
+            ("copper", 5, 4, 3, 2, 2),
+            ("iron", 6, 5, 4, 3, 3),
+            ("golden", 4, 3, 2, 1, 1),
+            ("diamond", 7, 6, 5, 4, 4),
+            ("netherite", 8, 7, 6, 5, 5)
         ];
 
-        foreach ((string material, float swordDamage, float axeDamage) in materials) {
+        foreach ((string material, float swordDamage, float axeDamage, float pickaxeDamage, float shovelDamage, float spearDamage) in materials) {
             Assert.Equal(swordDamage, ItemPalette.Find($"minecraft:{material}_sword")!.AttackDamageBonus);
             Assert.Equal(axeDamage, ItemPalette.Find($"minecraft:{material}_axe")!.AttackDamageBonus);
+            Assert.Equal(pickaxeDamage, ItemPalette.Find($"minecraft:{material}_pickaxe")!.AttackDamageBonus);
+            Assert.Equal(pickaxeDamage, ItemPalette.Find($"minecraft:{material}_hoe")!.AttackDamageBonus);
+            Assert.Equal(shovelDamage, ItemPalette.Find($"minecraft:{material}_shovel")!.AttackDamageBonus);
+            Assert.Equal(spearDamage, ItemPalette.Find($"minecraft:{material}_spear")!.AttackDamageBonus);
         }
+
+        Assert.Equal(8, ItemPalette.Find("minecraft:trident")!.AttackDamageBonus);
+        Assert.Equal(5, ItemPalette.Find("minecraft:mace")!.AttackDamageBonus);
     }
 
     [Fact]

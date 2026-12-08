@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Text;
+using BasaltBE.Basalt.Profiling;
 using BasaltBE.Basalt.Worlds.Providers.Types;
+using BasaltBE.Basalt.Worlds.Dimensions.Chunks;
 using LevelDB.Core.Api;
 using LevelDB.Core.Db;
 using LevelDB.Core.Util;
@@ -12,7 +14,7 @@ namespace BasaltBE.Basalt.Worlds.Providers;
 public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntityProvider {
     private const int MinimumSubChunkY = -32;
     private const int SubChunkCount = 64;
-    private const byte BedrockChunkVersion = 42;
+    private const byte BedrockChunkVersion = ModernChunkDecoder.Version;
     private static readonly byte[] DimensionKeyPrefix = "BasaltBE.Dimension."u8.ToArray();
     private static readonly byte[] ActorCounterKey = "ActorIdCounter"u8.ToArray();
     private static readonly byte[] LegacyWorldDataKey = "BasaltBE.WorldData"u8.ToArray();
@@ -20,11 +22,25 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
     private static readonly byte[] ChunkMetadataHash = [0xA4, 0x10, 0xCE, 0xC8, 0x86, 0xD7, 0x1C, 0x4F];
     private static readonly byte[] ChunkBlendingData = [0, 11];
     private static readonly byte[] ChunkActorDigestVersion = [0];
+    private static readonly byte[] ChunkVersionData = [BedrockChunkVersion];
+    private static readonly ChunkStorageType[] RequiredChunkTypes = [
+        ChunkStorageType.Data3D,
+        ChunkStorageType.Version,
+        ChunkStorageType.FinalizedState,
+        ChunkStorageType.MetadataHash,
+        ChunkStorageType.BlendingData,
+        ChunkStorageType.ActorDigestVersion,
+        ChunkStorageType.Data2D
+    ];
     private readonly IDB database;
     private readonly ReadOptions readOptions = new();
     private readonly WriteOptions writeOptions = new() { Sync = true };
     private readonly string levelDatPath;
     private int levelDatVersion = 10;
+
+    private byte[] keyBuffer = new byte[64];
+    private readonly byte[] actorKeyBuffer = new byte["actorprefix"u8.Length + sizeof(long)];
+    private readonly ChunkStorageEntry[] chunkEntries = new ChunkStorageEntry[SubChunkCount + RequiredChunkTypes.Length + 2];
 
     public string Identifier => "leveldb";
     public string DatabasePath { get; }
@@ -36,61 +52,121 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         levelDatPath = Path.Combine(Directory.GetParent(DatabasePath)!.FullName, "level.dat");
 
         Options options = McpeOptions.Create(new Options { CreateIfMissing = true });
-        DB.Open(options, DatabasePath, out IDB? opened).ThrowIfNotOk();
+        IDB? opened;
+        using (Profiler.Zone("LevelDB.Open"))
+            DB.Open(options, DatabasePath, out opened).ThrowIfNotOk();
         database = opened ?? throw new InvalidOperationException($"Could not open LevelDB database at '{DatabasePath}'.");
     }
 
     public ChunkStorageEntry[]? ReadChunk(ChunkStorageKey key) {
-        byte[] versionKey = CreateKey(key, ChunkStorageType.Version);
-        Status status = database.Get(readOptions, new Slice(versionKey), out Slice versionData);
-        if (status.IsNotFound) return null;
-        status.ThrowIfNotOk();
-        byte[] versionBytes = versionData.ToArray();
-        if (versionBytes.Length != 1 || versionBytes[0] != BedrockChunkVersion)
-            throw new InvalidDataException("The LevelDB chunk version is unsupported.");
+        using ProfilerZone profile = Profiler.Zone("LevelDB.ReadChunk");
+        try {
+            Slice prefix = CreateKey(key);
+            using IIterator iterator = database.NewIterator(readOptions);
+            ReadOnlySpan<byte> prefixBytes = prefix.Span;
+            int recordTypeOffset = prefixBytes.Length;
+            bool hasVersion = false;
+            bool legacy = false;
+            bool hasTerrain = false;
+            for (iterator.Seek(prefix); iterator.Valid; iterator.Next()) {
+                ReadOnlySpan<byte> recordKey = iterator.Key.Span;
+                if (!recordKey.StartsWith(prefixBytes)) break;
+                if (recordKey.Length != recordTypeOffset + 1 && recordKey.Length != recordTypeOffset + 2) continue;
 
-        List<ChunkStorageEntry> entries = new(SubChunkCount + 7) {
-            new(ChunkStorageType.Data3D, 0, ReadRecord(key, ChunkStorageType.Data3D) ?? []),
-            new(ChunkStorageType.Version, 0, versionBytes),
-            new(ChunkStorageType.FinalizedState, 0, ReadRecord(key, ChunkStorageType.FinalizedState) ?? []),
-            new(ChunkStorageType.MetadataHash, 0, ReadRecord(key, ChunkStorageType.MetadataHash) ?? []),
-            new(ChunkStorageType.BlendingData, 0, ReadRecord(key, ChunkStorageType.BlendingData) ?? []),
-            new(ChunkStorageType.ActorDigestVersion, 0, ReadRecord(key, ChunkStorageType.ActorDigestVersion) ?? [])
-        };
+                ChunkStorageType type = (ChunkStorageType)recordKey[recordTypeOffset];
+                sbyte subChunkY = 0;
+                if (type == ChunkStorageType.SubChunk) {
+                    if (recordKey.Length != recordTypeOffset + 2) continue;
+                    subChunkY = unchecked((sbyte)recordKey[^1]);
+                    if ((uint)(subChunkY - MinimumSubChunkY) >= SubChunkCount) continue;
+                } else if (recordKey.Length != recordTypeOffset + 1) {
+                    continue;
+                }
+                if (type == ChunkStorageType.Version) {
+                    Slice version = iterator.Value;
+                    if (version.Length != 1 || version.Span[0] != BedrockChunkVersion)
+                        throw new InvalidDataException("The LevelDB chunk version is unsupported.");
 
-        for (int subChunkY = MinimumSubChunkY; subChunkY < MinimumSubChunkY + SubChunkCount; subChunkY++) {
-            byte[]? data = ReadRecord(key, ChunkStorageType.SubChunk, checked((sbyte)subChunkY));
-            if (data is not null) entries.Add(new ChunkStorageEntry(ChunkStorageType.SubChunk, checked((sbyte)subChunkY), data));
+                    hasVersion = true;
+                } else if (type == ChunkStorageType.LegacyVersion) {
+                    Slice version = iterator.Value;
+                    legacy = version.Length == 1 && version.Span[0] == LegacyChunkDecoder.Version;
+                    if (!hasVersion) {
+                        if (!legacy) throw new InvalidDataException("The legacy LevelDB chunk version is unsupported.");
+                        chunkEntries[Array.IndexOf(RequiredChunkTypes, ChunkStorageType.Version)] =
+                            new(ChunkStorageType.Version, 0, version.ToArray());
+                    }
+                }
+
+                hasTerrain |= type is ChunkStorageType.Data3D or ChunkStorageType.Data2D or ChunkStorageType.SubChunk;
+
+                int slot = type switch {
+                    ChunkStorageType.SubChunk => RequiredChunkTypes.Length + subChunkY - MinimumSubChunkY,
+                    ChunkStorageType.BlockActor => RequiredChunkTypes.Length + SubChunkCount,
+                    ChunkStorageType.PendingTicks => RequiredChunkTypes.Length + SubChunkCount + 1,
+                    _ => Array.IndexOf(RequiredChunkTypes, type)
+                };
+                if (slot >= 0) chunkEntries[slot] = new(type, subChunkY, iterator.Value.ToArray());
+            }
+            iterator.Status.ThrowIfNotOk();
+            if (!hasVersion && !legacy) {
+                if (hasTerrain) throw new InvalidDataException("Stored terrain has no supported chunk version.");
+                return null;
+            }
+
+            if (hasVersion) chunkEntries[Array.IndexOf(RequiredChunkTypes, ChunkStorageType.Data2D)] = default;
+            int entryCount = 0;
+            for (int slot = 0; slot < chunkEntries.Length; slot++) {
+                if (chunkEntries[slot].Data is not null) chunkEntries[entryCount++] = chunkEntries[slot];
+            }
+
+            return chunkEntries.AsSpan(0, entryCount).ToArray();
+        } finally {
+            Array.Clear(chunkEntries);
         }
-
-        byte[]? actors = ReadRecord(key, ChunkStorageType.BlockActor);
-        if (actors is not null) entries.Add(new ChunkStorageEntry(ChunkStorageType.BlockActor, 0, actors));
-        byte[]? pendingTicks = ReadRecord(key, ChunkStorageType.PendingTicks);
-        if (pendingTicks is not null) entries.Add(new ChunkStorageEntry(ChunkStorageType.PendingTicks, 0, pendingTicks));
-        return entries.ToArray();
     }
 
     public void WriteChunks(ReadOnlySpan<ChunkStorageRecord> chunks) {
         if (chunks.IsEmpty) return;
 
         WriteBatch batch = new();
+        Span<bool> presentTypes = stackalloc bool[byte.MaxValue + 1];
         foreach (ChunkStorageRecord chunk in chunks) {
-            batch.Put(new Slice(CreateKey(chunk.Key, ChunkStorageType.Version)), new Slice([BedrockChunkVersion]));
-            batch.Put(new Slice(CreateKey(chunk.Key, ChunkStorageType.FinalizedState)), new Slice(FinalizedChunkData));
-            batch.Put(new Slice(CreateKey(chunk.Key, ChunkStorageType.MetadataHash)), new Slice(ChunkMetadataHash));
-            batch.Put(new Slice(CreateKey(chunk.Key, ChunkStorageType.BlendingData)), new Slice(ChunkBlendingData));
-            batch.Put(new Slice(CreateKey(chunk.Key, ChunkStorageType.ActorDigestVersion)), new Slice(ChunkActorDigestVersion));
-            batch.Delete(new Slice(CreateKey(chunk.Key, ChunkStorageType.BlockActor)));
-            batch.Delete(new Slice(CreateKey(chunk.Key, ChunkStorageType.PendingTicks)));
-            for (int subChunkY = MinimumSubChunkY; subChunkY < MinimumSubChunkY + SubChunkCount; subChunkY++)
-                batch.Delete(new Slice(CreateKey(chunk.Key, ChunkStorageType.SubChunk, checked((sbyte)subChunkY))));
+            int prefixLength = CreateKey(chunk.Key).Length;
+            presentTypes.Clear();
+            ulong presentSubChunks = 0;
             foreach (ChunkStorageEntry entry in chunk.Entries) {
-                byte[] key = CreateKey(chunk.Key, entry.Type, entry.SubChunkY);
-                batch.Put(new Slice(key), new Slice(entry.Data));
+                presentTypes[(byte)entry.Type] = true;
+                int index = entry.SubChunkY - MinimumSubChunkY;
+                if (entry.Type == ChunkStorageType.SubChunk && (uint)index < SubChunkCount)
+                    presentSubChunks |= 1UL << index;
+            }
+
+            if (!presentTypes[(byte)ChunkStorageType.Version])
+                batch.Put(CreateRecordKey(prefixLength, ChunkStorageType.Version), new Slice(ChunkVersionData));
+            if (!presentTypes[(byte)ChunkStorageType.FinalizedState])
+                batch.Put(CreateRecordKey(prefixLength, ChunkStorageType.FinalizedState), new Slice(FinalizedChunkData));
+            if (!presentTypes[(byte)ChunkStorageType.MetadataHash])
+                batch.Put(CreateRecordKey(prefixLength, ChunkStorageType.MetadataHash), new Slice(ChunkMetadataHash));
+            if (!presentTypes[(byte)ChunkStorageType.BlendingData])
+                batch.Put(CreateRecordKey(prefixLength, ChunkStorageType.BlendingData), new Slice(ChunkBlendingData));
+            if (!presentTypes[(byte)ChunkStorageType.ActorDigestVersion])
+                batch.Put(CreateRecordKey(prefixLength, ChunkStorageType.ActorDigestVersion), new Slice(ChunkActorDigestVersion));
+            if (!presentTypes[(byte)ChunkStorageType.BlockActor]) batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.BlockActor));
+            if (!presentTypes[(byte)ChunkStorageType.PendingTicks]) batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.PendingTicks));
+
+            for (int index = 0; index < SubChunkCount; index++) {
+                if ((presentSubChunks & (1UL << index)) == 0)
+                    batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.SubChunk, checked((sbyte)(MinimumSubChunkY + index))));
+            }
+
+            foreach (ChunkStorageEntry entry in chunk.Entries) {
+                batch.Put(CreateRecordKey(prefixLength, entry.Type, entry.SubChunkY), new Slice(entry.Data));
             }
         }
 
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
     }
 
     public bool DeleteChunk(ChunkStorageKey key) {
@@ -98,21 +174,25 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         byte[] actors = ReadActorDigest(key);
         for (int offset = 0; offset < actors.Length; offset += sizeof(long)) {
             long id = BinaryPrimitives.ReadInt64LittleEndian(actors.AsSpan(offset));
-            batch.Delete(new Slice(CreateActorKey(id)));
+            batch.Delete(CreateActorKey(id));
         }
 
-        batch.Delete(new Slice(CreateDigestKey(key)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.Data3D)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.Version)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.FinalizedState)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.MetadataHash)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.BlendingData)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.ActorDigestVersion)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.BlockActor)));
-        batch.Delete(new Slice(CreateKey(key, ChunkStorageType.PendingTicks)));
+        batch.Delete(CreateDigestKey(key));
+        int prefixLength = CreateKey(key).Length;
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.Data3D));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.Version));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.LegacyVersion));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.Data2D));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.FinalizedState));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.MetadataHash));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.BlendingData));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.ActorDigestVersion));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.BlockActor));
+        batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.PendingTicks));
         for (int subChunkY = MinimumSubChunkY; subChunkY < MinimumSubChunkY + SubChunkCount; subChunkY++)
-            batch.Delete(new Slice(CreateKey(key, ChunkStorageType.SubChunk, checked((sbyte)subChunkY))));
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+            batch.Delete(CreateRecordKey(prefixLength, ChunkStorageType.SubChunk, checked((sbyte)subChunkY)));
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
         return true;
     }
 
@@ -122,12 +202,16 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         long lastId = ReadEntityIdCounter();
         byte[] counter = new byte[sizeof(long)];
         BinaryPrimitives.WriteInt64LittleEndian(counter, checked(lastId + count));
-        database.Put(writeOptions, new Slice(ActorCounterKey), new Slice(counter)).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Put"))
+            database.Put(writeOptions, new Slice(ActorCounterKey), new Slice(counter)).ThrowIfNotOk();
         return checked(lastId + 1);
     }
 
     private long ReadEntityIdCounter() {
-        Status status = database.Get(readOptions, new Slice(ActorCounterKey), out Slice counter);
+        Slice counter;
+        Status status;
+        using (Profiler.Zone("LevelDB.Get"))
+            status = database.Get(readOptions, new Slice(ActorCounterKey), out counter);
         if (!status.IsNotFound) {
             status.ThrowIfNotOk();
             byte[] bytes = counter.ToArray();
@@ -157,22 +241,31 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
 
     public EntityStorageRecord[] ReadEntities(ChunkStorageKey key) {
         byte[] ids = ReadActorDigest(key, WorldProviderService.MaximumChunkDataBytes);
-        List<EntityStorageRecord> records = new(ids.Length / sizeof(long));
+        if (ids.Length == 0) return [];
+
+        EntityStorageRecord[] records = new EntityStorageRecord[ids.Length / sizeof(long)];
+        int count = 0;
         int totalBytes = 0;
         for (int offset = 0; offset < ids.Length; offset += sizeof(long)) {
             long id = BinaryPrimitives.ReadInt64LittleEndian(ids.AsSpan(offset));
-            Status status = database.Get(readOptions, new Slice(CreateActorKey(id)), out Slice data);
+            Slice data;
+            Status status;
+            using (Profiler.Zone("LevelDB.Get"))
+                status = database.Get(readOptions, CreateActorKey(id), out data);
             if (status.IsNotFound) continue;
             status.ThrowIfNotOk();
 
-            byte[] bytes = data.ToArray();
-            totalBytes = checked(totalBytes + bytes.Length);
-            if (bytes.Length > 1024 * 1024 || totalBytes > WorldProviderService.MaximumChunkDataBytes)
+            int length = data.Length;
+            if (length > 1024 * 1024 || length > WorldProviderService.MaximumChunkDataBytes - totalBytes)
                 throw new InvalidDataException("Stored actors exceed the chunk read limit.");
-            records.Add(new EntityStorageRecord(id, bytes));
+
+            totalBytes += length;
+            records[count++] = new EntityStorageRecord(id, data.ToArray());
         }
 
-        return records.ToArray();
+        if (count != records.Length) Array.Resize(ref records, count);
+
+        return records;
     }
 
     public void WriteEntities(ReadOnlySpan<EntityStorageChange> changes) {
@@ -184,12 +277,15 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
             if ((change.Current is null) != (change.Data is null))
                 throw new ArgumentException("Actor data and destination must both be present or absent.", nameof(changes));
 
-            byte[] actorKey = CreateActorKey(change.Id);
+            Slice actorKey = CreateActorKey(change.Id);
             if (change.Previous is null && change.Data is { } created) {
-                Status status = database.Get(readOptions, new Slice(actorKey), out Slice existing);
+                Slice existing;
+                Status status;
+                using (Profiler.Zone("LevelDB.Get"))
+                    status = database.Get(readOptions, actorKey, out existing);
                 if (!status.IsNotFound) {
                     status.ThrowIfNotOk();
-                    if (!existing.ToArray().AsSpan().SequenceEqual(created))
+                    if (!existing.Span.SequenceEqual(created))
                         throw new InvalidDataException($"Actor storage identity {change.Id} is already in use.");
                 }
             }
@@ -198,16 +294,16 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
 
             if (change.Current is { } current && change.Data is { } data) {
                 Digest(current).Add(change.Id);
-                batch.Put(new Slice(actorKey), new Slice(data));
+                batch.Put(actorKey, new Slice(data));
             } else {
-                batch.Delete(new Slice(actorKey));
+                batch.Delete(actorKey);
             }
         }
 
         foreach ((ChunkStorageKey key, HashSet<long> ids) in digests) {
-            byte[] digestKey = CreateDigestKey(key);
+            Slice digestKey = CreateDigestKey(key);
             if (ids.Count == 0) {
-                batch.Delete(new Slice(digestKey));
+                batch.Delete(digestKey);
                 continue;
             }
 
@@ -217,10 +313,11 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
                 BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(offset), id);
                 offset += sizeof(long);
             }
-            batch.Put(new Slice(digestKey), new Slice(bytes));
+            batch.Put(digestKey, new Slice(bytes));
         }
 
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
 
         HashSet<long> Digest(ChunkStorageKey key) {
             if (digests.TryGetValue(key, out HashSet<long>? ids)) return ids;
@@ -235,7 +332,10 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
     }
 
     private byte[] ReadActorDigest(ChunkStorageKey key, int maximumBytes = int.MaxValue) {
-        Status status = database.Get(readOptions, new Slice(CreateDigestKey(key)), out Slice digest);
+        Slice digest;
+        Status status;
+        using (Profiler.Zone("LevelDB.Get"))
+            status = database.Get(readOptions, CreateDigestKey(key), out digest);
         if (status.IsNotFound) return [];
 
         status.ThrowIfNotOk();
@@ -245,27 +345,31 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
         return bytes;
     }
 
-    private static byte[] CreateActorKey(long id) {
+    private Slice CreateActorKey(long id) {
         ReadOnlySpan<byte> prefix = "actorprefix"u8;
-        byte[] key = new byte[prefix.Length + sizeof(long)];
-        prefix.CopyTo(key);
-        BinaryPrimitives.WriteInt64LittleEndian(key.AsSpan(prefix.Length), id);
-        return key;
+        prefix.CopyTo(actorKeyBuffer);
+        BinaryPrimitives.WriteInt64LittleEndian(actorKeyBuffer.AsSpan(prefix.Length), id);
+        return new Slice(actorKeyBuffer);
     }
 
-    private static byte[] CreateDigestKey(ChunkStorageKey chunk) {
+    private Slice CreateDigestKey(ChunkStorageKey chunk) {
         ReadOnlySpan<byte> prefix = "digp"u8;
-        byte[] chunkKey = CreateKey(chunk);
-        byte[] key = new byte[prefix.Length + chunkKey.Length];
-        prefix.CopyTo(key);
-        chunkKey.CopyTo(key, prefix.Length);
-        return key;
+        Slice chunkKey = CreateKey(chunk);
+        int length = prefix.Length + chunkKey.Length;
+        if (length > keyBuffer.Length) Array.Resize(ref keyBuffer, length);
+
+        chunkKey.Span.CopyTo(keyBuffer.AsSpan(prefix.Length));
+        prefix.CopyTo(keyBuffer);
+        return new Slice(keyBuffer, 0, length);
     }
 
     public byte[]? ReadWorldData() {
         string path = File.Exists(levelDatPath) ? levelDatPath : levelDatPath + "_old";
         if (!File.Exists(path)) {
-            Status status = database.Get(readOptions, new Slice(LegacyWorldDataKey), out Slice legacyData);
+            Slice legacyData;
+            Status status;
+            using (Profiler.Zone("LevelDB.Get"))
+                status = database.Get(readOptions, new Slice(LegacyWorldDataKey), out legacyData);
             if (status.IsNotFound) return null;
 
             status.ThrowIfNotOk();
@@ -298,63 +402,54 @@ public sealed class LevelDbProvider : IWorldProvider, IWorldDataProvider, IEntit
 
         WriteBatch batch = new();
         batch.Delete(new Slice(LegacyWorldDataKey));
-        database.Write(writeOptions, batch).ThrowIfNotOk();
+        using (Profiler.Zone("LevelDB.Write"))
+            database.Write(writeOptions, batch).ThrowIfNotOk();
     }
 
     public void Flush() { }
 
-    public void Dispose() => database.Dispose();
-
-    private byte[]? ReadRecord(ChunkStorageKey key, ChunkStorageType type, sbyte subChunkY = 0) {
-        Status status = database.Get(readOptions, new Slice(CreateKey(key, type, subChunkY)), out Slice value);
-        if (status.IsNotFound) return null;
-
-        status.ThrowIfNotOk();
-        return value.ToArray();
+    public void Dispose() {
+        using ProfilerZone zone = Profiler.Zone("LevelDB.Dispose");
+        database.Dispose();
     }
 
-    private static byte[] CreateKey(ChunkStorageKey key, ChunkStorageType? type = null, sbyte subChunkY = 0) {
+    private Slice CreateKey(ChunkStorageKey key) {
+        int dimension = (int)key.DimensionType;
+        int identifierLength = key.PrimaryStorageDimension ? 0 : Encoding.UTF8.GetByteCount(key.DimensionIdentifier);
+        if (identifierLength > ushort.MaxValue)
+            throw new InvalidDataException("Dimension identifiers cannot exceed 65535 UTF-8 bytes.");
+
+        int length = 2 * sizeof(int);
+        if (!key.PrimaryStorageDimension) length += DimensionKeyPrefix.Length + sizeof(int) + sizeof(ushort) + identifierLength;
+        else if (dimension != 0) length += sizeof(int);
+        if (length + 2 > keyBuffer.Length) Array.Resize(ref keyBuffer, length + 2);
+
+        Span<byte> data = keyBuffer.AsSpan(0, length);
+        int offset = 0;
         if (!key.PrimaryStorageDimension) {
-            byte[] identifier = Encoding.UTF8.GetBytes(key.DimensionIdentifier);
-            if (identifier.Length > ushort.MaxValue)
-                throw new InvalidDataException("Dimension identifiers cannot exceed 65535 UTF-8 bytes.");
-
-            int keyLength = DimensionKeyPrefix.Length + sizeof(int) + sizeof(ushort) + identifier.Length + 2 * sizeof(int) + (type.HasValue ? 1 : 0);
-            if (type == ChunkStorageType.SubChunk) keyLength++;
-
-            byte[] customKey = new byte[keyLength];
-            DimensionKeyPrefix.CopyTo(customKey, 0);
-            int customOffset = DimensionKeyPrefix.Length;
-            BinaryPrimitives.WriteInt32LittleEndian(customKey.AsSpan(customOffset), (int)key.DimensionType);
-            customOffset += sizeof(int);
-            BinaryPrimitives.WriteUInt16LittleEndian(customKey.AsSpan(customOffset), (ushort)identifier.Length);
-            customOffset += sizeof(ushort);
-            identifier.CopyTo(customKey, customOffset);
-            customOffset += identifier.Length;
-            BinaryPrimitives.WriteInt32LittleEndian(customKey.AsSpan(customOffset), key.X);
-            customOffset += sizeof(int);
-            BinaryPrimitives.WriteInt32LittleEndian(customKey.AsSpan(customOffset), key.Z);
-            customOffset += sizeof(int);
-            if (type.HasValue) customKey[customOffset++] = (byte)type.Value;
-            if (type == ChunkStorageType.SubChunk) customKey[customOffset] = unchecked((byte)subChunkY);
-            return customKey;
+            DimensionKeyPrefix.CopyTo(data);
+            offset += DimensionKeyPrefix.Length;
+            BinaryPrimitives.WriteInt32LittleEndian(data[offset..], dimension);
+            offset += sizeof(int);
+            BinaryPrimitives.WriteUInt16LittleEndian(data[offset..], (ushort)identifierLength);
+            offset += sizeof(ushort);
+            offset += Encoding.UTF8.GetBytes(key.DimensionIdentifier.AsSpan(), data[offset..]);
         }
 
-        int dimension = (int)key.DimensionType;
-        int length = 2 * sizeof(int);
-        if (dimension != 0) length += sizeof(int);
-        if (type.HasValue) length++;
-        if (type == ChunkStorageType.SubChunk) length++;
-        byte[] databaseKey = new byte[length];
-        BinaryPrimitives.WriteInt32LittleEndian(databaseKey, key.X);
-        BinaryPrimitives.WriteInt32LittleEndian(databaseKey.AsSpan(sizeof(int)), key.Z);
-        int offset = 2 * sizeof(int);
-        if (dimension != 0) {
-            BinaryPrimitives.WriteInt32LittleEndian(databaseKey.AsSpan(offset), dimension);
+        BinaryPrimitives.WriteInt32LittleEndian(data[offset..], key.X);
+        offset += sizeof(int);
+        BinaryPrimitives.WriteInt32LittleEndian(data[offset..], key.Z);
+        offset += sizeof(int);
+        if (key.PrimaryStorageDimension && dimension != 0) {
+            BinaryPrimitives.WriteInt32LittleEndian(data[offset..], dimension);
             offset += sizeof(int);
         }
-        if (type.HasValue) databaseKey[offset++] = (byte)type.Value;
-        if (type == ChunkStorageType.SubChunk) databaseKey[offset] = unchecked((byte)subChunkY);
-        return databaseKey;
+        return new Slice(keyBuffer, 0, length);
+    }
+
+    private Slice CreateRecordKey(int prefixLength, ChunkStorageType type, sbyte subChunkY = 0) {
+        keyBuffer[prefixLength++] = (byte)type;
+        if (type == ChunkStorageType.SubChunk) keyBuffer[prefixLength++] = unchecked((byte)subChunkY);
+        return new Slice(keyBuffer, 0, prefixLength);
     }
 }

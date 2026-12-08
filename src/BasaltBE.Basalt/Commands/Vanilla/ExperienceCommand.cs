@@ -31,23 +31,23 @@ public sealed class ExperienceCommand : Command {
     public override CommandResult Execute(CommandContext context) {
         string action = context.Get<string>("action").ToLowerInvariant();
         Entity[] targets = context.Get<Entity[]>("target");
-        bool hasAmount = Array.Exists(context.Parameters, static parameter => parameter.Name == "amount");
-        int amount = context.Get("amount", 0);
+        int? suppliedAmount = context.Get<int?>("amount");
+        int amount = suppliedAmount.GetValueOrDefault();
         string unit = context.Get("unit", action == "query" ? string.Empty : "points").ToLowerInvariant();
 
-        if (targets.Length == 0) return new(false, "No players matched the target.");
-        if (targets.Length > 128) return new(false, "Select no more than 128 players.");
+        if (targets.Length == 0) return new(false, "§cNo players matched the target.§r");
+        if (targets.Length > 128) return new(false, "§cSelect no more than 128 players.§r");
 
-        if (action is not ("add" or "set" or "query")) return new(false, "Use add, set, or query.");
+        if (action is not ("add" or "set" or "query")) return new(false, "§cUse add, set, or query.§r");
 
-        if (unit is not ("points" or "levels")) return new(false, "Use points or levels.");
+        if (unit is not ("points" or "levels")) return new(false, "§cUse points or levels.§r");
 
-        if ((action == "query") == hasAmount) return new(false, "Query requires a unit. Add and set require an amount.");
+        if ((action == "query") == suppliedAmount.HasValue) return new(false, "§cQuery requires a unit. Add and set require an amount.§r");
 
-        if (action == "set" && amount < 0) return new(false, "Experience cannot be set below zero.");
+        if (action == "set" && amount < 0) return new(false, "§cExperience cannot be set below zero.§r");
 
         if (action == "set" && unit == "levels" && amount > PlayerExperienceTrait.MaximumLevel)
-            return new(false, $"Player levels cannot exceed {PlayerExperienceTrait.MaximumLevel}.");
+            return new(false, $"§cPlayer levels cannot exceed {PlayerExperienceTrait.MaximumLevel}.§r");
 
         List<string> changed = [];
         StringBuilder query = new();
@@ -62,10 +62,10 @@ public sealed class ExperienceCommand : Command {
             if (action == "query") {
                 if (query.Length > 0) query.Append('\n');
                 query.Append(FormattableString.Invariant(
-                    $"{player.Username} has {(unit == "levels" ? experience.Level : experience.Points)} {unit}."
+                    $"§a{player.Username} §7has §a{(unit == "levels" ? experience.Level : experience.Points)} §7{unit}.§r"
                 ));
 
-            changed.Add(player.Username);
+                changed.Add(player.Username);
                 continue;
             }
 
@@ -82,19 +82,19 @@ public sealed class ExperienceCommand : Command {
 
         if (changed.Count == 0)
             return new(false, action == "set" && unit == "points"
-                ? "The points value must be less than the points needed for the next level."
-                : "No selected players are online and spawned.");
+                ? "§cThe points value must be less than the points needed for the next level.§r"
+                : "§cNo selected players are online and spawned.§r");
 
         if (action == "query") return new(true, query.ToString());
 
-        string names = string.Join(", ", changed);
+        string names = string.Join("§7, §a", changed);
         string result = action switch {
-            "set" when unit == "levels" => FormattableString.Invariant($"Set {amount} levels for {names}."),
-            "set" => FormattableString.Invariant($"Set experience to {amount} points for {names}."),
-            "add" when unit == "levels" && amount < 0 => FormattableString.Invariant($"Taken {-(long)amount} levels from {names}."),
-            "add" when unit == "levels" => FormattableString.Invariant($"Gave {amount} levels to {names}."),
-            "add" when amount < 0 => FormattableString.Invariant($"Removed {-(long)amount} experience from {names}."),
-            _ => FormattableString.Invariant($"Gave {amount} experience to {names}.")
+            "set" when unit == "levels" => FormattableString.Invariant($"§7Set §a{amount} §7levels for §a{names}§7.§r"),
+            "set" => FormattableString.Invariant($"§7Set experience to §a{amount} §7points for §a{names}§7.§r"),
+            "add" when unit == "levels" && amount < 0 => FormattableString.Invariant($"§7Taken §a{-(long)amount} §7levels from §a{names}§7.§r"),
+            "add" when unit == "levels" => FormattableString.Invariant($"§7Gave §a{amount} §7levels to §a{names}§7.§r"),
+            "add" when amount < 0 => FormattableString.Invariant($"§7Removed §a{-(long)amount} §7experience from §a{names}§7.§r"),
+            _ => FormattableString.Invariant($"§7Gave §a{amount} §7experience to §a{names}§7.§r")
         };
         return new(true, result);
     }

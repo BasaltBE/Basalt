@@ -24,6 +24,7 @@ public abstract class EntityTrait(Entity entity) {
     public virtual void OnUseItem(ItemStack? item) { }
     public virtual void OnUseItemOnBlock(ItemStack? item, BlockPermutation block, BlockPos position, byte face, Vec3 clickPosition) { }
     public virtual void OnUseItemOnEntity(ItemStack? item, Entity target, Vec3 hitPosition) { }
+    public virtual void OnItemUsedOnEntity(Entity user, ItemStack? item, Vec3 hitPosition) { }
     public virtual void Tick() { }
     public virtual void Read(CompoundTag entityTag) { }
     public virtual void Write(CompoundTag entityTag) { }
